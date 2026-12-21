@@ -41,6 +41,7 @@ class GalleryActivity : AppCompatActivity() {
     private lateinit var b: ActivityGalleryBinding
     private lateinit var prefs: Prefs
 
+    private val repo by lazy { PhotoRepository(this) }
     private var allPhotos: List<Photo> = emptyList()
     private var visiblePhotos: List<Photo> = emptyList()   // allPhotos after the photos/videos filter
     private var mediaFilter = MediaFilter.ALL
@@ -71,6 +72,7 @@ class GalleryActivity : AppCompatActivity() {
         setContentView(b.root)
         prefs = Prefs(this)
         goImmersive()
+        Brightness.apply(this, prefs)
         b.root.silenceTapSounds()
 
         photoAdapter = PhotoAdapter()
@@ -144,15 +146,14 @@ class GalleryActivity : AppCompatActivity() {
     // ---------------- Library (all photos) ----------------
 
     private fun loadPhotos() {
+        // Cache-first. The always-on slideshow keeps a persisted playlist fresh (every ~15 min), so
+        // the Library opens INSTANTLY from that cache instead of re-fetching every shared album over
+        // the network on each open — the old path took ~a minute and usually lost the race with the
+        // idle-return, leaving the grid empty. Only cold-fetch when there's no cache yet.
+        val cached = repo.loadCache()
+        if (cached.isNotEmpty()) { allPhotos = cached; applyFilter(); return }
         lifecycleScope.launch {
-            val list = withContext(Dispatchers.IO) {
-                val out = ArrayList<Photo>()
-                val seen = HashSet<String>()
-                for (link in prefs.icloudAlbums) {
-                    for (p in ICloudSharedAlbum.fetch(link)) if (seen.add(p.id)) out.add(p)
-                }
-                out
-            }
+            val list = withContext(Dispatchers.IO) { repo.reload() }
             allPhotos = list
             applyFilter()
         }

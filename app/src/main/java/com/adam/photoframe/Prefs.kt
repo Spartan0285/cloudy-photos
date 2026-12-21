@@ -151,6 +151,11 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_TRANSITION, 0)
         set(v) = sp.edit().putInt(KEY_TRANSITION, v).apply()
 
+    /** Screen brightness for the frame, 0..1 (applied as the window brightness). Default full. */
+    var brightness: Float
+        get() = sp.getFloat(KEY_BRIGHTNESS, 1f)
+        set(v) = sp.edit().putFloat(KEY_BRIGHTNESS, v).apply()
+
     /** Cached album gallery info (token -> name/initials/cover), as JSON. */
     fun cachedAlbumMeta(): List<AlbumMeta> {
         val raw = sp.getString(KEY_ALBUM_META, "") ?: ""
@@ -218,6 +223,7 @@ class Prefs(context: Context) {
         private const val KEY_CLOCK_POS = "clock_position"
         private const val KEY_HIDE_CLOCK = "clock_hide_until_tap"
         private const val KEY_TRANSITION = "transition_style"
+        private const val KEY_BRIGHTNESS = "screen_brightness"
         private const val KEY_ALBUM_META = "album_meta_cache"
         private const val KEY_HIDDEN = "hidden_photos"
 

@@ -123,6 +123,7 @@ class SlideshowActivity : AppCompatActivity() {
 
         goImmersive()
         acquireLocks()
+        Brightness.apply(this, prefs)
         ensureStorageAccess()
 
         b.root.silenceTapSounds()
@@ -139,6 +140,7 @@ class SlideshowActivity : AppCompatActivity() {
         }
         b.btnDuration.setOnClickListener { showDurationMenu() }
         b.btnTransition.setOnClickListener { showTransitionMenu() }
+        b.btnBrightness.setOnClickListener { showBrightnessPill() }
         b.btnPlayPause.setOnClickListener { togglePlayPause() }
         b.hintAdd.setOnClickListener { openAddAlbum() }
         clipRound(b.newBannerThumb, dp(12))
@@ -152,6 +154,7 @@ class SlideshowActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         goImmersive()
+        Brightness.apply(this, prefs)
         // Returning to the frame (e.g. from the gallery): chrome hidden, tab bar condensed.
         topBarUp = false
         b.chrome.visibility = View.INVISIBLE
@@ -362,6 +365,36 @@ class SlideshowActivity : AppCompatActivity() {
         menuPopup = pw
         pw.setOnDismissListener { if (topBarUp) showTopBar() }  // restart auto-hide timer
         pw.showAsDropDown(anchor, 0, dp(8), Gravity.END)
+    }
+
+    /** Vertical "liquid glass" brightness pill that drops from the brightness button; drag up/down
+     *  to set the frame's brightness (applied live, persisted on release). */
+    private fun showBrightnessPill() {
+        val wPx = dp(58); val hPx = dp(200)
+        // Liquid-glass capsule: a glass layer (refracted blurred backdrop, like the other chrome
+        // pills) behind the slider, which draws only its warm fill + sun over it.
+        val container = FrameLayout(this)
+        val glass = ImageView(this)
+        container.addView(glass, FrameLayout.LayoutParams(wPx, hPx))
+        val slider = BrightnessSlider(this).apply {
+            level = prefs.brightness
+            onLevel = { lvl, done ->
+                Brightness.apply(this@SlideshowActivity, lvl)
+                if (done) prefs.brightness = lvl
+            }
+        }
+        container.addView(slider, FrameLayout.LayoutParams(wPx, hPx))
+        glass.post { Glass.apply(glass, glassBackdrop, wPx / 2f) }
+        val pw = android.widget.PopupWindow(container, wPx, hPx, true).apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            elevation = dp(14).toFloat()
+            isOutsideTouchable = true
+        }
+        barHideJob?.cancel()   // keep chrome up while the pill is open
+        try { menuPopup?.dismiss() } catch (_: Exception) {}
+        menuPopup = pw
+        pw.setOnDismissListener { if (topBarUp) showTopBar() }
+        pw.showAsDropDown(b.btnBrightness, 0, dp(8), Gravity.END)
     }
 
     private fun openGallery(albums: Boolean) {

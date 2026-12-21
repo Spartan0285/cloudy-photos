@@ -284,6 +284,14 @@
                     android:padding="12dp"
                     android:src="@drawable/ic_transition"
                     android:contentDescription="Transition" />
+
+                <ImageView
+                    android:id="@+id/btnBrightness"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_brightness"
+                    android:contentDescription="Brightness" />
             </LinearLayout>
         </FrameLayout>
 

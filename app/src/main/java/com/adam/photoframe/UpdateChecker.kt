@@ -26,7 +26,7 @@ object UpdateChecker {
     private const val REPO = "cloudy-photos"
     private const val RELEASES_API = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
 
-    data class Update(val version: String, val apkUrl: String, val notes: String)
+    data class Update(val version: String, val apkUrl: String, val notes: String, val sizeBytes: Long = 0L)
 
     /** Returns an [Update] if the latest release is newer than [currentVersion], else null. */
     suspend fun check(currentVersion: String): Update? = withContext(Dispatchers.IO) {
@@ -44,13 +44,14 @@ object UpdateChecker {
             if (tag.isEmpty() || !isNewer(tag, currentVersion)) return@withContext null
             val assets = json.optJSONArray("assets") ?: return@withContext null
             var apk: String? = null
+            var size = 0L
             for (i in 0 until assets.length()) {
                 val a = assets.optJSONObject(i) ?: continue
                 if (a.optString("name").endsWith(".apk", true)) {
-                    apk = a.optString("browser_download_url"); break
+                    apk = a.optString("browser_download_url"); size = a.optLong("size"); break
                 }
             }
-            apk?.let { Update(tag, it, json.optString("body")) }
+            apk?.let { Update(tag, it, json.optString("body"), size) }
         } catch (e: Exception) { null }
     }
 
@@ -104,6 +105,18 @@ object UpdateChecker {
 
     /** True if the app can obtain root — i.e. unattended silent installs are possible (the gift). */
     fun rootAvailable(): Boolean = runSu("id")?.contains("uid=0") == true
+
+    /** On a rooted frame, enable the return-to-frame accessibility service with no manual setup, so
+     *  its floating Home button works out of the box (these frames have no Home button to escape a
+     *  dead-end system screen otherwise). No-op off root. */
+    fun enableA11yService(component: String) {
+        val cur = (runSu("settings", "get", "secure", "enabled_accessibility_services") ?: "").trim()
+        if (!cur.contains(component)) {
+            val merged = if (cur.isBlank() || cur == "null") component else "$cur:$component"
+            runSu("settings", "put", "secure", "enabled_accessibility_services", merged)
+        }
+        runSu("settings", "put", "secure", "accessibility_enabled", "1")
+    }
 
     /** Silently installs [apk] via root (`pm install -r`). Returns true on success. */
     fun installSilent(apk: File): Boolean =

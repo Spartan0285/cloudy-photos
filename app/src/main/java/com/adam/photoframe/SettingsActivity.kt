@@ -83,9 +83,6 @@ class SettingsActivity : AppCompatActivity() {
     private var nightEndH = 7; private var nightEndM = 0
     private lateinit var localEt: EditText
     private lateinit var albumRow: LinearLayout
-    private lateinit var autoUpdateSw: IosSwitch
-    private lateinit var updStartEt: EditText
-    private lateinit var updEndEt: EditText
     private lateinit var updateLabel: TextView
     private lateinit var updateSub: TextView
     private lateinit var updateBadge: TextView
@@ -100,6 +97,7 @@ class SettingsActivity : AppCompatActivity() {
         b = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(b.root)
         prefs = Prefs(this)
+        Brightness.apply(this, prefs)
         tfReg = ResourcesCompat.getFont(this, R.font.sf_pro_text_regular)!!
         tfMed = ResourcesCompat.getFont(this, R.font.sf_pro_text_medium)!!
         tfSemi = ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold)!!
@@ -115,7 +113,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun autoCheckForUpdate() {
         if (updateBusy) return
         updateBusy = true
-        if (prefs.pendingUpdateVersion.isEmpty()) updateLabel.text = "Checking\u2026"
+        if (prefs.pendingUpdateVersion.isEmpty()) { updateSub.text = "Checking\u2026"; updateSub.visibility = View.VISIBLE }
         lifecycleScope.launch {
             val upd = withContext(Dispatchers.IO) {
                 UpdateChecker.check(UpdateManager.currentVersion(this@SettingsActivity))
@@ -222,19 +220,13 @@ class SettingsActivity : AppCompatActivity() {
         }
         c.addView(footnote("One folder per line. Photos you copy to the frame appear here."))
 
-        // UPDATES
+        // UPDATES — a single row that opens the iOS-style Software Update screen.
         c.addView(header("Updates"))
         groupOf(c).let { g ->
             updateRow(g)
-            autoUpdateSw = switchRow(g, "Auto-update overnight", prefs.autoUpdate)
-            updStartEt = inlineEditRow(g, "Install from (hour)", "2",
-                prefs.updateWindowStart.toString(), InputType.TYPE_CLASS_NUMBER)
-            updEndEt = inlineEditRow(g, "Until (hour)", "6",
-                prefs.updateWindowEnd.toString(), InputType.TYPE_CLASS_NUMBER)
         }
         c.addView(footnote("Version ${UpdateManager.currentVersion(this)}. Updates come from GitHub " +
-            "and install during the overnight window \u2014 the gift frame installs silently; others " +
-            "show a badge to tap."))
+            "\u2014 the gift frame installs silently overnight; other frames show a one-tap prompt."))
 
         // Footer buttons
         c.addView(ghostButton("Open Android Settings") {
@@ -412,45 +404,22 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshUpdateRow() {
+        updateLabel.text = "Software Updates"
         val pending = prefs.pendingUpdateVersion
         if (pending.isNotEmpty()) {
-            updateLabel.text = "Update Available"
-            updateSub.text = "Version $pending \u00B7 tap to update now"
+            updateSub.text = "Version $pending available"
             updateSub.visibility = View.VISIBLE
             updateBadge.visibility = View.VISIBLE
         } else {
-            updateLabel.text = "Check for Updates"
-            updateSub.visibility = View.GONE
+            updateSub.text = "Up to date"
+            updateSub.visibility = View.VISIBLE
             updateBadge.visibility = View.GONE
         }
     }
 
+    /** Opens the iOS-style Software Update screen (version, auto-update controls, update card). */
     private fun onUpdateRowTap() {
-        if (updateBusy) return
-        updateBusy = true
-        if (prefs.pendingUpdateVersion.isNotEmpty()) {
-            Toast.makeText(this, "Updating\u2026", Toast.LENGTH_SHORT).show()
-            lifecycleScope.launch {
-                val silent = UpdateManager.installNow(this@SettingsActivity, prefs)
-                updateBusy = false
-                refreshUpdateRow()
-                if (!silent) Toast.makeText(this@SettingsActivity,
-                    "Downloaded \u2014 confirm the install", Toast.LENGTH_LONG).show()
-            }
-        } else {
-            updateLabel.text = "Checking\u2026"
-            lifecycleScope.launch {
-                val upd = withContext(Dispatchers.IO) {
-                    UpdateChecker.check(UpdateManager.currentVersion(this@SettingsActivity))
-                }
-                prefs.pendingUpdateVersion = upd?.version ?: ""
-                prefs.lastUpdateCheck = System.currentTimeMillis()
-                updateBusy = false
-                refreshUpdateRow()
-                if (upd == null) Toast.makeText(this@SettingsActivity,
-                    "You\u2019re up to date", Toast.LENGTH_SHORT).show()
-            }
-        }
+        startActivity(Intent(this, SoftwareUpdateActivity::class.java))
     }
 
     private fun ghostButton(text: String, onClick: () -> Unit) = Button(this).apply {
@@ -615,7 +584,7 @@ class SettingsActivity : AppCompatActivity() {
         idleJob = lifecycleScope.launch { kotlinx.coroutines.delay(30_000); save() }
     }
     override fun onUserInteraction() { super.onUserInteraction(); resetIdle() }
-    override fun onResume() { super.onResume(); resetIdle() }
+    override fun onResume() { super.onResume(); resetIdle(); refreshUpdateRow() }
     override fun onPause() { super.onPause(); idleJob?.cancel() }
 
     private fun save() {
@@ -636,9 +605,6 @@ class SettingsActivity : AppCompatActivity() {
         prefs.useFahrenheit = fahrenheitSw.isChecked
         prefs.nightStartHour = nightStartH; prefs.nightStartMinute = nightStartM
         prefs.nightEndHour = nightEndH; prefs.nightEndMinute = nightEndM
-        prefs.autoUpdate = autoUpdateSw.isChecked
-        prefs.updateWindowStart = updStartEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 2
-        prefs.updateWindowEnd = updEndEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 6
 
         val place = placeEt.text.toString().trim()
         if (place.isNotEmpty() && place != prefs.weatherPlace) {
