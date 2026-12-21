@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="@drawable/field_bg"
+    android:paddingStart="14dp"
+    android:paddingEnd="8dp"
+    android:layout_marginBottom="8dp">
+
+    <TextView
+        android:id="@+id/albumName"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="wrap_content"
+        android:textColor="@color/white"
+        android:textSize="15sp"
+        android:maxLines="1"
+        android:ellipsize="middle"
+        android:fontFamily="@font/sf_pro_text_regular"
+        android:paddingVertical="13dp"
+        android:text="" />
+
+    <TextView
+        android:id="@+id/albumRemove"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Remove"
+        android:textColor="#FFFF453A"
+        android:textSize="15sp"
+        android:fontFamily="@font/sf_pro_text_regular"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="10dp"
+        tools:ignore="HardcodedText"
+        xmlns:tools="http://schemas.android.com/tools" />
+
+</LinearLayout>

@@ -1,0 +1,262 @@
+package com.adam.photoframe
+
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
+import coil.load
+import com.adam.photoframe.databinding.ActivityAlbumDetailBinding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Apple Photos-style album screen: a rounded-thumbnail grid of every photo in one
+ * shared album. Tap a photo to view it full-screen and swipe through; use Select to
+ * hide photos from the slideshow rotation; or remove the whole album from the frame.
+ */
+class AlbumDetailActivity : AppCompatActivity() {
+
+    private lateinit var b: ActivityAlbumDetailBinding
+    private lateinit var prefs: Prefs
+    private var link = ""
+    private var photos: List<Photo> = emptyList()
+
+    private val selected = linkedSetOf<Int>()
+    private var selectMode = false
+
+    private lateinit var gridAdapter: GridAdapter
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        b = ActivityAlbumDetailBinding.inflate(layoutInflater)
+        setContentView(b.root)
+        prefs = Prefs(this)
+        goImmersive()
+
+        link = intent.getStringExtra(EXTRA_LINK) ?: ""
+        b.albumTitle.text = intent.getStringExtra(EXTRA_NAME) ?: "Album"
+
+        b.root.silenceTapSounds()
+        b.back.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
+        b.moreBtn.setOnClickListener { showMore() }
+        b.selectBtn.setOnClickListener { toggleSelectMode() }
+        b.hideSelected.setOnClickListener { applyHidden(true) }
+        b.showSelected.setOnClickListener { applyHidden(false) }
+
+        gridAdapter = GridAdapter()
+        b.grid.layoutManager = GridLayoutManager(this, 3)
+        b.grid.addItemDecoration(SpacingDecoration(dp(3)))
+        b.grid.adapter = gridAdapter
+
+        setupViewer()
+        loadPhotos()
+    }
+
+    override fun onBackPressed() {
+        when {
+            b.viewer.visibility == View.VISIBLE -> closeViewer()
+            selectMode -> toggleSelectMode()
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
+    }
+
+    private fun loadPhotos() {
+        b.albumCount.text = "Loading\u2026"
+        lifecycleScope.launch {
+            val list = withContext(Dispatchers.IO) { ICloudSharedAlbum.fetch(link) }
+            photos = list
+            gridAdapter.notifyDataSetChanged()
+            viewerAdapter.notifyDataSetChanged()
+            b.albumCount.text = if (list.size == 1) "1 Item" else "${list.size} Items"
+        }
+    }
+
+    // ---------------- Grid ----------------
+
+    private inner class GridAdapter : RecyclerView.Adapter<GridAdapter.VH>() {
+        inner class VH(val v: View) : RecyclerView.ViewHolder(v) {
+            val thumb: ImageView = v.findViewById(R.id.thumb)
+            val dim: View = v.findViewById(R.id.dim)
+            val hiddenIcon: ImageView = v.findViewById(R.id.hiddenIcon)
+            val check: ImageView = v.findViewById(R.id.check)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+            VH(LayoutInflater.from(parent.context).inflate(R.layout.item_photo, parent, false).apply { silenceTapSounds() })
+
+        override fun getItemCount() = photos.size
+
+        override fun onBindViewHolder(h: VH, position: Int) {
+            val p = photos[position]
+            h.thumb.load(p.uri) { crossfade(true) }
+            val hidden = prefs.isHidden(p.id)
+            val isSel = selected.contains(position)
+            h.hiddenIcon.visibility = if (hidden && !selectMode) View.VISIBLE else View.GONE
+            h.check.visibility = if (selectMode) View.VISIBLE else View.GONE
+            h.check.setImageResource(if (isSel) R.drawable.ic_check_circle else R.drawable.ic_circle_empty)
+            h.dim.visibility = if ((hidden && !selectMode) || (selectMode && isSel)) View.VISIBLE else View.GONE
+            h.v.setOnClickListener {
+                if (selectMode) toggleSel(position) else openViewer(position)
+            }
+            h.v.setOnLongClickListener {
+                if (!selectMode) { enterSelectMode(); toggleSel(position) }
+                true
+            }
+        }
+    }
+
+    private class SpacingDecoration(private val gap: Int) : RecyclerView.ItemDecoration() {
+        override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, s: RecyclerView.State) {
+            outRect.set(gap, gap, gap, gap)
+        }
+    }
+
+    // ---------------- Select mode ----------------
+
+    private fun toggleSelectMode() { if (selectMode) exitSelectMode() else enterSelectMode() }
+
+    private fun enterSelectMode() {
+        selectMode = true
+        selected.clear()
+        b.selectBtn.text = "Done"
+        b.selBar.visibility = View.VISIBLE
+        gridAdapter.notifyDataSetChanged()
+    }
+
+    private fun exitSelectMode() {
+        selectMode = false
+        selected.clear()
+        b.selectBtn.text = "Select"
+        b.selBar.visibility = View.GONE
+        gridAdapter.notifyDataSetChanged()
+    }
+
+    private fun toggleSel(pos: Int) {
+        if (!selected.add(pos)) selected.remove(pos)
+        gridAdapter.notifyItemChanged(pos)
+    }
+
+    private fun applyHidden(hidden: Boolean) {
+        if (selected.isEmpty()) { exitSelectMode(); return }
+        selected.forEach { i -> photos.getOrNull(i)?.let { prefs.setHidden(it.id, hidden) } }
+        exitSelectMode()
+    }
+
+    // ---------------- Full-screen viewer ----------------
+
+    private lateinit var viewerAdapter: ViewerAdapter
+
+    private fun setupViewer() {
+        viewerAdapter = ViewerAdapter()
+        b.pager.adapter = viewerAdapter
+        b.viewerBack.setOnClickListener { closeViewer() }
+        b.viewerHide.setOnClickListener {
+            val p = photos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
+            val nowHidden = !prefs.isHidden(p.id)
+            prefs.setHidden(p.id, nowHidden)
+            updateViewerHideLabel()
+            gridAdapter.notifyItemChanged(b.pager.currentItem)
+        }
+        b.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) { updateViewerChrome() }
+        })
+    }
+
+    private fun openViewer(index: Int) {
+        b.viewer.visibility = View.VISIBLE
+        b.pager.setCurrentItem(index, false)
+        updateViewerChrome()
+    }
+
+    private fun closeViewer() { b.viewer.visibility = View.GONE }
+
+    private fun updateViewerChrome() {
+        b.viewerCount.text = "${b.pager.currentItem + 1} of ${photos.size}"
+        updateViewerHideLabel()
+    }
+
+    private fun updateViewerHideLabel() {
+        val p = photos.getOrNull(b.pager.currentItem) ?: return
+        b.viewerHide.text = if (prefs.isHidden(p.id)) "Show" else "Hide"
+    }
+
+    private inner class ViewerAdapter : RecyclerView.Adapter<ViewerAdapter.VH>() {
+        inner class VH(val img: ImageView) : RecyclerView.ViewHolder(img)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val img = ImageView(parent.context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setOnClickListener { toggleViewerBars() }
+            }
+            return VH(img)
+        }
+
+        override fun getItemCount() = photos.size
+        override fun onBindViewHolder(h: VH, position: Int) {
+            h.img.load(photos[position].uri) { crossfade(true) }
+        }
+    }
+
+    private fun toggleViewerBars() {
+        val show = b.viewerBar.visibility != View.VISIBLE
+        val a = if (show) 1f else 0f
+        if (show) { b.viewerBar.visibility = View.VISIBLE; b.viewerScrim.visibility = View.VISIBLE }
+        b.viewerBar.animate().alpha(a).setDuration(180).withEndAction {
+            if (!show) { b.viewerBar.visibility = View.INVISIBLE; b.viewerScrim.visibility = View.INVISIBLE }
+        }.start()
+        b.viewerScrim.animate().alpha(a).setDuration(180).start()
+    }
+
+    // ---------------- More menu ----------------
+
+    private fun showMore() {
+        AlertDialog.Builder(this)
+            .setItems(arrayOf("Remove Album from Frame")) { _, which ->
+                if (which == 0) confirmRemoveAlbum()
+            }
+            .show()
+    }
+
+    private fun confirmRemoveAlbum() {
+        AlertDialog.Builder(this)
+            .setTitle("Remove ${b.albumTitle.text}?")
+            .setMessage("Its photos will stop showing on the frame. You can add it back any time.")
+            .setPositiveButton("Remove") { _, _ ->
+                val tok = ICloudSharedAlbum.extractToken(link)
+                prefs.icloudAlbums = prefs.icloudAlbums.filter { ICloudSharedAlbum.extractToken(it) != tok }
+                finish()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun goImmersive() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+    }
+
+    companion object {
+        const val EXTRA_LINK = "link"
+        const val EXTRA_NAME = "name"
+    }
+}

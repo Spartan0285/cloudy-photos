@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/card_bg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="22dp"
+        android:paddingTop="22dp"
+        android:paddingBottom="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:text="@string/add_shared_album"
+            android:textColor="@color/white"
+            android:textSize="21sp"
+            android:fontFamily="@font/sf_pro_display_bold"
+            android:letterSpacing="-0.01" />
+
+        <!-- input row: field + paste -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/field_bg"
+            android:paddingStart="14dp"
+            android:paddingEnd="6dp">
+
+            <EditText
+                android:id="@+id/linkInput"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:hint="@string/add_album_hint"
+                android:textColor="@color/white"
+                android:textColorHint="@color/label_tertiary"
+                android:textSize="16sp"
+                android:fontFamily="@font/sf_pro_text_regular"
+                android:background="@null"
+                android:paddingVertical="13dp"
+                android:inputType="textUri"
+                android:maxLines="1"
+                android:imeOptions="actionDone"
+                android:autofillHints="" />
+
+            <ImageView
+                android:id="@+id/pasteBtn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:padding="10dp"
+                android:src="@drawable/ic_paste"
+                android:contentDescription="@string/paste" />
+        </LinearLayout>
+
+        <!-- Add button -->
+        <TextView
+            android:id="@+id/addBtn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="@string/add"
+            android:textColor="@color/white"
+            android:textSize="17sp"
+            android:fontFamily="@font/sf_pro_text_semibold"
+            android:background="@drawable/btn_blue"
+            android:paddingVertical="14dp"
+            android:layout_marginTop="12dp" />
+
+        <!-- status -->
+        <TextView
+            android:id="@+id/sheetStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="@color/label_secondary"
+            android:textSize="14sp"
+            android:fontFamily="@font/sf_pro_text_regular"
+            android:layout_marginTop="10dp"
+            android:visibility="gone"
+            android:text="" />
+
+        <!-- help -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:text="@string/add_album_subtitle"
+            android:textColor="@color/label_secondary"
+            android:textSize="13sp"
+            android:lineSpacingExtra="2dp"
+            android:fontFamily="@font/sf_pro_text_regular" />
+
+        <!-- existing albums -->
+        <TextView
+            android:id="@+id/albumsHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/your_albums"
+            android:textColor="@color/label_secondary"
+            android:textSize="13sp"
+            android:textAllCaps="true"
+            android:letterSpacing="0.05"
+            android:fontFamily="@font/sf_pro_text_semibold"
+            android:layout_marginTop="20dp"
+            android:layout_marginBottom="6dp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/albumList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </LinearLayout>
+</ScrollView>

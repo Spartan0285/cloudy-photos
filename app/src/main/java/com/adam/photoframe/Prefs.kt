@@ -1,0 +1,169 @@
+package com.adam.photoframe
+
+import android.content.Context
+import androidx.preference.PreferenceManager
+
+/** All user settings, stored in default SharedPreferences. */
+class Prefs(context: Context) {
+    private val sp = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+
+    /** Newline-separated public iCloud shared-album links. */
+    var icloudAlbums: List<String>
+        get() = sp.getString(KEY_ICLOUD, DEFAULT_ICLOUD)!!
+            .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString(KEY_ICLOUD, v.joinToString("\n")).apply()
+
+    /** Local folders to scan for images. */
+    var localFolders: List<String>
+        get() = sp.getString(KEY_LOCAL, DEFAULT_LOCAL)!!
+            .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString(KEY_LOCAL, v.joinToString("\n")).apply()
+
+    /** Seconds each photo is shown. */
+    var slideSeconds: Int
+        get() = sp.getInt(KEY_SLIDE_SECS, 8)
+        set(v) = sp.edit().putInt(KEY_SLIDE_SECS, v).apply()
+
+    var showClock: Boolean
+        get() = sp.getBoolean(KEY_CLOCK, true)
+        set(v) = sp.edit().putBoolean(KEY_CLOCK, v).apply()
+
+    var showWeather: Boolean
+        get() = sp.getBoolean(KEY_WEATHER, true)
+        set(v) = sp.edit().putBoolean(KEY_WEATHER, v).apply()
+
+    var showMemories: Boolean
+        get() = sp.getBoolean(KEY_MEMORIES, true)
+        set(v) = sp.edit().putBoolean(KEY_MEMORIES, v).apply()
+
+    /** Blurred fill behind letterboxed (portrait) photos. */
+    var blurredFill: Boolean
+        get() = sp.getBoolean(KEY_BLUR_FILL, true)
+        set(v) = sp.edit().putBoolean(KEY_BLUR_FILL, v).apply()
+
+    /** Shuffle order vs chronological. */
+    var shuffle: Boolean
+        get() = sp.getBoolean(KEY_SHUFFLE, true)
+        set(v) = sp.edit().putBoolean(KEY_SHUFFLE, v).apply()
+
+    /** Light mode for the Settings / Library chrome (slideshow stays photo-first). */
+    var lightMode: Boolean
+        get() = sp.getBoolean(KEY_LIGHT, false)
+        set(v) = sp.edit().putBoolean(KEY_LIGHT, v).apply()
+
+    /** Whether we've already sent the user to grant all-files access (ask once, not every launch). */
+    var askedStorageAccess: Boolean
+        get() = sp.getBoolean(KEY_ASKED_STORAGE, false)
+        set(v) = sp.edit().putBoolean(KEY_ASKED_STORAGE, v).apply()
+
+    /** Epoch millis of the last GitHub update check (throttle to once/day). */
+    var lastUpdateCheck: Long
+        get() = sp.getLong(KEY_UPDATE_CHECK, 0L)
+        set(v) = sp.edit().putLong(KEY_UPDATE_CHECK, v).apply()
+
+    var weatherLat: Double
+        get() = java.lang.Double.longBitsToDouble(sp.getLong(KEY_LAT, 0L)).let { if (it == 0.0) Double.NaN else it }
+        set(v) = sp.edit().putLong(KEY_LAT, java.lang.Double.doubleToRawLongBits(v)).apply()
+
+    var weatherLon: Double
+        get() = java.lang.Double.longBitsToDouble(sp.getLong(KEY_LON, 0L)).let { if (it == 0.0) Double.NaN else it }
+        set(v) = sp.edit().putLong(KEY_LON, java.lang.Double.doubleToRawLongBits(v)).apply()
+
+    /** Night dim: dim the screen between these hours (24h). -1 disables. */
+    var nightStartHour: Int
+        get() = sp.getInt(KEY_NIGHT_START, 22)
+        set(v) = sp.edit().putInt(KEY_NIGHT_START, v).apply()
+
+    var nightEndHour: Int
+        get() = sp.getInt(KEY_NIGHT_END, 7)
+        set(v) = sp.edit().putInt(KEY_NIGHT_END, v).apply()
+
+    var useFahrenheit: Boolean
+        get() = sp.getBoolean(KEY_FAHRENHEIT, true)
+        set(v) = sp.edit().putBoolean(KEY_FAHRENHEIT, v).apply()
+
+    /** Weather location as typed (ZIP or city); geocoded to lat/lon on save. */
+    var weatherPlace: String
+        get() = sp.getString(KEY_PLACE, "")!!
+        set(v) = sp.edit().putString(KEY_PLACE, v).apply()
+
+    /** Clock position on screen: 0 top-center,1 top-left,2 top-right,3 center,4 bottom-left,5 bottom-right. */
+    var clockPosition: Int
+        get() = sp.getInt(KEY_CLOCK_POS, 0)
+        set(v) = sp.edit().putInt(KEY_CLOCK_POS, v).apply()
+
+    /** Hide the clock/date until the screen is tapped. */
+    var clockHideUntilTap: Boolean
+        get() = sp.getBoolean(KEY_HIDE_CLOCK, false)
+        set(v) = sp.edit().putBoolean(KEY_HIDE_CLOCK, v).apply()
+
+    /** Transition style: 0 Ken Burns+fade,1 Crossfade,2 Dissolve,3 Slide,4 None. */
+    var transition: Int
+        get() = sp.getInt(KEY_TRANSITION, 0)
+        set(v) = sp.edit().putInt(KEY_TRANSITION, v).apply()
+
+    /** Cached album gallery info (token -> name/initials/cover), as JSON. */
+    fun cachedAlbumMeta(): List<AlbumMeta> {
+        val raw = sp.getString(KEY_ALBUM_META, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                AlbumMeta(o.optString("t"), o.optString("n"), o.optString("i"),
+                    o.optString("c").ifBlank { null })
+            }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun cacheAlbumMeta(list: List<AlbumMeta>) {
+        val arr = org.json.JSONArray()
+        list.forEach { m ->
+            arr.put(org.json.JSONObject()
+                .put("t", m.token).put("n", m.name).put("i", m.initials).put("c", m.coverPath ?: ""))
+        }
+        sp.edit().putString(KEY_ALBUM_META, arr.toString()).apply()
+    }
+
+    /** Photo ids the user has hidden from the slideshow rotation. */
+    var hiddenPhotos: Set<String>
+        get() = sp.getStringSet(KEY_HIDDEN, emptySet())!!.toSet()
+        set(v) = sp.edit().putStringSet(KEY_HIDDEN, v).apply()
+
+    fun isHidden(id: String) = hiddenPhotos.contains(id)
+
+    fun setHidden(id: String, hidden: Boolean) {
+        val cur = hiddenPhotos.toMutableSet()
+        if (hidden) cur.add(id) else cur.remove(id)
+        hiddenPhotos = cur
+    }
+
+    companion object {
+        private const val KEY_ICLOUD = "icloud_albums"
+        private const val KEY_LOCAL = "local_folders"
+        private const val KEY_SLIDE_SECS = "slide_seconds"
+        private const val KEY_CLOCK = "show_clock"
+        private const val KEY_WEATHER = "show_weather"
+        private const val KEY_MEMORIES = "show_memories"
+        private const val KEY_BLUR_FILL = "blurred_fill"
+        private const val KEY_SHUFFLE = "shuffle"
+        private const val KEY_LIGHT = "light_mode"
+        private const val KEY_ASKED_STORAGE = "asked_storage"
+        private const val KEY_UPDATE_CHECK = "last_update_check"
+        private const val KEY_LAT = "weather_lat"
+        private const val KEY_LON = "weather_lon"
+        private const val KEY_NIGHT_START = "night_start"
+        private const val KEY_NIGHT_END = "night_end"
+        private const val KEY_FAHRENHEIT = "use_fahrenheit"
+        private const val KEY_PLACE = "weather_place"
+        private const val KEY_CLOCK_POS = "clock_position"
+        private const val KEY_HIDE_CLOCK = "clock_hide_until_tap"
+        private const val KEY_TRANSITION = "transition_style"
+        private const val KEY_ALBUM_META = "album_meta_cache"
+        private const val KEY_HIDDEN = "hidden_photos"
+
+        // Default local folder: drop photos here over Wi-Fi/ADB/SD card.
+        private const val DEFAULT_LOCAL = "/sdcard/PhotoFrame"
+        private const val DEFAULT_ICLOUD = ""
+    }
+}

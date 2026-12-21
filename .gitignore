@@ -1,0 +1,26 @@
+# --- Build output / tooling (machine-specific) ---
+*.iml
+.gradle/
+.kotlin/
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+.idea/
+.DS_Store
+
+# --- Private research / reverse-engineering material — NEVER publish ---
+# Decompiled third-party APKs (Frameo, Rockchip, Adups) and RE notes: copyright, keep local only.
+research/
+onn-unlock/
+*.apk
+*.keystore
+*.jks
+
+# --- Anything holding the recipient's private iCloud album links ---
+# (Album links live in device prefs, not source, but guard against any local config file.)
+album-links.txt
+*.local.properties
+secrets.properties

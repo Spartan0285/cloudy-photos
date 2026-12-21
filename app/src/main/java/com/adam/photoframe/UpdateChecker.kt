@@ -1,0 +1,93 @@
+package com.adam.photoframe
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Checks the public GitHub repo's latest Release for a newer APK and, if found, downloads it and
+ * launches the system installer (the user taps "Install" once — we can't silently install without
+ * device-owner privileges). No private data ever leaves the device; this only reads a public repo.
+ *
+ * To ship an update: build a release APK, bump versionName, and publish a GitHub Release whose tag
+ * is the new version (e.g. "v1.1") with the APK attached as an asset.
+ */
+object UpdateChecker {
+
+    // Public repo that hosts releases. Owner/name only — nothing secret.
+    private const val OWNER = "spartan0285"
+    private const val REPO = "cloudy-photos"
+    private const val RELEASES_API = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
+
+    data class Update(val version: String, val apkUrl: String, val notes: String)
+
+    /** Returns an [Update] if the latest release is newer than [currentVersion], else null. */
+    suspend fun check(currentVersion: String): Update? = withContext(Dispatchers.IO) {
+        try {
+            val conn = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000; readTimeout = 8000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "CloudyPhotos")
+            }
+            if (conn.responseCode != 200) { conn.disconnect(); return@withContext null }
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val json = JSONObject(text)
+            val tag = json.optString("tag_name").removePrefix("v").removePrefix("V").trim()
+            if (tag.isEmpty() || !isNewer(tag, currentVersion)) return@withContext null
+            val assets = json.optJSONArray("assets") ?: return@withContext null
+            var apk: String? = null
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                if (a.optString("name").endsWith(".apk", true)) {
+                    apk = a.optString("browser_download_url"); break
+                }
+            }
+            apk?.let { Update(tag, it, json.optString("body")) }
+        } catch (e: Exception) { null }
+    }
+
+    /** Downloads the APK to cache; returns the file or null on failure. */
+    suspend fun download(ctx: Context, url: String): File? = withContext(Dispatchers.IO) {
+        try {
+            val out = File(ctx.cacheDir, "update.apk")
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000; readTimeout = 60000; instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "CloudyPhotos")
+            }
+            if (conn.responseCode != 200) { conn.disconnect(); return@withContext null }
+            conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
+            conn.disconnect()
+            out
+        } catch (e: Exception) { null }
+    }
+
+    /** Launches the system package installer for [apk]. User confirms the install. */
+    fun install(ctx: Context, apk: File) {
+        val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.updates", apk)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(intent)
+    }
+
+    /** Compares dotted numeric versions ("1.2" vs "1.10"); non-numeric parts are ignored. */
+    private fun isNewer(remote: String, current: String): Boolean {
+        val r = remote.split(".").map { it.toIntOrNull() ?: 0 }
+        val c = current.split(".").map { it.toIntOrNull() ?: 0 }
+        val n = maxOf(r.size, c.size)
+        for (i in 0 until n) {
+            val rv = r.getOrElse(i) { 0 }; val cv = c.getOrElse(i) { 0 }
+            if (rv != cv) return rv > cv
+        }
+        return false
+    }
+}

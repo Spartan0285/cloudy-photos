@@ -1,0 +1,17 @@
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="ic_bg">#1C1C1E</color>
+
+    <!-- iOS system palette (dark) -->
+    <color name="sys_blue">#FF0A84FF</color>
+    <color name="label">#FFFFFFFF</color>
+    <color name="label_secondary">#99EBEBF5</color>   <!-- 60% -->
+    <color name="label_tertiary">#4DEBEBF5</color>     <!-- 30% -->
+    <color name="fill_primary">#5C787880</color>
+    <color name="sheet_bg">#FF1C1C1E</color>
+    <color name="sheet_field">#FF2C2C2E</color>
+    <color name="sheet_field_stroke">#1FFFFFFF</color>
+    <color name="btn_gray">#FF2C2C2E</color>
+    <color name="scrim_glass">#66000000</color>
+</resources>

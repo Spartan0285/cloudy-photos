@@ -1,0 +1,496 @@
+package com.adam.photoframe
+
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.PorterDuff
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.ViewOutlineProvider
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.res.ResourcesCompat
+import androidx.lifecycle.lifecycleScope
+import com.adam.photoframe.databinding.ActivitySettingsBinding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var b: ActivitySettingsBinding
+    private lateinit var prefs: Prefs
+
+    private val light get() = prefs.lightMode
+    private val BG get() = if (light) 0xFFF2F2F7.toInt() else Color.BLACK
+    private val GROUP get() = if (light) 0xFFFFFFFF.toInt() else 0xFF1C1C1E.toInt()
+    private val DIVIDER get() = if (light) 0xFFC6C6C8.toInt() else 0xFF38383A.toInt()
+    private val LABEL get() = if (light) 0xFF000000.toInt() else Color.WHITE
+    private val VALUE get() = if (light) 0xFF8E8E93.toInt() else 0xFF8E8E93.toInt()
+    private val HEADER get() = if (light) 0xFF6D6D72.toInt() else 0xFF8E8E93.toInt()
+    private val BLUE get() = if (light) 0xFF007AFF.toInt() else 0xFF0A84FF.toInt()
+    private val GREEN = 0xFF34C759.toInt()
+    private val RED get() = if (light) 0xFFFF3B30.toInt() else 0xFFFF453A.toInt()
+
+    private lateinit var tfReg: Typeface
+    private lateinit var tfMed: Typeface
+    private lateinit var tfSemi: Typeface
+    private lateinit var tfDispSemi: Typeface
+    private lateinit var tfBold: Typeface
+
+    private val slideLabels = listOf("5 seconds", "10 seconds", "15 seconds", "30 seconds", "45 seconds",
+        "1 minute", "2 minutes", "5 minutes", "10 minutes", "30 minutes", "1 hour")
+    private val slideSecs = listOf(5, 10, 15, 30, 45, 60, 120, 300, 600, 1800, 3600)
+    private val transitionLabels = listOf("Ken Burns + Fade", "Crossfade", "Dissolve", "Slide", "None")
+    private val clockPosLabels = listOf("Top center", "Top left", "Top right", "Center", "Bottom left", "Bottom right")
+
+    private lateinit var slideDur: Spinner
+    private lateinit var transitionSp: Spinner
+    private lateinit var clockPosSp: Spinner
+    private lateinit var lightSw: SwitchCompat
+    private lateinit var shuffleSw: SwitchCompat
+    private lateinit var blurSw: SwitchCompat
+    private lateinit var memoriesSw: SwitchCompat
+    private lateinit var clockSw: SwitchCompat
+    private lateinit var hideClockSw: SwitchCompat
+    private lateinit var weatherSw: SwitchCompat
+    private lateinit var fahrenheitSw: SwitchCompat
+    private lateinit var placeEt: EditText
+    private lateinit var nightStartEt: EditText
+    private lateinit var nightEndEt: EditText
+    private lateinit var localEt: EditText
+    private lateinit var albumRow: LinearLayout
+
+    private val d get() = resources.displayMetrics.density
+    private fun dp(v: Int) = (v * d).toInt()
+    private fun coverDir() = File(cacheDir, "albumcovers")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        b = ActivitySettingsBinding.inflate(layoutInflater)
+        setContentView(b.root)
+        prefs = Prefs(this)
+        tfReg = ResourcesCompat.getFont(this, R.font.sf_pro_text_regular)!!
+        tfMed = ResourcesCompat.getFont(this, R.font.sf_pro_text_medium)!!
+        tfSemi = ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold)!!
+        tfDispSemi = ResourcesCompat.getFont(this, R.font.sf_pro_display_semibold)!!
+        tfBold = ResourcesCompat.getFont(this, R.font.sf_pro_display_bold)!!
+        buildUi()
+        b.root.silenceTapSounds()
+    }
+
+    // ---------------- UI construction ----------------
+
+    private fun buildUi() {
+        val c = b.content
+        b.root.setBackgroundColor(BG)
+
+        // Top bar: title + Done
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), 0, dp(16), dp(6))
+        }
+        bar.addView(TextView(this).apply {
+            text = "Settings"; setTextColor(LABEL); typeface = tfBold
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f); letterSpacing = -0.02f
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        bar.addView(TextView(this).apply {
+            text = "Done"; setTextColor(BLUE); typeface = tfSemi
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setPadding(dp(12), dp(10), dp(4), dp(10)); isClickable = true
+            setOnClickListener { save() }
+        })
+        c.addView(bar)
+
+        // (Albums live in the tap-to-open Gallery now, not here.)
+
+        // APPEARANCE
+        c.addView(header("Appearance"))
+        groupOf(c).let { g ->
+            lightSw = switchRow(g, "Light mode", prefs.lightMode)
+            lightSw.setOnCheckedChangeListener { _, on ->
+                if (on != prefs.lightMode) { prefs.lightMode = on; recreate() }
+            }
+        }
+        c.addView(footnote("Light mode themes the Settings screen. The slideshow and Library stay dark so photos pop."))
+
+        // SLIDESHOW
+        c.addView(header("Slideshow"))
+        groupOf(c).let { g ->
+            slideDur = spinnerRow(g, "Duration", slideLabels, nearestDurationIndex())
+            transitionSp = spinnerRow(g, "Transition", transitionLabels, prefs.transition)
+            shuffleSw = switchRow(g, "Shuffle order", prefs.shuffle)
+            blurSw = switchRow(g, "Blurred fill behind photos", prefs.blurredFill)
+            memoriesSw = switchRow(g, "Memories cards", prefs.showMemories)
+        }
+
+        // CLOCK
+        c.addView(header("Clock & date"))
+        groupOf(c).let { g ->
+            clockPosSp = spinnerRow(g, "Position", clockPosLabels, prefs.clockPosition)
+            clockSw = switchRow(g, "Show clock & date", prefs.showClock)
+            hideClockSw = switchRow(g, "Hide until I tap", prefs.clockHideUntilTap)
+        }
+
+        // WEATHER
+        c.addView(header("Weather"))
+        groupOf(c).let { g ->
+            weatherSw = switchRow(g, "Show weather", prefs.showWeather)
+            fahrenheitSw = switchRow(g, "Fahrenheit", prefs.useFahrenheit)
+            placeEt = inlineEditRow(g, "Location", "ZIP or city",
+                prefs.weatherPlace, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        }
+        c.addView(footnote("Enter a ZIP code (e.g. 10001) or a city (e.g. Austin, TX)."))
+
+        // NIGHT
+        c.addView(header("Night dimming"))
+        groupOf(c).let { g ->
+            nightStartEt = inlineEditRow(g, "Dim from (hour)", "22",
+                prefs.nightStartHour.toString(), InputType.TYPE_CLASS_NUMBER)
+            nightEndEt = inlineEditRow(g, "Until (hour)", "7",
+                prefs.nightEndHour.toString(), InputType.TYPE_CLASS_NUMBER)
+        }
+
+        // LOCAL PHOTOS
+        c.addView(header("Local photo folders"))
+        groupOf(c).let { g ->
+            localEt = EditText(this).apply {
+                setText(prefs.localFolders.joinToString("\n"))
+                hint = "/sdcard/PhotoFrame"; setHintTextColor(VALUE); setTextColor(LABEL)
+                typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                background = null; gravity = Gravity.TOP or Gravity.START
+                minLines = 1; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setAutofillHints()
+            }
+            g.addView(localEt)
+        }
+        c.addView(footnote("One folder per line. Photos you copy to the frame appear here."))
+
+        // Footer buttons
+        c.addView(ghostButton("Open Android Settings") {
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
+        })
+        c.addView(ghostButton("Developer options (ADB)") {
+            try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+            catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+        })
+    }
+
+    private fun header(text: String) = TextView(this).apply {
+        this.text = text.split(" ").joinToString(" ") { w ->
+            if (w.isNotEmpty() && w[0].isLetter()) w.replaceFirstChar { it.uppercase() } else w
+        }
+        setTextColor(if (light) 0xFF6D6D72.toInt() else 0xFFB3B3B8.toInt()); typeface = tfDispSemi
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); letterSpacing = 0f
+        val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        lp.setMargins(dp(32), dp(26), dp(32), dp(3)); layoutParams = lp
+    }
+
+    private fun footnote(text: String) = TextView(this).apply {
+        this.text = text; setTextColor(VALUE); typeface = tfReg
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        lp.setMargins(dp(32), dp(7), dp(32), 0); layoutParams = lp
+    }
+
+    private fun groupOf(parent: LinearLayout): LinearLayout {
+        val g = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(12).toFloat() }
+            clipToOutline = true
+        }
+        val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        lp.setMargins(dp(16), 0, dp(16), 0); g.layoutParams = lp
+        parent.addView(g)
+        return g
+    }
+
+    private fun rowBase() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(50); setPadding(dp(16), dp(6), dp(16), dp(6))
+    }
+
+    private fun labelView(text: String) = TextView(this).apply {
+        this.text = text; setTextColor(LABEL); typeface = tfReg
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+    }
+
+    private fun addRow(group: LinearLayout, row: View) {
+        if (group.childCount > 0) {
+            val div = View(this).apply { setBackgroundColor(DIVIDER) }
+            val lp = LinearLayout.LayoutParams(MATCH_PARENT, (d * 0.5f).toInt().coerceAtLeast(1))
+            lp.setMargins(dp(16), 0, 0, 0); div.layoutParams = lp
+            group.addView(div)
+        }
+        group.addView(row)
+    }
+
+    private fun switchRow(group: LinearLayout, label: String, checked: Boolean): SwitchCompat {
+        val row = rowBase()
+        row.addView(labelView(label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val sw = SwitchCompat(this).apply {
+            isChecked = checked
+            trackDrawable = ResourcesCompat.getDrawable(resources, R.drawable.switch_track_ios, null)
+            thumbDrawable = ResourcesCompat.getDrawable(resources, R.drawable.switch_thumb_ios, null)
+            thumbTintList = null
+            // In light mode the OFF track is light grey (iOS); checked stays green.
+            trackTintList = if (light) android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(GREEN, 0xFFE9E9EA.toInt())
+            ) else null
+            switchMinWidth = dp(51); switchPadding = 0; setPadding(0, 0, 0, 0)
+            isSoundEffectsEnabled = false
+        }
+        // Let the switch measure to its own drawables (51x31 track, 27 thumb); a fixed box
+        // clips the thumb into a squished oval.
+        row.addView(sw, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.CENTER_VERTICAL })
+        addRow(group, row)
+        return sw
+    }
+
+    private fun spinnerRow(group: LinearLayout, label: String, items: List<String>, sel: Int): Spinner {
+        val row = rowBase()
+        row.addView(labelView(label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val sp = Spinner(this, Spinner.MODE_DROPDOWN)
+        val a = ArrayAdapter(this, R.layout.spinner_item_value, items)
+        a.setDropDownViewResource(R.layout.spinner_dropdown_item)
+        sp.adapter = a
+        sp.setSelection(sel.coerceIn(0, items.size - 1))
+        sp.setBackgroundColor(Color.TRANSPARENT)
+        sp.setPadding(0, 0, 0, 0)
+        sp.setPopupBackgroundResource(R.drawable.spinner_popup_bg)
+        sp.dropDownWidth = dp(230)
+        sp.dropDownVerticalOffset = dp(6)
+        row.addView(sp, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        val chev = ImageView(this).apply { setImageResource(R.drawable.ic_chevron) }
+        val clp = LinearLayout.LayoutParams(dp(13), dp(13)); clp.marginStart = dp(5); chev.layoutParams = clp
+        row.addView(chev)
+        row.isClickable = true
+        row.setOnClickListener { sp.performClick() }
+        addRow(group, row)
+        return sp
+    }
+
+    private fun inlineEditRow(group: LinearLayout, label: String, hint: String, text: String, inType: Int): EditText {
+        val row = rowBase()
+        row.addView(labelView(label))
+        val et = EditText(this).apply {
+            setText(text); this.hint = hint; setHintTextColor(VALUE); setTextColor(LABEL)
+            typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            background = null; gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            maxLines = 1; inputType = inType; setPadding(dp(10), 0, 0, 0)
+            setAutofillHints()
+        }
+        row.addView(et, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addRow(group, row)
+        return et
+    }
+
+    private fun ghostButton(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text; setTextColor(BLUE); typeface = tfReg
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); isAllCaps = false
+        background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(12).toFloat() }
+        val lp = LinearLayout.LayoutParams(MATCH_PARENT, dp(50))
+        lp.setMargins(dp(16), dp(14), dp(16), 0); layoutParams = lp
+        stateListAnimator = null
+        setOnClickListener { onClick() }
+    }
+
+    // ---------------- Album gallery ----------------
+
+    private fun renderAlbums() {
+        albumRow.removeAllViews()
+        val meta = prefs.cachedAlbumMeta().associateBy { it.token }
+        for (link in prefs.icloudAlbums) {
+            val tok = ICloudSharedAlbum.extractToken(link) ?: link
+            albumRow.addView(albumCard(link, meta[tok]))
+        }
+        albumRow.addView(addTile())
+        albumRow.silenceTapSounds()
+    }
+
+    private fun albumCard(link: String, meta: AlbumMeta?): View {
+        val size = dp(154)
+        val card = FrameLayout(this).apply {
+            background = GradientDrawable().apply { setColor(0xFF1C1C1E.toInt()); cornerRadius = dp(18).toFloat() }
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) =
+                    o.setRoundRect(0, 0, v.width, v.height, dp(18).toFloat())
+            }
+        }
+        val lp = LinearLayout.LayoutParams(size, size); lp.marginEnd = dp(12); card.layoutParams = lp
+
+        val cover = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        meta?.coverPath?.let { p ->
+            val f = File(p)
+            if (f.exists()) BitmapFactory.decodeFile(p)?.let { cover.setImageBitmap(it) }
+        }
+        card.addView(cover, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        val scrim = View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x00000000, 0xBF000000.toInt()))
+        }
+        card.addView(scrim, FrameLayout.LayoutParams(MATCH_PARENT, dp(78), Gravity.BOTTOM))
+
+        val name = TextView(this).apply {
+            text = meta?.name ?: "Loading\u2026"
+            setTextColor(Color.WHITE); typeface = tfDispSemi
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setShadowLayer(6f, 0f, 1f, 0x99000000.toInt())
+        }
+        card.addView(name, FrameLayout.LayoutParams(dp(130), WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
+            setMargins(dp(11), 0, dp(10), dp(11))
+        })
+
+        if (!meta?.initials.isNullOrBlank()) {
+            val badge = TextView(this).apply {
+                text = meta!!.initials; setTextColor(Color.WHITE); typeface = tfSemi
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL; setColor(0x80000000.toInt())
+                    setStroke(dp(1), 0xCCFFFFFF.toInt())
+                }
+            }
+            card.addView(badge, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END).apply {
+                setMargins(0, dp(9), dp(9), 0)
+            })
+        }
+
+        card.isClickable = true
+        card.setOnClickListener {
+            startActivity(Intent(this, AlbumDetailActivity::class.java)
+                .putExtra(AlbumDetailActivity.EXTRA_LINK, link)
+                .putExtra(AlbumDetailActivity.EXTRA_NAME, meta?.name ?: "Album"))
+        }
+        card.setOnLongClickListener { confirmRemove(link, meta?.name); true }
+        return card
+    }
+
+    private fun addTile(): View {
+        val size = dp(154)
+        val card = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(0xFF161618.toInt()); cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), 0xFF2C2C2E.toInt())
+            }
+            isClickable = true
+            setOnClickListener { AddAlbumSheet.show(this@SettingsActivity, prefs, null) { onAlbumsChanged() } }
+        }
+        card.layoutParams = LinearLayout.LayoutParams(size, size)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+        }
+        col.addView(TextView(this).apply {
+            text = "+"; setTextColor(BLUE); typeface = tfReg
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 46f); gravity = Gravity.CENTER
+            includeFontPadding = false
+        })
+        col.addView(TextView(this).apply {
+            text = "Add Album"; setTextColor(VALUE); typeface = tfMed
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); gravity = Gravity.CENTER
+            val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT); lp.topMargin = dp(9); layoutParams = lp
+        })
+        card.addView(col, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        return card
+    }
+
+    private fun confirmRemove(link: String, name: String?) {
+        AlertDialog.Builder(this)
+            .setTitle("Remove ${name ?: "this album"}?")
+            .setMessage("Its photos will stop showing on the frame. You can add it back any time.")
+            .setPositiveButton("Remove") { _, _ ->
+                val tok = ICloudSharedAlbum.extractToken(link)
+                prefs.icloudAlbums = prefs.icloudAlbums.filter { ICloudSharedAlbum.extractToken(it) != tok }
+                onAlbumsChanged()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun onAlbumsChanged() { renderAlbums(); refreshMeta() }
+
+    private fun refreshMeta() {
+        lifecycleScope.launch {
+            val links = prefs.icloudAlbums
+            val have = prefs.cachedAlbumMeta().associateBy { it.token }.toMutableMap()
+            for (link in links) {
+                val tok = ICloudSharedAlbum.extractToken(link) ?: continue
+                val existing = have[tok]
+                if (existing?.coverPath != null && File(existing.coverPath).exists()) continue
+                // If the album is momentarily unreachable, keep any prior meta, else show a
+                // neutral placeholder (no cover ⇒ it's retried next time Settings opens).
+                val m = withContext(Dispatchers.IO) { ICloudSharedAlbum.fetchMeta(link, coverDir()) }
+                    ?: existing ?: AlbumMeta(tok, "Shared Album", "", null)
+                have[tok] = m
+                prefs.cacheAlbumMeta(links.mapNotNull { l -> ICloudSharedAlbum.extractToken(l)?.let { have[it] } })
+                renderAlbums()
+            }
+        }
+    }
+
+    // ---------------- Save ----------------
+
+    private fun nearestDurationIndex(): Int {
+        val i = slideSecs.indexOf(prefs.slideSeconds)
+        if (i >= 0) return i
+        val nearest = slideSecs.minByOrNull { kotlin.math.abs(it - prefs.slideSeconds) }
+        return slideSecs.indexOf(nearest).coerceAtLeast(0)
+    }
+
+    private fun save() {
+        prefs.localFolders = localEt.text.toString().split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        prefs.slideSeconds = slideSecs.getOrElse(slideDur.selectedItemPosition) { 8 }
+        prefs.transition = transitionSp.selectedItemPosition
+        prefs.clockPosition = clockPosSp.selectedItemPosition
+        prefs.shuffle = shuffleSw.isChecked
+        prefs.blurredFill = blurSw.isChecked
+        prefs.showMemories = memoriesSw.isChecked
+        prefs.showClock = clockSw.isChecked
+        prefs.clockHideUntilTap = hideClockSw.isChecked
+        prefs.showWeather = weatherSw.isChecked
+        prefs.useFahrenheit = fahrenheitSw.isChecked
+        prefs.nightStartHour = nightStartEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 22
+        prefs.nightEndHour = nightEndEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 7
+
+        val place = placeEt.text.toString().trim()
+        if (place.isNotEmpty() && place != prefs.weatherPlace) {
+            lifecycleScope.launch {
+                val resolved = withContext(Dispatchers.IO) { GeocodeService.resolve(place) }
+                if (resolved != null) {
+                    prefs.weatherPlace = place; prefs.weatherLat = resolved.lat; prefs.weatherLon = resolved.lon
+                    finish()
+                } else {
+                    Toast.makeText(this@SettingsActivity, "Couldn't find \u201C$place\u201D", Toast.LENGTH_LONG).show()
+                }
+            }
+        } else {
+            if (place.isEmpty()) prefs.weatherPlace = ""
+            finish()
+        }
+    }
+}

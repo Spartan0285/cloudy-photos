@@ -1,0 +1,107 @@
+package com.adam.photoframe
+
+import android.graphics.Bitmap
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.widget.ImageView
+import androidx.annotation.RequiresApi
+
+/**
+ * Apple-style "Liquid Glass" chrome, built on native Android graphics (no deps):
+ *   - the backdrop (a blurred screenshot) is drawn as the panel's own content,
+ *   - an AGSL runtime shader refracts it near the rounded edges, adds a specular
+ *     sheen + bright rim, tints it for legibility, and clips to a rounded rect.
+ *
+ * AGSL RuntimeShader needs API 33 (Tiramisu); the onn frame is Android 13, so it
+ * runs there. Older frames fall back to a translucent rounded tint.
+ */
+object Glass {
+
+    private const val SRC = """
+        uniform shader content;
+        uniform float2 iSize;
+        uniform float iRadius;
+        uniform float iRefract;
+        uniform float iTint;
+        uniform float iLight;
+
+        float roundedDist(float2 p) {
+            float2 q = abs(p - iSize * 0.5) - (iSize * 0.5 - iRadius);
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - iRadius;
+        }
+
+        half4 main(float2 p) {
+            float d = roundedDist(p);                       // <0 inside
+            // Refraction: bend the backdrop inward near the edges, like thick glass.
+            float depth = clamp(-d / max(iRadius, 1.0), 0.0, 1.0);
+            float2 dir = (iSize * 0.5 - p) / (length(iSize * 0.5 - p) + 1e-3);
+            float disp = (1.0 - smoothstep(0.0, 1.0, depth)) * iRefract;
+            half4 col = content.eval(p + dir * disp);
+
+            // Frosted tint: darken slightly for white-text legibility, with a faint lift
+            // so the capsule still reads as its own panel over dark letterbox corners.
+            col.rgb = mix(col.rgb, half3(0.09, 0.09, 0.11), iTint);
+            col.rgb += half3(0.02);
+
+            // Specular: soft sheen falling from the top edge.
+            float sheen = smoothstep(iSize.y * 0.6, 0.0, p.y) * iLight;
+            col.rgb += half3(sheen);
+
+            // Gentle glass rim right at the edge.
+            float rim = (1.0 - smoothstep(0.0, 2.0, abs(d))) * iLight * 1.8;
+            col.rgb += half3(rim);
+
+            // Rounded-rect alpha (anti-aliased), premultiplied.
+            float aa = 1.0 - smoothstep(-1.0, 1.0, d);
+            col.a *= aa;
+            col.rgb *= aa;
+            return col;
+        }
+    """
+
+    val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+    /**
+     * Turn [panel] into a glass surface over [backdrop] (a full-screen blurred
+     * bitmap in screen pixels). Uses the panel's on-screen position to sample the
+     * region behind it. Call once the panel is laid out and visible.
+     */
+    fun apply(panel: ImageView, backdrop: Bitmap?, radiusPx: Float, tint: Float = 0.30f, light: Float = 0.13f) {
+        if (!supported || backdrop == null) { fallback(panel, radiusPx); return }
+        panel.post { applyNow(panel, backdrop, radiusPx, tint, light) }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun applyNow(panel: ImageView, backdrop: Bitmap, radiusPx: Float, tint: Float, light: Float) {
+        val vw = panel.width; val vh = panel.height
+        if (vw <= 0 || vh <= 0) return
+        val loc = IntArray(2); panel.getLocationOnScreen(loc)
+        val x = loc[0].coerceIn(0, (backdrop.width - 1).coerceAtLeast(0))
+        val y = loc[1].coerceIn(0, (backdrop.height - 1).coerceAtLeast(0))
+        val cw = vw.coerceAtMost(backdrop.width - x).coerceAtLeast(1)
+        val ch = vh.coerceAtMost(backdrop.height - y).coerceAtLeast(1)
+        val crop = try { Bitmap.createBitmap(backdrop, x, y, cw, ch) } catch (_: Exception) { return }
+        panel.scaleType = ImageView.ScaleType.FIT_XY
+        panel.background = null
+        panel.setImageBitmap(crop)
+        val sh = RuntimeShader(SRC).apply {
+            setFloatUniform("iSize", vw.toFloat(), vh.toFloat())
+            setFloatUniform("iRadius", radiusPx)
+            setFloatUniform("iRefract", 18f)
+            setFloatUniform("iTint", tint)
+            setFloatUniform("iLight", light)
+        }
+        panel.setRenderEffect(RenderEffect.createRuntimeShaderEffect(sh, "content"))
+    }
+
+    private fun fallback(panel: ImageView, radiusPx: Float) {
+        panel.setImageDrawable(null)
+        panel.background = GradientDrawable().apply {
+            setColor(0x59101014)                 // translucent dark
+            cornerRadius = radiusPx
+            setStroke((radiusPx * 0.06f).coerceAtLeast(1f).toInt(), 0x33FFFFFF)
+        }
+    }
+}

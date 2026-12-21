@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- iOS 26/27 knob: a short, slightly-wide squircle that sits INSIDE the track with a
+     clear margin above/below (bigger T/B inset than L/R). The inset also stops
+     SwitchCompat clipping it at the track ends. Box is 31x31 (= track height). -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="3dp"
+    android:insetRight="3dp"
+    android:insetTop="5dp"
+    android:insetBottom="5dp">
+    <shape android:shape="rectangle">
+        <solid android:color="#FFFFFF" />
+        <corners android:radius="7dp" />
+        <size android:width="25dp" android:height="21dp" />
+    </shape>
+</inset>

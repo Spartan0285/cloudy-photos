@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Cloudy Photos</string>
+    <string name="add_shared_album">Add Shared Album</string>
+    <string name="add_album_hint">Paste a public iCloud link</string>
+    <string name="add_album_subtitle">In Photos on your iPhone, open a shared album, turn on \u201CPublic Website,\u201D and copy the link.</string>
+    <string name="paste">Paste</string>
+    <string name="add">Add Album</string>
+    <string name="cancel">Cancel</string>
+    <string name="your_albums">Your albums</string>
+    <string name="settings">Settings</string>
+</resources>
