@@ -146,6 +146,7 @@ class SlideshowActivity : AppCompatActivity() {
 
         startClock()
         startNightDimLoop()
+        startUpdateLoop()
     }
 
     override fun onResume() {
@@ -159,30 +160,28 @@ class SlideshowActivity : AppCompatActivity() {
         refreshClock()
         startSlideshow()
         startWeatherLoop()
-        maybeCheckForUpdate()
+        refreshUpdateDot()
     }
 
-    /** Once a day, see if a newer release is published; if so, download it and offer to install. */
-    private fun maybeCheckForUpdate() {
-        val now = System.currentTimeMillis()
-        if (now - prefs.lastUpdateCheck < 24 * 60 * 60_000L) return
-        prefs.lastUpdateCheck = now
-        lifecycleScope.launch {
-            try {
-                val current = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "0" } catch (_: Exception) { "0" }
-                val update = UpdateChecker.check(current) ?: return@launch
-                val apk = UpdateChecker.download(this@SlideshowActivity, update.apkUrl) ?: return@launch
-                if (isFinishing || isDestroyed) return@launch
-                androidx.appcompat.app.AlertDialog.Builder(this@SlideshowActivity)
-                    .setTitle("Update available")
-                    .setMessage("Cloudy Photos ${update.version} is ready to install.")
-                    .setPositiveButton("Install") { _, _ ->
-                        try { UpdateChecker.install(this@SlideshowActivity, apk) } catch (_: Exception) {}
-                    }
-                    .setNegativeButton("Later", null)
-                    .show()
-            } catch (t: Throwable) { Log.w("Update", "check failed", t) }
+    private var updateJob: Job? = null
+    /** Always-on loop: periodically checks GitHub for a newer release, drives the gear badge, and
+     *  (inside the user's overnight window, with auto-update on) installs it — silently via root on
+     *  the gift frame, or leaving the badge for a one-tap install elsewhere. See [UpdateManager]. */
+    private fun startUpdateLoop() {
+        updateJob?.cancel()
+        updateJob = lifecycleScope.launch {
+            while (isActive) {
+                try { UpdateManager.tick(this@SlideshowActivity, prefs, this) }
+                catch (t: Throwable) { Log.w("Update", "tick failed", t) }
+                refreshUpdateDot()
+                delay(30 * 60_000L)   // re-evaluate every 30 min
+            }
         }
+    }
+
+    /** Show the red dot on the gear whenever an update is waiting to be installed. */
+    private fun refreshUpdateDot() {
+        b.updateDot.visibility = if (prefs.pendingUpdateVersion.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     override fun onPause() {
@@ -192,7 +191,7 @@ class SlideshowActivity : AppCompatActivity() {
         player?.pause()
         try { menuPopup?.dismiss() } catch (_: Exception) {}; menuPopup = null
     }
-    override fun onDestroy() { super.onDestroy(); releaseLocks(); player?.release(); player = null }
+    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); releaseLocks(); player?.release(); player = null }
 
     private fun acquireLocks() {
         releaseLocks()   // avoid leaking the previous locks if onCreate runs again (config-change recreate)

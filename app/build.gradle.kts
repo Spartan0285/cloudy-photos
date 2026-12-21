@@ -1,7 +1,15 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// Optional release keystore. If keystore/release.jks (+ keystore/keystore.properties) is present,
+// release builds are signed with it; otherwise they fall back to the debug key so the frames can
+// still self-update in place with no reinstall. The keystore dir is gitignored — never committed.
+val releaseKeystore = rootProject.file("keystore/release.jks")
 
 android {
     namespace = "com.adam.photoframe"
@@ -11,15 +19,31 @@ android {
         applicationId = "com.adam.photoframe"
         minSdk = 24
         targetSdk = 30
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         // RK3326 frames are 32-bit ARM
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
+    }
+
+    signingConfigs {
+        if (releaseKeystore.exists()) {
+            create("release") {
+                val props = Properties().apply {
+                    FileInputStream(rootProject.file("keystore/keystore.properties")).use { load(it) }
+                }
+                storeFile = releaseKeystore
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = if (releaseKeystore.exists()) signingConfigs.getByName("release")
+                            else signingConfigs.getByName("debug")
         }
     }
     compileOptions {

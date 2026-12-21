@@ -83,6 +83,13 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var nightEndEt: EditText
     private lateinit var localEt: EditText
     private lateinit var albumRow: LinearLayout
+    private lateinit var autoUpdateSw: IosSwitch
+    private lateinit var updStartEt: EditText
+    private lateinit var updEndEt: EditText
+    private lateinit var updateLabel: TextView
+    private lateinit var updateSub: TextView
+    private lateinit var updateBadge: TextView
+    private var updateBusy = false
 
     private val d get() = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -195,6 +202,20 @@ class SettingsActivity : AppCompatActivity() {
             g.addView(localEt)
         }
         c.addView(footnote("One folder per line. Photos you copy to the frame appear here."))
+
+        // UPDATES
+        c.addView(header("Updates"))
+        groupOf(c).let { g ->
+            updateRow(g)
+            autoUpdateSw = switchRow(g, "Auto-update overnight", prefs.autoUpdate)
+            updStartEt = inlineEditRow(g, "Install from (hour)", "2",
+                prefs.updateWindowStart.toString(), InputType.TYPE_CLASS_NUMBER)
+            updEndEt = inlineEditRow(g, "Until (hour)", "6",
+                prefs.updateWindowEnd.toString(), InputType.TYPE_CLASS_NUMBER)
+        }
+        c.addView(footnote("Version ${UpdateManager.currentVersion(this)}. Updates come from GitHub " +
+            "and install during the overnight window \u2014 the gift frame installs silently; others " +
+            "show a badge to tap."))
 
         // Footer buttons
         c.addView(ghostButton("Open Android Settings") {
@@ -314,6 +335,78 @@ class SettingsActivity : AppCompatActivity() {
         row.addView(et, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addRow(group, row)
         return et
+    }
+
+    /** The "Check for Updates" / "Update Available" row, with a red "1" badge when one is waiting. */
+    private fun updateRow(group: LinearLayout) {
+        val row = rowBase()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        updateLabel = TextView(this).apply {
+            setTextColor(LABEL); typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+        }
+        updateSub = TextView(this).apply {
+            setTextColor(VALUE); typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            visibility = View.GONE
+        }
+        col.addView(updateLabel); col.addView(updateSub)
+        row.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        updateBadge = TextView(this).apply {
+            text = "1"; setTextColor(Color.WHITE); typeface = tfSemi; gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); includeFontPadding = false
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(RED) }
+            visibility = View.GONE
+        }
+        row.addView(updateBadge, LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+            marginEnd = dp(8); gravity = Gravity.CENTER_VERTICAL
+        })
+        row.addView(ImageView(this).apply { setImageResource(R.drawable.ic_chevron) },
+            LinearLayout.LayoutParams(dp(13), dp(13)).apply { gravity = Gravity.CENTER_VERTICAL })
+        row.isClickable = true
+        row.setOnClickListener { onUpdateRowTap() }
+        addRow(group, row)
+        refreshUpdateRow()
+    }
+
+    private fun refreshUpdateRow() {
+        val pending = prefs.pendingUpdateVersion
+        if (pending.isNotEmpty()) {
+            updateLabel.text = "Update Available"
+            updateSub.text = "Version $pending \u00B7 tap to update now"
+            updateSub.visibility = View.VISIBLE
+            updateBadge.visibility = View.VISIBLE
+        } else {
+            updateLabel.text = "Check for Updates"
+            updateSub.visibility = View.GONE
+            updateBadge.visibility = View.GONE
+        }
+    }
+
+    private fun onUpdateRowTap() {
+        if (updateBusy) return
+        updateBusy = true
+        if (prefs.pendingUpdateVersion.isNotEmpty()) {
+            Toast.makeText(this, "Updating\u2026", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val silent = UpdateManager.installNow(this@SettingsActivity, prefs)
+                updateBusy = false
+                refreshUpdateRow()
+                if (!silent) Toast.makeText(this@SettingsActivity,
+                    "Downloaded \u2014 confirm the install", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            updateLabel.text = "Checking\u2026"
+            lifecycleScope.launch {
+                val upd = withContext(Dispatchers.IO) {
+                    UpdateChecker.check(UpdateManager.currentVersion(this@SettingsActivity))
+                }
+                prefs.pendingUpdateVersion = upd?.version ?: ""
+                prefs.lastUpdateCheck = System.currentTimeMillis()
+                updateBusy = false
+                refreshUpdateRow()
+                if (upd == null) Toast.makeText(this@SettingsActivity,
+                    "You\u2019re up to date", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun ghostButton(text: String, onClick: () -> Unit) = Button(this).apply {
@@ -499,6 +592,9 @@ class SettingsActivity : AppCompatActivity() {
         prefs.useFahrenheit = fahrenheitSw.isChecked
         prefs.nightStartHour = nightStartEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 22
         prefs.nightEndHour = nightEndEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 7
+        prefs.autoUpdate = autoUpdateSw.isChecked
+        prefs.updateWindowStart = updStartEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 2
+        prefs.updateWindowEnd = updEndEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 6
 
         val place = placeEt.text.toString().trim()
         if (place.isNotEmpty() && place != prefs.weatherPlace) {

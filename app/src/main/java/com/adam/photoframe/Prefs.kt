@@ -67,6 +67,25 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_UPDATE_CHECK, 0L)
         set(v) = sp.edit().putLong(KEY_UPDATE_CHECK, v).apply()
 
+    /** Auto-install updates during the overnight window (silent where root is available). */
+    var autoUpdate: Boolean
+        get() = sp.getBoolean(KEY_AUTO_UPDATE, true)
+        set(v) = sp.edit().putBoolean(KEY_AUTO_UPDATE, v).apply()
+
+    /** Overnight auto-update window, 24h hours. Default 2:00–6:00. */
+    var updateWindowStart: Int
+        get() = sp.getInt(KEY_UPD_START, 2)
+        set(v) = sp.edit().putInt(KEY_UPD_START, v).apply()
+
+    var updateWindowEnd: Int
+        get() = sp.getInt(KEY_UPD_END, 6)
+        set(v) = sp.edit().putInt(KEY_UPD_END, v).apply()
+
+    /** Version string of a detected-but-not-yet-installed update; drives the red badge. "" = none. */
+    var pendingUpdateVersion: String
+        get() = sp.getString(KEY_PENDING_UPD, "")!!
+        set(v) = sp.edit().putString(KEY_PENDING_UPD, v).apply()
+
     /** Bias the Ken Burns pan/zoom toward detected faces (on-device, offline). */
     var faceKenBurns: Boolean
         get() = sp.getBoolean(KEY_FACE_KB, true)
@@ -172,6 +191,10 @@ class Prefs(context: Context) {
         private const val KEY_LIGHT = "light_mode"
         private const val KEY_ASKED_STORAGE = "asked_storage"
         private const val KEY_UPDATE_CHECK = "last_update_check"
+        private const val KEY_AUTO_UPDATE = "auto_update"
+        private const val KEY_UPD_START = "update_window_start"
+        private const val KEY_UPD_END = "update_window_end"
+        private const val KEY_PENDING_UPD = "pending_update_version"
         private const val KEY_FACE_KB = "face_ken_burns"
         private const val KEY_NEW_BANNER = "new_photo_banner"
         private const val KEY_KNOWN = "known_photos"

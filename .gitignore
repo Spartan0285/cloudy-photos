@@ -24,3 +24,6 @@ onn-unlock/
 album-links.txt
 *.local.properties
 secrets.properties
+
+# --- Release signing key (keep local, never publish) ---
+keystore/

@@ -79,6 +79,36 @@ object UpdateChecker {
         ctx.startActivity(intent)
     }
 
+    /**
+     * Runs [cmd] as root. These cheap frames carry an AOSP-style `su` (syntax `su <uid> <cmd>`);
+     * some rooted builds use the Magisk-style `su -c "<cmd>"`. Try both; return stdout+stderr on a
+     * clean (exit 0, no permission error) run, else null. Nothing here reaches the network.
+     */
+    private fun runSu(vararg cmd: String): String? {
+        val forms = listOf(
+            listOf("su", "0") + cmd,
+            listOf("su", "root") + cmd,
+            listOf("su", "-c", cmd.joinToString(" "))
+        )
+        for (full in forms) {
+            try {
+                val p = ProcessBuilder(full).redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().use { it.readText() }
+                val code = p.waitFor()
+                if (code == 0 && !out.contains("not permitted") && !out.contains("not found") &&
+                    !out.contains("invalid uid")) return out
+            } catch (_: Exception) { /* try next form */ }
+        }
+        return null
+    }
+
+    /** True if the app can obtain root — i.e. unattended silent installs are possible (the gift). */
+    fun rootAvailable(): Boolean = runSu("id")?.contains("uid=0") == true
+
+    /** Silently installs [apk] via root (`pm install -r`). Returns true on success. */
+    fun installSilent(apk: File): Boolean =
+        runSu("pm", "install", "-r", apk.absolutePath)?.contains("Success", ignoreCase = true) == true
+
     /** Compares dotted numeric versions ("1.2" vs "1.10"); non-numeric parts are ignored. */
     private fun isNewer(remote: String, current: String): Boolean {
         val r = remote.split(".").map { it.toIntOrNull() ?: 0 }
