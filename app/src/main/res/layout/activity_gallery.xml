@@ -43,86 +43,14 @@
         android:scrollbars="none"
         android:visibility="gone" />
 
-    <!-- Bottom-left tab bar -->
-    <LinearLayout
-        android:id="@+id/tabBar"
+    <!-- Bottom-left tab bar: shared condensed→fan-out component -->
+    <com.adam.photoframe.FrameTabsView
+        android:id="@+id/frameTabs"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|start"
         android:layout_marginStart="24dp"
-        android:layout_marginBottom="26dp"
-        android:orientation="horizontal"
-        android:background="@drawable/chrome_bar"
-        android:padding="6dp">
-
-        <LinearLayout
-            android:id="@+id/tabLibrary"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center"
-            android:minWidth="86dp"
-            android:background="@drawable/tab_selected"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:paddingTop="9dp"
-            android:paddingBottom="9dp">
-            <ImageView
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:src="@drawable/ic_library"
-                android:contentDescription="@null" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:text="Library"
-                android:textColor="@color/white"
-                android:textSize="11sp"
-                android:fontFamily="@font/sf_pro_text_semibold" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/tabAlbums"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center"
-            android:minWidth="86dp"
-            android:layout_marginStart="4dp"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:paddingTop="9dp"
-            android:paddingBottom="9dp">
-            <ImageView
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:src="@drawable/ic_albums"
-                android:contentDescription="@null" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:text="Shared Albums"
-                android:textColor="@color/white"
-                android:textSize="11sp"
-                android:fontFamily="@font/sf_pro_text_semibold" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- Bottom-right close -->
-    <ImageView
-        android:id="@+id/galleryClose"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
-        android:layout_gravity="bottom|end"
-        android:layout_marginEnd="24dp"
-        android:layout_marginBottom="26dp"
-        android:background="@drawable/chrome_circle"
-        android:padding="15dp"
-        android:src="@drawable/ic_chevron_left"
-        android:rotation="180"
-        android:contentDescription="Close" />
+        android:layout_marginBottom="26dp" />
 
     <!-- ===== Full-screen viewer ===== -->
     <FrameLayout
@@ -143,6 +71,22 @@
             android:layout_height="120dp"
             android:layout_gravity="top"
             android:background="@drawable/scrim_top" />
+
+        <TextView
+            android:id="@+id/viewerReactions"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="36dp"
+            android:background="@drawable/reaction_pill"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="9dp"
+            android:paddingBottom="9dp"
+            android:textSize="20sp"
+            android:textColor="@color/white"
+            android:visibility="gone"
+            android:text="" />
 
         <LinearLayout
             android:id="@+id/viewerBar"

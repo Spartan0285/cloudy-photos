@@ -156,6 +156,22 @@
             android:layout_gravity="top"
             android:background="@drawable/scrim_top" />
 
+        <TextView
+            android:id="@+id/viewerReactions"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="36dp"
+            android:background="@drawable/reaction_pill"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="9dp"
+            android:paddingBottom="9dp"
+            android:textSize="20sp"
+            android:textColor="#FFFFFF"
+            android:visibility="gone"
+            android:text="" />
+
         <FrameLayout
             android:id="@+id/viewerBar"
             android:layout_width="match_parent"

@@ -72,6 +72,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var shuffleSw: SwitchCompat
     private lateinit var blurSw: SwitchCompat
     private lateinit var memoriesSw: SwitchCompat
+    private lateinit var faceKbSw: SwitchCompat
+    private lateinit var newBannerSw: SwitchCompat
     private lateinit var clockSw: SwitchCompat
     private lateinit var hideClockSw: SwitchCompat
     private lateinit var weatherSw: SwitchCompat
@@ -143,6 +145,8 @@ class SettingsActivity : AppCompatActivity() {
             shuffleSw = switchRow(g, "Shuffle order", prefs.shuffle)
             blurSw = switchRow(g, "Blurred fill behind photos", prefs.blurredFill)
             memoriesSw = switchRow(g, "Memories cards", prefs.showMemories)
+            faceKbSw = switchRow(g, "Focus Ken Burns on faces", prefs.faceKenBurns)
+            newBannerSw = switchRow(g, "New-photo banner", prefs.newPhotoBanner)
         }
 
         // CLOCK
@@ -470,6 +474,8 @@ class SettingsActivity : AppCompatActivity() {
         prefs.shuffle = shuffleSw.isChecked
         prefs.blurredFill = blurSw.isChecked
         prefs.showMemories = memoriesSw.isChecked
+        prefs.faceKenBurns = faceKbSw.isChecked
+        prefs.newPhotoBanner = newBannerSw.isChecked
         prefs.showClock = clockSw.isChecked
         prefs.clockHideUntilTap = hideClockSw.isChecked
         prefs.showWeather = weatherSw.isChecked

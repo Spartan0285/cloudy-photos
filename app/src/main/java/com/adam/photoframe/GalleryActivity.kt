@@ -70,12 +70,16 @@ class GalleryActivity : AppCompatActivity() {
         b.albumsGrid.addItemDecoration(SpacingDecoration(dp(10)))
         b.albumsGrid.adapter = albumAdapter
 
-        b.tabLibrary.setOnClickListener { selectTab(albums = false) }
-        b.tabAlbums.setOnClickListener { selectTab(albums = true) }
-        b.galleryClose.setOnClickListener { finish() }
-
         setupViewer()
         selectTab(intent.getBooleanExtra(EXTRA_ALBUMS, false))
+        // Shared condensed→fan-out tab bar: Frame returns to the slideshow; Library/Albums switch here.
+        b.frameTabs.bind(if (showingAlbums) FrameTabsView.Tab.ALBUMS else FrameTabsView.Tab.LIBRARY) { tab ->
+            when (tab) {
+                FrameTabsView.Tab.FRAME -> finish()
+                FrameTabsView.Tab.LIBRARY -> { selectTab(false); b.frameTabs.setFocus(FrameTabsView.Tab.LIBRARY) }
+                FrameTabsView.Tab.ALBUMS -> { selectTab(true); b.frameTabs.setFocus(FrameTabsView.Tab.ALBUMS) }
+            }
+        }
         loadPhotos()
         refreshMeta()
     }
@@ -96,8 +100,6 @@ class GalleryActivity : AppCompatActivity() {
         b.galleryTitle.text = if (albums) "Shared Albums" else "Library"
         b.libraryGrid.visibility = if (albums) View.GONE else View.VISIBLE
         b.albumsGrid.visibility = if (albums) View.VISIBLE else View.GONE
-        b.tabLibrary.background = if (albums) null else resources.getDrawable(R.drawable.tab_selected, theme)
-        b.tabAlbums.background = if (albums) resources.getDrawable(R.drawable.tab_selected, theme) else null
     }
 
     // ---------------- Library (all photos) ----------------
@@ -284,6 +286,7 @@ class GalleryActivity : AppCompatActivity() {
     private fun updateViewerChrome() {
         b.viewerCount.text = "${b.pager.currentItem + 1} of ${allPhotos.size}"
         updateViewerHideLabel()
+        showReactions(b.viewerReactions, allPhotos.getOrNull(b.pager.currentItem)?.reactions)
     }
 
     private fun updateViewerHideLabel() {

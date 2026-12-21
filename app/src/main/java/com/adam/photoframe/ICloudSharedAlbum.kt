@@ -29,6 +29,9 @@ import java.net.URLEncoder
 /** Lightweight album info for the Settings gallery: title, owner initials, cover file. */
 data class AlbumMeta(val token: String, val name: String, val initials: String, val coverPath: String?)
 
+/** Whether a shared-album link can currently be loaded. */
+enum class AlbumStatus { OK, UNAVAILABLE, LOGIN_REQUIRED, NETWORK_ERROR }
+
 object ICloudSharedAlbum {
     private const val TAG = "ICloudAlbum"
     private const val CK_HOST = "ckdatabasews.icloud.com"
@@ -61,12 +64,43 @@ object ICloudSharedAlbum {
     }
 
     /** Returns photos with resolved https download URLs, or empty on failure. */
-    fun fetch(link: String): List<Photo> {
+    fun fetch(link: String, withActivity: Boolean = true): List<Photo> {
         val token = extractToken(link) ?: run { Log.w(TAG, "No token in: $link"); return emptyList() }
         // New CloudKit flow first; fall back to legacy webstream for old # links.
-        val ck = try { fetchViaCloudKit(token) } catch (e: Exception) { Log.w(TAG, "CloudKit failed", e); emptyList() }
+        val ck = try { fetchViaCloudKit(token, withActivity) } catch (e: Exception) { Log.w(TAG, "CloudKit failed", e); emptyList() }
         if (ck.isNotEmpty()) return ck
         return try { fetchViaWebstream(token) } catch (e: Exception) { Log.w(TAG, "webstream failed", e); emptyList() }
+    }
+
+    /**
+     * Whether [link] can be loaded right now. Lets the UI tell an empty-because-revoked album
+     * (show "unavailable", offer Remove) apart from an empty-because-offline one (offer Retry).
+     */
+    fun resolveStatus(link: String): AlbumStatus {
+        val token = extractToken(link) ?: return AlbumStatus.UNAVAILABLE
+        return try {
+            val url = URL(
+                "https://$CK_HOST/database/1/$CONTAINER/production/public/records/resolve" +
+                    "?remapEnums=true&clientBuildNumber=$BUILD&clientMasteringNumber=$BUILD&sharing_url_key=${enc(token)}"
+            )
+            val body = JSONObject().put("shortGUIDs", JSONArray().put(JSONObject().put("value", token)))
+            val resp = postJson(url, body.toString()) ?: return AlbumStatus.NETWORK_ERROR
+            val result = resp.optJSONArray("results")?.optJSONObject(0) ?: return AlbumStatus.NETWORK_ERROR
+            when {
+                result.optJSONObject("anonymousPublicAccess")?.optString("token")?.isNotEmpty() == true -> AlbumStatus.OK
+                result.optBoolean("requireAppleLogin", false) -> AlbumStatus.LOGIN_REQUIRED
+                else -> AlbumStatus.UNAVAILABLE   // e.g. serverErrorCode NOT_FOUND (revoked/changed link)
+            }
+        } catch (e: Exception) { Log.w(TAG, "resolveStatus failed", e); AlbumStatus.NETWORK_ERROR }
+    }
+
+    /** Album-level comments (iCloud's public data does not tie comments to a single photo). */
+    fun fetchComments(link: String): List<AlbumComment> {
+        val token = extractToken(link) ?: return emptyList()
+        return try {
+            val ctx = resolveShared(token) ?: return emptyList()
+            fetchActivity(ctx, token).comments
+        } catch (e: Exception) { Log.w(TAG, "fetchComments failed", e); emptyList() }
     }
 
     /**
@@ -154,38 +188,47 @@ object ICloudSharedAlbum {
 
     // ---------------- iOS 27 CloudKit Web Services ----------------
 
-    private fun fetchViaCloudKit(key: String): List<Photo> {
-        // 1) resolve the share -> anonymous token + partition + zone
+    /** Anonymous access context for one resolved public share. */
+    private data class SharedCtx(val partition: String, val pubToken: String, val zoneID: JSONObject)
+
+    /** Resolve a share key -> anonymous token + partition + zone, or null if not public/reachable. */
+    private fun resolveShared(key: String): SharedCtx? {
         val resolveUrl = URL(
             "https://$CK_HOST/database/1/$CONTAINER/production/public/records/resolve" +
                 "?remapEnums=true&clientBuildNumber=$BUILD&clientMasteringNumber=$BUILD" +
                 "&sharing_url_key=${enc(key)}"
         )
         val resolveBody = JSONObject().put("shortGUIDs", JSONArray().put(JSONObject().put("value", key)))
-        val resolveResp = postJson(resolveUrl, resolveBody.toString()) ?: return emptyList()
-        val result = resolveResp.optJSONArray("results")?.optJSONObject(0) ?: return emptyList()
+        val resolveResp = postJson(resolveUrl, resolveBody.toString()) ?: return null
+        val result = resolveResp.optJSONArray("results")?.optJSONObject(0) ?: return null
         if (result.optBoolean("requireAppleLogin", false)) {
-            Log.w(TAG, "album requires Apple login (not public)"); return emptyList()
+            Log.w(TAG, "album requires Apple login (not public)"); return null
         }
-        val access = result.optJSONObject("anonymousPublicAccess") ?: return emptyList()
-        val token = access.optString("token").ifEmpty { return emptyList() }
+        val access = result.optJSONObject("anonymousPublicAccess") ?: return null
+        val token = access.optString("token").ifEmpty { return null }
         val partition = access.optString("databasePartition").ifEmpty { "https://$CK_HOST" }
-        val zoneID = result.optJSONObject("zoneID") ?: return emptyList()
+        val zoneID = result.optJSONObject("zoneID") ?: return null
+        return SharedCtx(partition, token, zoneID)
+    }
 
-        // 2) page through the asset records
+    private fun fetchViaCloudKit(key: String, withActivity: Boolean): List<Photo> {
+        val ctx = resolveShared(key) ?: return emptyList()
+
+        // Page through the asset records.
         val queryUrl = URL(
-            "$partition/database/1/$CONTAINER/production/shared/records/query" +
+            "${ctx.partition}/database/1/$CONTAINER/production/shared/records/query" +
                 "?remapEnums=true&clientBuildNumber=$BUILD&clientMasteringNumber=$BUILD" +
-                "&sharing_url_key=${enc(key)}&publicAccessAuthToken=${enc(token)}"
+                "&sharing_url_key=${enc(key)}&publicAccessAuthToken=${enc(ctx.pubToken)}"
         )
         val masters = ArrayList<JSONObject>()
         val captions = HashMap<String, String>()
+        val assetToMaster = HashMap<String, String>()   // CPLAsset recordName -> CPLMaster recordName
         var marker: String? = null
         var guard = 0
         do {
             val body = JSONObject()
                 .put("query", JSONObject().put("recordType", "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted"))
-                .put("zoneID", zoneID)
+                .put("zoneID", ctx.zoneID)
                 .put("resultsLimit", PAGE)
             if (marker != null) body.put("continuationMarker", marker)
             val resp = postJson(queryUrl, body.toString()) ?: break
@@ -197,9 +240,11 @@ object ICloudSharedAlbum {
                     "CPLAsset" -> {
                         val f = rec.optJSONObject("fields") ?: continue
                         val masterName = f.optJSONObject("masterRef")?.optJSONObject("value")?.optString("recordName")
-                        val capEnc = f.optJSONObject("captionEnc")?.optString("value")
-                        if (!masterName.isNullOrEmpty() && !capEnc.isNullOrEmpty()) {
-                            decodeB64(capEnc)?.takeIf { it.isNotBlank() }?.let { captions[masterName] = it }
+                        if (!masterName.isNullOrEmpty()) {
+                            rec.optString("recordName").takeIf { it.isNotEmpty() }?.let { assetToMaster[it] = masterName }
+                            val capEnc = f.optJSONObject("captionEnc")?.optString("value")
+                            if (!capEnc.isNullOrEmpty())
+                                decodeB64(capEnc)?.takeIf { it.isNotBlank() }?.let { captions[masterName] = it }
                         }
                     }
                 }
@@ -208,7 +253,85 @@ object ICloudSharedAlbum {
             guard++
         } while (marker != null && masters.size < MAX_PHOTOS && guard < 10)
 
-        return masters.mapNotNull { masterToPhoto(it, captions) }
+        val photos = masters.mapNotNull { masterToPhoto(it, captions) }
+        if (!withActivity || photos.isEmpty()) return photos
+
+        // Best-effort: pull reactions and attach the emoji to each photo they belong to.
+        return try {
+            val byAsset = fetchActivity(ctx, key).reactionsByAsset
+            if (byAsset.isEmpty()) return photos
+            val byMaster = HashMap<String, MutableList<String>>()
+            for ((asset, emojis) in byAsset) {
+                val master = assetToMaster[asset] ?: continue
+                byMaster.getOrPut(master) { ArrayList() }.addAll(emojis)
+            }
+            photos.map { p ->
+                val emojis = byMaster[p.id.removePrefix("icloud:")]
+                if (emojis.isNullOrEmpty()) p else p.copy(reactions = emojis)
+            }
+        } catch (e: Exception) { Log.w(TAG, "reactions failed", e); photos }
+    }
+
+    // ---------------- Shared-album activity: reactions (per photo) + comments (album) ----------------
+
+    private data class Activity(val reactionsByAsset: Map<String, List<String>>, val comments: List<AlbumComment>)
+
+    /**
+     * Reactions (CPLReact: an emoji + associatedAssetRef) and comments (CPLPost: a caption) live in
+     * the shared zone and are only returned by the changes/zone endpoint, not the record query.
+     */
+    private fun fetchActivity(ctx: SharedCtx, key: String): Activity {
+        val url = URL(
+            "${ctx.partition}/database/1/$CONTAINER/production/shared/changes/zone" +
+                "?clientBuildNumber=$BUILD&clientMasteringNumber=$BUILD" +
+                "&sharing_url_key=${enc(key)}&publicAccessAuthToken=${enc(ctx.pubToken)}"
+        )
+        val reactions = HashMap<String, MutableList<String>>()
+        val comments = ArrayList<AlbumComment>()
+        var sync: String? = null
+        var more: Boolean
+        var guard = 0
+        do {
+            more = false
+            val zoneReq = JSONObject().put("zoneID", ctx.zoneID).put("reverse", false)
+            if (sync != null) zoneReq.put("syncToken", sync)
+            val body = JSONObject().put("zones", JSONArray().put(zoneReq))
+            val resp = postJson(url, body.toString()) ?: break
+            val z = resp.optJSONArray("zones")?.optJSONObject(0) ?: break
+            val recs = z.optJSONArray("records") ?: JSONArray()
+            for (i in 0 until recs.length()) {
+                val rec = recs.optJSONObject(i) ?: continue
+                if (rec.optBoolean("deleted", false)) continue
+                val f = rec.optJSONObject("fields") ?: continue
+                when (rec.optString("recordType")) {
+                    "CPLReact" -> {
+                        val emoji = decodeEmoji(f.optJSONObject("emojiStringEnc")?.optString("value")) ?: continue
+                        val asset = f.optJSONObject("associatedAssetRef")?.optJSONObject("value")?.optString("recordName")
+                        if (!asset.isNullOrEmpty()) reactions.getOrPut(asset) { ArrayList() }.add(emoji)
+                    }
+                    "CPLPost" -> {
+                        val text = f.optJSONObject("caption")?.optString("value")?.takeIf { it.isNotBlank() } ?: continue
+                        val t = f.optJSONObject("postTimestamp")?.optLong("value") ?: 0L
+                        comments.add(AlbumComment(text, t))
+                    }
+                }
+            }
+            sync = z.optString("syncToken", "").ifEmpty { null }
+            more = z.optBoolean("moreComing", false)
+            guard++
+        } while (more && sync != null && guard < 12)
+
+        return Activity(reactions, comments.sortedByDescending { it.time })
+    }
+
+    /** CPLReact emojiStringEnc is normally the raw emoji; tolerate a base64-wrapped one too. */
+    private fun decodeEmoji(raw: String?): String? {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty()) return null
+        if (s.length % 4 == 0 && s.all { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }) {
+            decodeB64(s)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return s
     }
 
     private fun masterToPhoto(rec: JSONObject, captions: Map<String, String>): Photo? {

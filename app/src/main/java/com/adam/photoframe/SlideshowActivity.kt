@@ -3,12 +3,15 @@ package com.adam.photoframe
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -27,6 +30,7 @@ import com.adam.photoframe.databinding.ActivitySlideshowBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -57,6 +61,28 @@ class SlideshowActivity : AppCompatActivity() {
     private var clockHideJob: Job? = null
     private var weatherJob: Job? = null
     private var player: ExoPlayer? = null
+
+    // Manual navigation: a swipe sends +1 (next) / -1 (prev); the slideshow wait resumes on it.
+    private var slideIndex = 0
+    private val navChannel = Channel<Int>(Channel.CONFLATED)
+    private val gestureDetector by lazy {
+        GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (prefs.clockHideUntilTap) revealClock() else showTopBar(); return true
+            }
+            override fun onLongPress(e: MotionEvent) { showTopBar() }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (e1 == null) return false
+                val dx = e2.x - e1.x; val dy = e2.y - e1.y
+                if (kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.4f &&
+                    kotlin.math.abs(dx) > dp(60) && kotlin.math.abs(vx) > 220f) {
+                    navigate(if (dx < 0) 1 else -1); return true
+                }
+                return false
+            }
+        })
+    }
 
     private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) }
 
@@ -99,17 +125,23 @@ class SlideshowActivity : AppCompatActivity() {
         acquireLocks()
         ensureStorageAccess()
 
-        b.root.setOnClickListener { if (prefs.clockHideUntilTap) revealClock() else showTopBar() }
-        b.root.setOnLongClickListener { showTopBar(); true }
         b.root.silenceTapSounds()
+        @Suppress("ClickableViewAccessibility")
+        b.root.setOnTouchListener { _, e -> gestureDetector.onTouchEvent(e) }
         b.btnSettings.setOnClickListener { openSettings() }
-        b.tabFrame.setOnClickListener { hideTopBar() }   // back to the slideshow, hide chrome
-        b.tabLibrary.setOnClickListener { openGallery(false) }
-        b.tabAlbums.setOnClickListener { openGallery(true) }
-        b.tabWrap.pivotX = 0f
+        // Shared condensed→fan-out tab bar. On the Frame screen, picking Frame just hides chrome.
+        b.frameTabs.bind(FrameTabsView.Tab.FRAME) { tab ->
+            when (tab) {
+                FrameTabsView.Tab.FRAME -> hideTopBar()
+                FrameTabsView.Tab.LIBRARY -> openGallery(false)
+                FrameTabsView.Tab.ALBUMS -> openGallery(true)
+            }
+        }
         b.btnDuration.setOnClickListener { showDurationMenu() }
         b.btnTransition.setOnClickListener { showTransitionMenu() }
         b.hintAdd.setOnClickListener { openAddAlbum() }
+        clipRound(b.newBannerThumb, dp(12))
+        b.newBanner.setOnClickListener { it.visibility = View.GONE; openGallery(false) }
 
         startClock()
         startNightDimLoop()
@@ -216,13 +248,9 @@ class SlideshowActivity : AppCompatActivity() {
     private fun showTopBar() {
         if (!topBarUp) {
             topBarUp = true
+            b.frameTabs.collapse()   // the tab bar always starts condensed; tap it to fan out
             b.chrome.alpha = 0f; b.chrome.visibility = View.VISIBLE
             b.chrome.animate().alpha(1f).setDuration(220).start()
-            // Bottom tab bar fans out (expands) from the left when the chrome appears.
-            b.tabWrap.animate().cancel()
-            b.tabWrap.scaleX = 0.32f; b.tabWrap.alpha = 0f
-            b.tabWrap.animate().scaleX(1f).alpha(1f).setDuration(320)
-                .setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
         }
         applyChromeGlass()
         barHideJob?.cancel()
@@ -232,10 +260,7 @@ class SlideshowActivity : AppCompatActivity() {
     private fun hideTopBar() {
         barHideJob?.cancel()
         topBarUp = false
-        // Tab bar retracts back to the left as the chrome fades.
-        b.tabWrap.animate().cancel()
-        b.tabWrap.animate().scaleX(0.32f).alpha(0f).setDuration(200)
-            .setInterpolator(android.view.animation.AccelerateInterpolator()).start()
+        b.frameTabs.collapse()
         b.chrome.animate().alpha(1f).alpha(0f).setDuration(220).withEndAction { b.chrome.visibility = View.INVISIBLE }.start()
     }
 
@@ -246,7 +271,7 @@ class SlideshowActivity : AppCompatActivity() {
         // The pills are wrap_content, so a match_parent glass layer measures to 0 there:
         // size each glass layer to its content and use a half-height radius for a TRUE pill.
         glassOverContent(b.quickGlass, b.quickBar)
-        glassOverContent(b.tabGlass, b.tabBar)
+        // The tab bar is now the self-contained FrameTabsView with its own capsule background.
     }
 
     private fun glassOverContent(glass: android.widget.ImageView, content: View) {
@@ -314,7 +339,25 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     private fun openGallery(albums: Boolean) {
+        b.frameTabs.setBadge(FrameTabsView.Tab.LIBRARY, 0)   // new-photo badge cleared once viewed
         startActivity(Intent(this, GalleryActivity::class.java).putExtra(GalleryActivity.EXTRA_ALBUMS, albums))
+    }
+
+    private fun navigate(dir: Int) {
+        navChannel.trySend(dir)
+        // Break out of a playing video so a swipe takes effect immediately.
+        if (b.playerView.visibility == View.VISIBLE) { try { player?.stop() } catch (_: Exception) {} }
+    }
+
+    /** Wait up to [ms], but resume early (returning its direction) if the user swipes. */
+    private suspend fun waitStep(ms: Long): Int = withTimeoutOrNull(ms) { navChannel.receive() } ?: 1
+
+    private fun clipRound(v: View, r: Int) {
+        v.clipToOutline = true
+        v.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, o: android.graphics.Outline) =
+                o.setRoundRect(0, 0, view.width, view.height, r.toFloat())
+        }
     }
     private fun openAddAlbum() { barHideJob?.cancel(); AddAlbumSheet.show(this, prefs, glassBackdrop) { reloadSoon() } }
     private fun openSettings() { startActivity(Intent(this, SettingsActivity::class.java)) }
@@ -322,7 +365,39 @@ class SlideshowActivity : AppCompatActivity() {
     private fun reloadSoon() {
         lifecycleScope.launch {
             val list = withContext(Dispatchers.IO) { repo.reload() }
-            if (list.isNotEmpty()) { b.hintBox.visibility = View.GONE; startSlideshow() }
+            if (list.isNotEmpty()) { b.hintBox.visibility = View.GONE; checkNewPhotos(list); startSlideshow() }
+        }
+    }
+
+    /** Detect photos added since last seen; show the banner + a badge on the tab bar. */
+    private fun checkNewPhotos(list: List<Photo>) {
+        val fresh = try { repo.detectNewPhotos(list) } catch (_: Throwable) { emptyList() }
+        if (fresh.isNotEmpty()) {
+            showNewBanner(fresh)
+            b.frameTabs.setBadge(FrameTabsView.Tab.LIBRARY, fresh.size)
+        }
+    }
+
+    private fun showNewBanner(fresh: List<Photo>) {
+        if (!prefs.newPhotoBanner || fresh.isEmpty()) return
+        val first = fresh.first()
+        lifecycleScope.launch {
+            try {
+                val thumb = loadBitmap(first.copy(uri = first.fallbackUri ?: first.uri), 200, 200)
+                if (isFinishing || isDestroyed) return@launch
+                b.newBannerThumb.setImageBitmap(thumb)
+                b.newBannerTitle.text = if (fresh.size == 1) "New photo" else "${fresh.size} new photos"
+                b.newBannerSub.text = "Added to your shared albums"
+                val banner = b.newBanner
+                banner.animate().cancel()
+                banner.visibility = View.VISIBLE
+                banner.translationY = -dp(120).toFloat(); banner.alpha = 0f
+                banner.animate().translationY(0f).alpha(1f).setDuration(420)
+                    .setInterpolator(DecelerateInterpolator()).start()
+                delay(6500)
+                banner.animate().translationY(-dp(120).toFloat()).alpha(0f).setDuration(380)
+                    .withEndAction { banner.visibility = View.GONE }.start()
+            } catch (t: Throwable) { Log.w("Banner", "failed", t) }
         }
     }
 
@@ -356,34 +431,38 @@ class SlideshowActivity : AppCompatActivity() {
         slideshowJob?.cancel()
         slideshowJob = lifecycleScope.launch {
             var list = repo.photos
-            if (list.isEmpty()) { showHint("Loading\u2026", null); b.hintAdd.visibility = View.GONE; list = repo.reload() }
+            if (list.isEmpty()) {
+                showHint("Loading\u2026", null); b.hintAdd.visibility = View.GONE
+                list = repo.reload(); checkNewPhotos(list)
+            }
             if (list.isEmpty()) { showEmptyHint(); return@launch }
             b.hintBox.visibility = View.GONE
 
-            var index = 0
             var lastReload = System.currentTimeMillis()
             var consecutiveFails = 0
             while (isActive) {
-                val photo = list[index % list.size]
+                val n = list.size
+                val photo = list[((slideIndex % n) + n) % n]   // wraps for forward and backward swipes
+                var step = 1
                 // catch Throwable (OOM on a low-RAM frame is an Error, not an Exception) so one bad
-                // frame can never kill the loop; every branch guarantees a delay so we never spin.
+                // frame can never kill the loop; every branch waits (and honors a swipe) so we never spin.
                 try {
                     if (photo.isVideo && photo.videoUrl != null) {
                         showVideo(photo)                       // blocks during playback
-                        delay(1200)                            // floor so an instant-fail clip can't spin
                         consecutiveFails = 0
+                        step = waitStep(1200)                  // floor so an instant-fail clip can't spin
                     } else if (showPhoto(photo)) {
                         consecutiveFails = 0
                         if (b.hintBox.visibility == View.VISIBLE) b.hintBox.visibility = View.GONE
-                        delay(prefs.slideSeconds * 1000L)
+                        step = waitStep(prefs.slideSeconds * 1000L)
                     } else {
                         consecutiveFails++
                         if (consecutiveFails >= 3) showHint("Can\u2019t reach your photos \u2014 retrying\u2026", null)
-                        delay(4000)                            // don't tight-loop on load failures
+                        step = waitStep(4000)                  // don't tight-loop on load failures
                     }
-                } catch (t: Throwable) { Log.w("Slideshow", "show failed", t); delay(3000) }
+                } catch (t: Throwable) { Log.w("Slideshow", "show failed", t); step = waitStep(3000) }
 
-                index++; photosSinceMemory++
+                slideIndex += step; photosSinceMemory++
                 if (prefs.showMemories && photosSinceMemory >= 12 && Random.nextFloat() < 0.5f) {
                     try { repo.buildMemory()?.let { showMemory(it); photosSinceMemory = 0 } }
                     catch (t: Throwable) { Log.w("Slideshow", "memory failed", t) }
@@ -393,7 +472,7 @@ class SlideshowActivity : AppCompatActivity() {
                         val refreshed = repo.reload()
                         // Only swap in refreshed photos if they're REAL (a transient outage that
                         // falls back to stock defaults must not replace the family photos).
-                        if (refreshed.isNotEmpty() && !repo.showingDefaults) { list = refreshed; index = 0 }
+                        if (refreshed.isNotEmpty() && !repo.showingDefaults) { checkNewPhotos(refreshed); list = refreshed; slideIndex = 0 }
                     } catch (t: Throwable) { Log.w("Slideshow", "reload failed", t) }
                     lastReload = System.currentTimeMillis()
                 }
@@ -416,6 +495,9 @@ class SlideshowActivity : AppCompatActivity() {
         val letterboxBlur = if (prefs.blurredFill && !fills)
             withContext(Dispatchers.Default) { BlurUtil.blurredFill(bmp, vw / 2, vh / 2) } else null
         val gb = withContext(Dispatchers.Default) { BlurUtil.blurredFill(bmp, vw, vh) }
+        // Aim the Ken Burns pan at a face (offline, cached). Only for the Ken Burns transition.
+        val face = if (prefs.faceKenBurns && prefs.transition == 0)
+            FaceFinder.center(photo.id, bmp) else null
 
         withContext(Dispatchers.Main) {
             b.bgImage.setImageBitmap(letterboxBlur ?: bmp)
@@ -423,7 +505,7 @@ class SlideshowActivity : AppCompatActivity() {
             glassBackdrop = gb
 
             target.setImageBitmap(bmp)
-            runTransition(target, outgoing, vw)
+            runTransition(target, outgoing, vw, face)
             showingFront = !showingFront
             applyInfo(photo)
             if (topBarUp) applyChromeGlass()
@@ -518,12 +600,12 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     /** Dispatch the configured transition. */
-    private fun runTransition(target: ImageView, outgoing: ImageView, vw: Int) {
+    private fun runTransition(target: ImageView, outgoing: ImageView, vw: Int, face: PointF? = null) {
         // reset any leftover transform on the incoming view
         target.animate().cancel()
         target.scaleX = 1f; target.scaleY = 1f; target.translationX = 0f; target.translationY = 0f
         when (prefs.transition) {
-            0 -> { kenBurns(target); crossfade(target, outgoing, 1100) }   // Ken Burns + crossfade
+            0 -> { kenBurns(target, face); crossfade(target, outgoing, 1100) }   // Ken Burns + crossfade
             1 -> crossfade(target, outgoing, 1100)                          // Crossfade
             2 -> crossfade(target, outgoing, 420)                           // Dissolve
             3 -> slide(target, outgoing, vw)                                // Slide
@@ -534,10 +616,19 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
-    private fun kenBurns(v: ImageView) {
+    private fun kenBurns(v: ImageView, face: PointF? = null) {
         v.animate().cancel()
-        val dx = (Random.nextFloat() - 0.5f) * 40f
-        val dy = (Random.nextFloat() - 0.5f) * 30f
+        val w = v.width.coerceAtLeast(1); val h = v.height.coerceAtLeast(1)
+        // With a 1.12x zoom there is ~6% of slack each side to pan into. If a face was found, pan
+        // so the face drifts toward center; otherwise a gentle random drift (the original behavior).
+        val dx: Float; val dy: Float
+        if (face != null) {
+            dx = -(face.x - 0.5f) * 0.12f * w
+            dy = -(face.y - 0.5f) * 0.12f * h
+        } else {
+            dx = (Random.nextFloat() - 0.5f) * 40f
+            dy = (Random.nextFloat() - 0.5f) * 30f
+        }
         v.scaleX = 1.0f; v.scaleY = 1.0f; v.translationX = 0f; v.translationY = 0f
         v.animate().scaleX(1.12f).scaleY(1.12f).translationX(dx).translationY(dy)
             .setDuration((prefs.slideSeconds + 2) * 1000L)
@@ -570,6 +661,14 @@ class SlideshowActivity : AppCompatActivity() {
             val sub = date?.let { longDate.format(it) }
             if (sub.isNullOrBlank()) b.subtitle.visibility = View.GONE
             else { b.subtitle.text = sub; b.subtitle.visibility = View.VISIBLE }
+        }
+        // Reactions left on this photo in the shared album (grouped: "❤️ 3  👍").
+        val rx = photo.reactions
+        if (rx.isEmpty()) b.reactionBar.visibility = View.GONE
+        else {
+            val grouped = rx.groupingBy { it }.eachCount()
+            b.reactionBar.text = grouped.entries.joinToString("   ") { (e, c) -> if (c > 1) "$e $c" else e }
+            b.reactionBar.visibility = View.VISIBLE
         }
     }
 

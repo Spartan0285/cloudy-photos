@@ -48,4 +48,6 @@ dependencies {
     implementation("androidx.preference:preference-ktx:1.2.1")
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
+    // On-device face detection (offline, bundled model) for Ken Burns framing
+    implementation("com.google.mlkit:face-detection:16.1.7")
 }

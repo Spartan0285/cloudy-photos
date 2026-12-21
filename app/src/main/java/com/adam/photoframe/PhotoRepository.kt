@@ -59,6 +59,20 @@ class PhotoRepository(private val appContext: Context) {
         } catch (e: Exception) { emptyList() }
     }
 
+    /**
+     * Returns photos that are new since the last time we recorded what the frame had seen,
+     * and updates that record. Empty on first run (everything would be "new") and while the
+     * stock defaults are showing, so the new-photo banner only fires for real arrivals.
+     */
+    fun detectNewPhotos(current: List<Photo>): List<Photo> {
+        if (showingDefaults || current.isEmpty()) return emptyList()
+        val known = prefs.knownPhotoIds
+        val curIds = current.map { it.id }.toSet()
+        val fresh = if (known.isEmpty()) emptyList() else current.filter { it.id !in known }
+        prefs.knownPhotoIds = curIds
+        return fresh
+    }
+
     /** Build an occasional "Memories" card from the current set, Apple-style. */
     fun buildMemory(): MemoryCard? {
         if (!prefs.showMemories) return null

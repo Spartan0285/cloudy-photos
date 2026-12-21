@@ -61,6 +61,21 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_UPDATE_CHECK, 0L)
         set(v) = sp.edit().putLong(KEY_UPDATE_CHECK, v).apply()
 
+    /** Bias the Ken Burns pan/zoom toward detected faces (on-device, offline). */
+    var faceKenBurns: Boolean
+        get() = sp.getBoolean(KEY_FACE_KB, true)
+        set(v) = sp.edit().putBoolean(KEY_FACE_KB, v).apply()
+
+    /** Show a banner when new photos arrive in a shared album. */
+    var newPhotoBanner: Boolean
+        get() = sp.getBoolean(KEY_NEW_BANNER, true)
+        set(v) = sp.edit().putBoolean(KEY_NEW_BANNER, v).apply()
+
+    /** Photo ids already seen by the frame — used to detect newly-added photos. */
+    var knownPhotoIds: Set<String>
+        get() = sp.getStringSet(KEY_KNOWN, emptySet())!!.toSet()
+        set(v) = sp.edit().putStringSet(KEY_KNOWN, v).apply()
+
     var weatherLat: Double
         get() = java.lang.Double.longBitsToDouble(sp.getLong(KEY_LAT, 0L)).let { if (it == 0.0) Double.NaN else it }
         set(v) = sp.edit().putLong(KEY_LAT, java.lang.Double.doubleToRawLongBits(v)).apply()
@@ -150,6 +165,9 @@ class Prefs(context: Context) {
         private const val KEY_LIGHT = "light_mode"
         private const val KEY_ASKED_STORAGE = "asked_storage"
         private const val KEY_UPDATE_CHECK = "last_update_check"
+        private const val KEY_FACE_KB = "face_ken_burns"
+        private const val KEY_NEW_BANNER = "new_photo_banner"
+        private const val KEY_KNOWN = "known_photos"
         private const val KEY_LAT = "weather_lat"
         private const val KEY_LON = "weather_lon"
         private const val KEY_NIGHT_START = "night_start"

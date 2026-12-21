@@ -32,6 +32,7 @@ class AlbumDetailActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private var link = ""
     private var photos: List<Photo> = emptyList()
+    private var comments: List<AlbumComment> = emptyList()
 
     private val selected = linkedSetOf<Int>()
     private var selectMode = false
@@ -81,7 +82,18 @@ class AlbumDetailActivity : AppCompatActivity() {
             photos = list
             gridAdapter.notifyDataSetChanged()
             viewerAdapter.notifyDataSetChanged()
-            b.albumCount.text = if (list.size == 1) "1 Item" else "${list.size} Items"
+            if (list.isEmpty()) {
+                // Distinguish a revoked/changed link from a transient outage so the screen isn't a mystery blank.
+                b.albumCount.text = when (withContext(Dispatchers.IO) { ICloudSharedAlbum.resolveStatus(link) }) {
+                    AlbumStatus.UNAVAILABLE -> "Album unavailable \u2014 the link was turned off or changed"
+                    AlbumStatus.LOGIN_REQUIRED -> "This album isn\u2019t shared publicly"
+                    AlbumStatus.NETWORK_ERROR -> "Couldn\u2019t load \u2014 check the connection"
+                    AlbumStatus.OK -> "No photos yet"
+                }
+            } else {
+                b.albumCount.text = if (list.size == 1) "1 Item" else "${list.size} Items"
+            }
+            comments = withContext(Dispatchers.IO) { ICloudSharedAlbum.fetchComments(link) }
         }
     }
 
@@ -187,6 +199,7 @@ class AlbumDetailActivity : AppCompatActivity() {
     private fun updateViewerChrome() {
         b.viewerCount.text = "${b.pager.currentItem + 1} of ${photos.size}"
         updateViewerHideLabel()
+        showReactions(b.viewerReactions, photos.getOrNull(b.pager.currentItem)?.reactions)
     }
 
     private fun updateViewerHideLabel() {
@@ -226,10 +239,29 @@ class AlbumDetailActivity : AppCompatActivity() {
     // ---------------- More menu ----------------
 
     private fun showMore() {
+        val items = ArrayList<String>()
+        if (comments.isNotEmpty()) items.add("View Comments (${comments.size})")
+        items.add("Remove Album from Frame")
         AlertDialog.Builder(this)
-            .setItems(arrayOf("Remove Album from Frame")) { _, which ->
-                if (which == 0) confirmRemoveAlbum()
+            .setItems(items.toTypedArray()) { _, which ->
+                when (items[which]) {
+                    "Remove Album from Frame" -> confirmRemoveAlbum()
+                    else -> showComments()
+                }
             }
+            .show()
+    }
+
+    private fun showComments() {
+        val fmt = java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
+        val text = comments.joinToString("\n\n") { c ->
+            val d = if (c.time > 0) fmt.format(java.util.Date(c.time)) + "\n" else ""
+            "$d${c.text}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Comments")
+            .setMessage(text)
+            .setPositiveButton("Close", null)
             .show()
     }
 

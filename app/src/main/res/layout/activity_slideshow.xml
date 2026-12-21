@@ -107,6 +107,27 @@
             android:text="" />
     </LinearLayout>
 
+    <!-- Reactions left on the current photo (shared album), bottom-right -->
+    <TextView
+        android:id="@+id/reactionBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="40dp"
+        android:layout_marginBottom="40dp"
+        android:background="@drawable/reaction_pill"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:textSize="18sp"
+        android:textColor="@color/white"
+        android:fontFamily="@font/sf_pro_text_semibold"
+        android:shadowColor="#80000000"
+        android:shadowDx="0" android:shadowDy="1" android:shadowRadius="8"
+        android:visibility="gone"
+        android:text="" />
+
     <!-- Lock-screen clock: date over big time, centered near top -->
     <LinearLayout
         android:id="@+id/clockBox"
@@ -213,108 +234,14 @@
             </LinearLayout>
         </FrameLayout>
 
-        <!-- bottom-left tab bar: Library / Shared Albums (liquid glass) -->
-        <FrameLayout
-            android:id="@+id/tabWrap"
+        <!-- bottom-left tab bar: shared condensed→fan-out component (Frame / Library / Shared Albums) -->
+        <com.adam.photoframe.FrameTabsView
+            android:id="@+id/frameTabs"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|start"
             android:layout_marginStart="24dp"
-            android:layout_marginBottom="26dp">
-
-            <ImageView
-                android:id="@+id/tabGlass"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="@null" />
-
-            <LinearLayout
-                android:id="@+id/tabBar"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical"
-                android:padding="6dp">
-
-                <LinearLayout
-                    android:id="@+id/tabFrame"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:gravity="center"
-                    android:minWidth="74dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:paddingTop="9dp"
-                    android:paddingBottom="9dp">
-                    <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
-                        android:src="@drawable/ic_frame"
-                        android:contentDescription="@null" />
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="Frame"
-                        android:textColor="@color/white"
-                        android:textSize="11sp"
-                        android:fontFamily="@font/sf_pro_text_semibold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/tabLibrary"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:gravity="center"
-                    android:minWidth="86dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:paddingTop="9dp"
-                    android:paddingBottom="9dp">
-                    <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
-                        android:src="@drawable/ic_library"
-                        android:contentDescription="@null" />
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="Library"
-                        android:textColor="@color/white"
-                        android:textSize="11sp"
-                        android:fontFamily="@font/sf_pro_text_semibold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/tabAlbums"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:gravity="center"
-                    android:minWidth="86dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:paddingTop="9dp"
-                    android:paddingBottom="9dp">
-                    <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
-                        android:src="@drawable/ic_albums"
-                        android:contentDescription="@null" />
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="Shared Albums"
-                        android:textColor="@color/white"
-                        android:textSize="11sp"
-                        android:fontFamily="@font/sf_pro_text_semibold" />
-                </LinearLayout>
-            </LinearLayout>
-        </FrameLayout>
+            android:layout_marginBottom="26dp" />
 
         <!-- bottom-right settings (liquid glass) -->
         <FrameLayout
@@ -434,6 +361,57 @@
             android:paddingHorizontal="28dp"
             android:paddingVertical="13dp"
             android:layout_marginTop="26dp" />
+    </LinearLayout>
+
+    <!-- iOS-style new-photo notification banner (slides down from the top) -->
+    <LinearLayout
+        android:id="@+id/newBanner"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="22dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/banner_bg"
+        android:paddingStart="10dp"
+        android:paddingEnd="22dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp"
+        android:elevation="22dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/newBannerThumb"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:scaleType="centerCrop"
+            android:contentDescription="@null" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_marginStart="13dp">
+
+            <TextView
+                android:id="@+id/newBannerTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/white"
+                android:textSize="15sp"
+                android:fontFamily="@font/sf_pro_text_semibold"
+                android:text="New photo" />
+
+            <TextView
+                android:id="@+id/newBannerSub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:textColor="@color/label_secondary"
+                android:textSize="12sp"
+                android:fontFamily="@font/sf_pro_text_regular"
+                android:text="" />
+        </LinearLayout>
     </LinearLayout>
 
 </FrameLayout>

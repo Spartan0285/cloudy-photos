@@ -15,7 +15,15 @@ data class Photo(
     val source: String = "",
     /** True when this item is a video; [videoUrl] is then the playable stream and [uri] a poster still. */
     val isVideo: Boolean = false,
-    val videoUrl: String? = null
+    val videoUrl: String? = null,
+    /** Reaction emoji left on this photo in the shared album (e.g. ["❤️","👍"]), newest-ish first. */
+    val reactions: List<String> = emptyList()
+)
+
+/** A comment left on a shared album (album-level in iCloud's public data). */
+data class AlbumComment(
+    val text: String,
+    val time: Long
 )
 
 /** Memory / title card shown occasionally between photos, Apple "Memories" style. */
