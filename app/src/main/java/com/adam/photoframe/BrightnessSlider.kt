@@ -50,14 +50,14 @@ class BrightnessSlider @JvmOverloads constructor(
         val fillTop = h * (1f - level)
         canvas.drawRect(0f, fillTop, w, h, fillPaint)             // fill from bottom up to level
 
-        // Sun glyph near the bottom.
+        // Sun glyph near the bottom (kept small — it's a label, not the control).
         val cx = w / 2f
-        val cy = h - w * 0.78f
-        val core = w * 0.17f
-        val gap = w * 0.30f
-        val rayLen = w * 0.14f
+        val cy = h - w * 0.72f
+        val core = w * 0.12f
+        val gap = w * 0.22f
+        val rayLen = w * 0.10f
         canvas.drawCircle(cx, cy, core, sunPaint)
-        val ray = Paint(sunPaint).apply { strokeWidth = w * 0.055f; strokeCap = Paint.Cap.ROUND }
+        val ray = Paint(sunPaint).apply { strokeWidth = w * 0.045f; strokeCap = Paint.Cap.ROUND }
         for (i in 0 until 8) {
             val a = Math.toRadians((i * 45).toDouble())
             val sx = cx + (gap * Math.cos(a)).toFloat(); val sy = cy + (gap * Math.sin(a)).toFloat()

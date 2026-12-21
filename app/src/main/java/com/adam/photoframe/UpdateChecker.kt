@@ -55,8 +55,9 @@ object UpdateChecker {
         } catch (e: Exception) { null }
     }
 
-    /** Downloads the APK to cache; returns the file or null on failure. */
-    suspend fun download(ctx: Context, url: String): File? = withContext(Dispatchers.IO) {
+    /** Downloads the APK to cache; returns the file or null on failure. [onProgress] reports 0..100
+     *  (or -1 when the total size is unknown) on a background thread. */
+    suspend fun download(ctx: Context, url: String, onProgress: ((Int) -> Unit)? = null): File? = withContext(Dispatchers.IO) {
         try {
             val out = File(ctx.cacheDir, "update.apk")
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -64,7 +65,20 @@ object UpdateChecker {
                 setRequestProperty("User-Agent", "CloudyPhotos")
             }
             if (conn.responseCode != 200) { conn.disconnect(); return@withContext null }
-            conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
+            val total = conn.contentLengthLong
+            onProgress?.invoke(0)
+            conn.inputStream.use { input ->
+                out.outputStream().use { output ->
+                    val buf = ByteArray(64 * 1024); var read = 0L; var n: Int; var lastPct = -1
+                    while (input.read(buf).also { n = it } >= 0) {
+                        output.write(buf, 0, n); read += n
+                        if (total > 0) {
+                            val pct = ((read * 100) / total).toInt()
+                            if (pct != lastPct) { lastPct = pct; onProgress?.invoke(pct) }
+                        } else onProgress?.invoke(-1)
+                    }
+                }
+            }
             conn.disconnect()
             out
         } catch (e: Exception) { null }

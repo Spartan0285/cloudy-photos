@@ -144,7 +144,9 @@ class AlbumDetailActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(h: VH, position: Int) {
             val p = visiblePhotos[position]
-            h.thumb.load(p.uri) { crossfade(true) }
+            // Stable id key (not the token-bearing URL) so loaded thumbs persist across refreshes;
+            // use the lighter derivative for the grid, same as the Library.
+            h.thumb.load(p.fallbackUri ?: p.uri) { crossfade(true); memoryCacheKey(p.id); diskCacheKey(p.id) }
             val hidden = prefs.isHidden(p.id)
             val isSel = selected.contains(position)
             h.hiddenIcon.visibility = if (hidden && !selectMode) View.VISIBLE else View.GONE
@@ -252,7 +254,8 @@ class AlbumDetailActivity : AppCompatActivity() {
 
         override fun getItemCount() = visiblePhotos.size
         override fun onBindViewHolder(h: VH, position: Int) {
-            h.img.load(visiblePhotos[position].uri) { crossfade(true) }
+            val p = visiblePhotos[position]
+            h.img.load(p.uri) { crossfade(true); memoryCacheKey("${p.id}:full"); diskCacheKey("${p.id}:full") }
         }
     }
 

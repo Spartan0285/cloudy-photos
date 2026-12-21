@@ -121,8 +121,8 @@ class SoftwareUpdateActivity : AppCompatActivity() {
             hourRow(g, "Install from") { updStartH }
             hourRow(g, "Until") { updEndH }
         }
-        content.addView(footnote("When on, updates install automatically during this overnight window. " +
-            "The gift frame installs silently; other frames show a one-tap prompt."))
+        content.addView(footnote("When on, new versions install automatically overnight during this " +
+            "window. Some frames finish the install with a single on-screen tap."))
 
         // Version / update card slot.
         cardSlot = FrameLayout(this)
@@ -181,39 +181,74 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         card.addView(View(this).apply { setBackgroundColor(DIVIDER) },
             LinearLayout.LayoutParams(MATCH_PARENT, (d * 0.5f).toInt().coerceAtLeast(1)).apply { setMargins(0, dp(16), 0, 0) })
 
+        // Download/install progress (hidden until Update Now), iOS-style.
+        val progress = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; isIndeterminate = false; visibility = View.GONE
+            progressTintList = android.content.res.ColorStateList.valueOf(BLUE)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(DIVIDER)
+        }
+        card.addView(progress, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
+        val status = TextView(this).apply {
+            setTextColor(VALUE); typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            visibility = View.GONE
+        }
+        card.addView(status, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+
         val updateBtn = TextView(this).apply {
             text = "Update Now"; setTextColor(Color.WHITE); typeface = tfSemi; gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             background = GradientDrawable().apply { setColor(BLUE); cornerRadius = dp(14).toFloat() }
             isClickable = true
-            setOnClickListener { doUpdateNow(this) }
         }
         card.addView(updateBtn, LinearLayout.LayoutParams(MATCH_PARENT, dp(50)).apply { topMargin = dp(16) })
 
-        card.addView(TextView(this).apply {
+        val laterBtn = TextView(this).apply {
             text = "Update Later"; setTextColor(BLUE); typeface = tfReg; gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); isClickable = true
             setPadding(0, dp(12), 0, dp(4))
             setOnClickListener { finishToFrame() }
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        card.addView(laterBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        updateBtn.setOnClickListener { doUpdateNow(upd, updateBtn, laterBtn, progress, status) }
 
         cardSlot.removeAllViews(); cardSlot.addView(card)
     }
 
-    private fun doUpdateNow(btn: TextView) {
+    private fun doUpdateNow(upd: UpdateChecker.Update, btn: TextView, later: TextView,
+                            progress: android.widget.ProgressBar, status: TextView) {
         if (busy) return
         busy = true
-        btn.text = "Updating\u2026"; btn.isClickable = false
         idle.cancel()   // don't bounce back to the frame mid-install
+        btn.visibility = View.GONE; later.visibility = View.GONE
+        progress.visibility = View.VISIBLE; status.visibility = View.VISIBLE
+        progress.isIndeterminate = false; progress.progress = 0; status.text = "Downloading\u2026 0%"
+        val ctx = this
         lifecycleScope.launch {
-            val silent = UpdateManager.installNow(this@SoftwareUpdateActivity, prefs)
-            busy = false
+            val apk = UpdateChecker.download(ctx, upd.apkUrl) { pct ->
+                runOnUiThread {
+                    if (pct < 0) { progress.isIndeterminate = true; status.text = "Downloading\u2026" }
+                    else { progress.isIndeterminate = false; progress.progress = pct; status.text = "Downloading\u2026 $pct%" }
+                }
+            }
+            if (apk == null) {
+                progress.visibility = View.GONE; status.visibility = View.GONE
+                btn.visibility = View.VISIBLE; later.visibility = View.VISIBLE
+                busy = false; idle.reset()
+                android.widget.Toast.makeText(ctx, "Download failed \u2014 check Wi\u2011Fi", android.widget.Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            progress.isIndeterminate = true; status.text = "Installing\u2026"
+            val silent = withContext(Dispatchers.IO) {
+                UpdateChecker.rootAvailable() && UpdateChecker.installSilent(apk)
+            }
             if (silent) {
-                btn.text = "Installing\u2026"   // app relaunches as the new version shortly
+                prefs.pendingUpdateVersion = ""
+                status.text = "Installing\u2026"   // the app relaunches as the new version shortly
             } else {
-                btn.text = "Update Now"; btn.isClickable = true
-                idle.reset()
-                // a system install prompt was launched; the user taps Install there
+                UpdateChecker.install(ctx, apk)   // system installer prompt
+                status.text = "Tap Install to finish"
+                busy = false; idle.reset()
             }
         }
     }
@@ -258,7 +293,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
     }
 
     private fun appIcon(size: Int): ImageView = ImageView(this).apply {
-        setImageResource(R.mipmap.ic_launcher)
+        setImageResource(R.drawable.ic_app_icon)
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, size * 0.22f)

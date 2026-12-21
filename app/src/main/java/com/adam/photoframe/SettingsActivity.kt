@@ -225,8 +225,8 @@ class SettingsActivity : AppCompatActivity() {
         groupOf(c).let { g ->
             updateRow(g)
         }
-        c.addView(footnote("Version ${UpdateManager.currentVersion(this)}. Updates come from GitHub " +
-            "\u2014 the gift frame installs silently overnight; other frames show a one-tap prompt."))
+        c.addView(footnote("Version ${UpdateManager.currentVersion(this)}. Updates install automatically " +
+            "overnight; some frames finish with a single on-screen tap."))
 
         // Footer buttons
         c.addView(ghostButton("Open Android Settings") {
@@ -379,10 +379,12 @@ class SettingsActivity : AppCompatActivity() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         updateLabel = TextView(this).apply {
             setTextColor(LABEL); typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            includeFontPadding = false
         }
         updateSub = TextView(this).apply {
             setTextColor(VALUE); typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            visibility = View.GONE
+            includeFontPadding = false; visibility = View.GONE
+            val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT); lp.topMargin = dp(2); layoutParams = lp
         }
         col.addView(updateLabel); col.addView(updateSub)
         row.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))

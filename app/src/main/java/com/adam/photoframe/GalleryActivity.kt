@@ -172,7 +172,14 @@ class GalleryActivity : AppCompatActivity() {
             val p = visiblePhotos[position]
             // Grid cells use the medium/thumb derivative (fallbackUri), not the full-res original —
             // downloading full-res for every one of hundreds of cells would churn memory on the frame.
-            h.thumb.load(p.fallbackUri ?: p.uri) { crossfade(true) }
+            // Cache by the STABLE photo id, not the URL: CloudKit derivative URLs carry a token that
+            // changes on every fetch, so a URL-keyed cache missed every open and re-downloaded all of
+            // them (why some cells stayed blank). Keyed by id, a loaded thumbnail persists — only
+            // genuinely new photos' cells are blank until they load.
+            h.thumb.load(p.fallbackUri ?: p.uri) {
+                crossfade(true)
+                memoryCacheKey(p.id); diskCacheKey(p.id)
+            }
             val hidden = prefs.isHidden(p.id)
             h.hiddenIcon.visibility = if (hidden) View.VISIBLE else View.GONE
             h.dim.visibility = if (hidden) View.VISIBLE else View.GONE
@@ -268,8 +275,11 @@ class GalleryActivity : AppCompatActivity() {
             name.gravity = Gravity.START; name.translationY = 0f
             (name.layoutParams as FrameLayout.LayoutParams).gravity = Gravity.BOTTOM or Gravity.START
             name.text = meta?.name ?: "Loading\u2026"
-            img.setImageDrawable(null)
-            meta?.coverPath?.let { p -> if (File(p).exists()) BitmapFactory.decodeFile(p)?.let { img.setImageBitmap(it) } }
+            // Load the cached cover via Coil with a stable key so it's memory-cached and doesn't
+            // blank-then-redecode on every rebind (the "Shared Albums reload" flicker).
+            val coverFile = meta?.coverPath?.let { File(it) }?.takeIf { it.exists() }
+            if (coverFile != null) img.load(coverFile) { memoryCacheKey("cover:$tok"); diskCacheKey("cover:$tok"); crossfade(false) }
+            else img.setImageDrawable(null)
             if (!meta?.initials.isNullOrBlank()) { badge.visibility = View.VISIBLE; badge.text = meta?.initials }
             else badge.visibility = View.GONE
             h.itemView.setOnClickListener {
@@ -345,7 +355,10 @@ class GalleryActivity : AppCompatActivity() {
             return VH(img)
         }
         override fun getItemCount() = visiblePhotos.size
-        override fun onBindViewHolder(h: VH, position: Int) { h.img.load(visiblePhotos[position].uri) { crossfade(true) } }
+        override fun onBindViewHolder(h: VH, position: Int) {
+            val p = visiblePhotos[position]
+            h.img.load(p.uri) { crossfade(true); memoryCacheKey("${p.id}:full"); diskCacheKey("${p.id}:full") }
+        }
     }
 
     private fun toggleViewerBars() {

@@ -84,6 +84,13 @@ class SlideshowActivity : AppCompatActivity() {
         })
     }
 
+    /** Feed every touch to the gesture detector first, then let normal dispatch proceed. This way a
+     *  swipe is recognised even over the PlayerView or other children that would consume it. */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        gestureDetector.onTouchEvent(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
     private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) }
 
     private val durSecs = listOf(5, 10, 15, 30, 45, 60, 120, 300, 600, 1800, 3600)
@@ -127,8 +134,9 @@ class SlideshowActivity : AppCompatActivity() {
         ensureStorageAccess()
 
         b.root.silenceTapSounds()
-        @Suppress("ClickableViewAccessibility")
-        b.root.setOnTouchListener { _, e -> gestureDetector.onTouchEvent(e) }
+        // Swipes are fed through the Activity's dispatchTouchEvent (below), not a root OnTouchListener,
+        // so the gesture detector sees every touch even when the PlayerView (video) is on top and would
+        // otherwise consume the swipe before it reached the root.
         b.btnSettings.setOnClickListener { openSettings() }
         // Shared condensed→fan-out tab bar. On the Frame screen, picking Frame just hides chrome.
         b.frameTabs.bind(FrameTabsView.Tab.FRAME) { tab ->
@@ -394,7 +402,7 @@ class SlideshowActivity : AppCompatActivity() {
         try { menuPopup?.dismiss() } catch (_: Exception) {}
         menuPopup = pw
         pw.setOnDismissListener { if (topBarUp) showTopBar() }
-        pw.showAsDropDown(b.btnBrightness, 0, dp(8), Gravity.END)
+        pw.showAsDropDown(b.btnBrightness, 0, dp(16), Gravity.END)   // gap below the toolbar
     }
 
     private fun openGallery(albums: Boolean) {
@@ -869,15 +877,23 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     private suspend fun loadBitmap(photo: Photo, vw: Int, vh: Int): Bitmap? = withContext(Dispatchers.IO) {
-        decodeUri(photo.uri, vw, vh) ?: photo.fallbackUri?.let { decodeUri(it, vw, vh) }
+        // Cache by STABLE photo id (+ target size), NOT the URL. CloudKit derivative URLs carry a
+        // token that changes on every 15-min refresh, so a URL-keyed cache missed after each refresh
+        // and the frame re-downloaded everything — and "couldn't reach" a photo whenever the network
+        // hiccupped or the token had expired, even though the bytes were already on disk. Keyed by id,
+        // the 1 GB disk cache keeps working across refreshes and offline. The size suffix keeps the
+        // full slide and the small banner/2-up thumbs from colliding on one key.
+        val key = "${photo.id}@${vw}x${vh}"
+        decodeUri(photo.uri, vw, vh, key) ?: photo.fallbackUri?.let { decodeUri(it, vw, vh, key) }
     }
 
     /** Decode a single URI with one retry (transient network hiccups shouldn't drop a photo). */
-    private suspend fun decodeUri(uri: String, vw: Int, vh: Int): Bitmap? {
+    private suspend fun decodeUri(uri: String, vw: Int, vh: Int, cacheKey: String): Bitmap? {
         repeat(2) { attempt ->
             try {
                 val req = ImageRequest.Builder(this@SlideshowActivity).data(uri)
-                    .size(vw, vh).scale(Scale.FIT).allowHardware(false).build()
+                    .size(vw, vh).scale(Scale.FIT).allowHardware(false)
+                    .memoryCacheKey(cacheKey).diskCacheKey(cacheKey).build()
                 val bmp = (loader.execute(req).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                 if (bmp != null) return bmp
             } catch (e: Exception) { Log.w("Slideshow", "load failed $uri (try ${attempt + 1})", e) }
