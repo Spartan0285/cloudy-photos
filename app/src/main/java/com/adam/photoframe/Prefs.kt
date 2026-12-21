@@ -118,6 +118,15 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_NIGHT_END, 7)
         set(v) = sp.edit().putInt(KEY_NIGHT_END, v).apply()
 
+    /** Minute component of the night-dim window (the hour fields above hold the hour). */
+    var nightStartMinute: Int
+        get() = sp.getInt(KEY_NIGHT_START_MIN, 0)
+        set(v) = sp.edit().putInt(KEY_NIGHT_START_MIN, v).apply()
+
+    var nightEndMinute: Int
+        get() = sp.getInt(KEY_NIGHT_END_MIN, 0)
+        set(v) = sp.edit().putInt(KEY_NIGHT_END_MIN, v).apply()
+
     var useFahrenheit: Boolean
         get() = sp.getBoolean(KEY_FAHRENHEIT, true)
         set(v) = sp.edit().putBoolean(KEY_FAHRENHEIT, v).apply()
@@ -202,6 +211,8 @@ class Prefs(context: Context) {
         private const val KEY_LON = "weather_lon"
         private const val KEY_NIGHT_START = "night_start"
         private const val KEY_NIGHT_END = "night_end"
+        private const val KEY_NIGHT_START_MIN = "night_start_min"
+        private const val KEY_NIGHT_END_MIN = "night_end_min"
         private const val KEY_FAHRENHEIT = "use_fahrenheit"
         private const val KEY_PLACE = "weather_place"
         private const val KEY_CLOCK_POS = "clock_position"

@@ -937,9 +937,11 @@ class SlideshowActivity : AppCompatActivity() {
     private fun startNightDimLoop() {
         lifecycleScope.launch {
             while (isActive) {
-                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                val start = prefs.nightStartHour; val end = prefs.nightEndHour
-                val night = if (start == end) false else if (start < end) hour in start until end else hour >= start || hour < end
+                val now = Calendar.getInstance()
+                val cur = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+                val start = prefs.nightStartHour * 60 + prefs.nightStartMinute
+                val end = prefs.nightEndHour * 60 + prefs.nightEndMinute
+                val night = if (start == end) false else if (start < end) cur in start until end else cur >= start || cur < end
                 b.nightDim.animate().alpha(if (night) 0.6f else 0f).setDuration(2000).start()
                 delay(60_000)
             }

@@ -79,8 +79,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var weatherSw: IosSwitch
     private lateinit var fahrenheitSw: IosSwitch
     private lateinit var placeEt: EditText
-    private lateinit var nightStartEt: EditText
-    private lateinit var nightEndEt: EditText
+    private var nightStartH = 22; private var nightStartM = 0
+    private var nightEndH = 7; private var nightEndM = 0
     private lateinit var localEt: EditText
     private lateinit var albumRow: LinearLayout
     private lateinit var autoUpdateSw: IosSwitch
@@ -107,6 +107,24 @@ class SettingsActivity : AppCompatActivity() {
         tfBold = ResourcesCompat.getFont(this, R.font.sf_pro_display_bold)!!
         buildUi()
         b.root.silenceTapSounds()
+        autoCheckForUpdate()
+    }
+
+    /** Quietly check GitHub whenever Settings opens, so the row and badge reflect reality right
+     *  away (bypasses the 6-hour background throttle). No toast — unlike a manual tap. */
+    private fun autoCheckForUpdate() {
+        if (updateBusy) return
+        updateBusy = true
+        if (prefs.pendingUpdateVersion.isEmpty()) updateLabel.text = "Checking\u2026"
+        lifecycleScope.launch {
+            val upd = withContext(Dispatchers.IO) {
+                UpdateChecker.check(UpdateManager.currentVersion(this@SettingsActivity))
+            }
+            prefs.pendingUpdateVersion = upd?.version ?: ""
+            prefs.lastUpdateCheck = System.currentTimeMillis()
+            updateBusy = false
+            refreshUpdateRow()
+        }
     }
 
     // ---------------- UI construction ----------------
@@ -180,12 +198,13 @@ class SettingsActivity : AppCompatActivity() {
 
         // NIGHT
         c.addView(header("Night dimming"))
+        nightStartH = prefs.nightStartHour; nightStartM = prefs.nightStartMinute
+        nightEndH = prefs.nightEndHour; nightEndM = prefs.nightEndMinute
         groupOf(c).let { g ->
-            nightStartEt = inlineEditRow(g, "Dim from (hour)", "22",
-                prefs.nightStartHour.toString(), InputType.TYPE_CLASS_NUMBER)
-            nightEndEt = inlineEditRow(g, "Until (hour)", "7",
-                prefs.nightEndHour.toString(), InputType.TYPE_CLASS_NUMBER)
+            timeRow(g, "Dim from", { nightStartH to nightStartM }) { h, m -> nightStartH = h; nightStartM = m }
+            timeRow(g, "Until", { nightEndH to nightEndM }) { h, m -> nightEndH = h; nightEndM = m }
         }
+        c.addView(footnote("The screen dims overnight between these times."))
 
         // LOCAL PHOTOS
         c.addView(header("Local photo folders"))
@@ -320,6 +339,31 @@ class SettingsActivity : AppCompatActivity() {
         row.setOnClickListener { sp.performClick() }
         addRow(group, row)
         return sp
+    }
+
+    /** A row showing a time like "10:00 PM" that opens a TimePickerDialog to change it. */
+    private fun timeRow(group: LinearLayout, label: String, get: () -> Pair<Int, Int>, onPick: (Int, Int) -> Unit) {
+        val row = rowBase()
+        row.addView(labelView(label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val value = TextView(this).apply {
+            setTextColor(VALUE); typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            val (h, m) = get(); text = fmtTime(h, m)
+        }
+        row.addView(value)
+        row.addView(ImageView(this).apply { setImageResource(R.drawable.ic_chevron) },
+            LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginStart = dp(5); gravity = Gravity.CENTER_VERTICAL })
+        row.isClickable = true
+        row.setOnClickListener {
+            val (h, m) = get()
+            android.app.TimePickerDialog(this,
+                { _, hh, mm -> onPick(hh, mm); value.text = fmtTime(hh, mm) }, h, m, false).show()
+        }
+        addRow(group, row)
+    }
+
+    private fun fmtTime(h: Int, m: Int): String {
+        val h12 = when { h == 0 -> 12; h > 12 -> h - 12; else -> h }
+        return String.format("%d:%02d %s", h12, m, if (h < 12) "AM" else "PM")
     }
 
     private fun inlineEditRow(group: LinearLayout, label: String, hint: String, text: String, inType: Int): EditText {
@@ -590,8 +634,8 @@ class SettingsActivity : AppCompatActivity() {
         prefs.clockHideUntilTap = hideClockSw.isChecked
         prefs.showWeather = weatherSw.isChecked
         prefs.useFahrenheit = fahrenheitSw.isChecked
-        prefs.nightStartHour = nightStartEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 22
-        prefs.nightEndHour = nightEndEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 7
+        prefs.nightStartHour = nightStartH; prefs.nightStartMinute = nightStartM
+        prefs.nightEndHour = nightEndH; prefs.nightEndMinute = nightEndM
         prefs.autoUpdate = autoUpdateSw.isChecked
         prefs.updateWindowStart = updStartEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 2
         prefs.updateWindowEnd = updEndEt.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 6

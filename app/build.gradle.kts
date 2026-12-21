@@ -20,7 +20,7 @@ android {
         minSdk = 24
         targetSdk = 30
         versionCode = 2
-        versionName = "1.1"
+        versionName = "1.01"
         // RK3326 frames are 32-bit ARM
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
