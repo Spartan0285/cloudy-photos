@@ -153,8 +153,8 @@ class SlideshowActivity : AppCompatActivity() {
         b.frameTabs.bind(FrameTabsView.Tab.FRAME) { tab ->
             when (tab) {
                 FrameTabsView.Tab.FRAME -> hideTopBar()
-                FrameTabsView.Tab.LIBRARY -> openGallery(false)
-                FrameTabsView.Tab.ALBUMS -> openGallery(true)
+                FrameTabsView.Tab.LIBRARY -> { FrameTabsView.openOnNextArrival = true; openGallery(false) }
+                FrameTabsView.Tab.ALBUMS -> { FrameTabsView.openOnNextArrival = true; openGallery(true) }
             }
         }
         b.btnDuration.setOnClickListener { showDurationMenu() }
@@ -174,9 +174,11 @@ class SlideshowActivity : AppCompatActivity() {
         super.onResume()
         goImmersive()
         Brightness.apply(this, prefs)
-        // Returning to the frame (e.g. from the gallery): chrome hidden, tab bar condensed.
+        // Returning to the frame: immersive — chrome hidden, bar condensed. (The "arrive fanned out"
+        // continuity is for the gallery screens, where the bar is always visible; the Frame stays clean.)
         topBarUp = false
         b.chrome.visibility = View.INVISIBLE
+        FrameTabsView.openOnNextArrival = false
         b.frameTabs.collapse()
         applyClockPosition()
         refreshClock()

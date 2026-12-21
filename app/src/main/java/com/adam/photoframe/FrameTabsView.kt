@@ -32,6 +32,12 @@ class FrameTabsView @JvmOverloads constructor(
         ALBUMS("Shared Albums", R.drawable.ic_albums)
     }
 
+    companion object {
+        /** Set by a tab tap that navigates to another screen; the destination fans its bar out on
+         *  arrival (and clears this), so switching screens continues the open bar instead of closing. */
+        var openOnNextArrival = false
+    }
+
     private val blue = 0xFF0A84FF.toInt()
     private val bar = LinearLayout(context)
     private val tabViews = LinkedHashMap<Tab, LinearLayout>()

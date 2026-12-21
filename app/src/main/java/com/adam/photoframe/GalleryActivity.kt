@@ -156,13 +156,14 @@ class GalleryActivity : AppCompatActivity() {
         b.frameTabs.bind(if (showingAlbums) FrameTabsView.Tab.ALBUMS else FrameTabsView.Tab.LIBRARY) { tab ->
             when (tab) {
                 FrameTabsView.Tab.FRAME -> { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
-                // In-place grid switch: the host collapses the bar itself.
-                FrameTabsView.Tab.LIBRARY -> { selectTab(false); b.frameTabs.setFocus(FrameTabsView.Tab.LIBRARY); b.frameTabs.collapse() }
-                FrameTabsView.Tab.ALBUMS -> { selectTab(true); b.frameTabs.setFocus(FrameTabsView.Tab.ALBUMS); b.frameTabs.collapse() }
+                // In-place grid switch: the bar stays fanned out (switching screens keeps it open).
+                FrameTabsView.Tab.LIBRARY -> { selectTab(false); b.frameTabs.setFocus(FrameTabsView.Tab.LIBRARY) }
+                FrameTabsView.Tab.ALBUMS -> { selectTab(true); b.frameTabs.setFocus(FrameTabsView.Tab.ALBUMS) }
             }
         }
-        // Arrive condensed (just the focused tab). The user fans it out by tapping it, and it then
-        // stays open until they interact elsewhere (scroll a grid / open a photo).
+        // Switching to this screen from another tab? Arrive with the bar already fanned out; it then
+        // stays open until the user interacts elsewhere (scroll / tap outside).
+        if (FrameTabsView.openOnNextArrival) { FrameTabsView.openOnNextArrival = false; b.frameTabs.expand() }
         loadPhotos()
         refreshMeta()
     }
