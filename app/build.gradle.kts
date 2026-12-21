@@ -19,8 +19,8 @@ android {
         applicationId = "com.adam.photoframe"
         minSdk = 24
         targetSdk = 30
-        versionCode = 4
-        versionName = "1.03"
+        versionCode = 5
+        versionName = "1.04"
         // RK3326 frames are 32-bit ARM
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }

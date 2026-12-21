@@ -5,18 +5,69 @@
     android:layout_height="match_parent"
     android:background="@color/black">
 
-    <!-- Title -->
-    <TextView
-        android:id="@+id/galleryTitle"
+    <!-- Library: grid of all shared-album photos (drawn first so the header/scrim sit on top) -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/libraryGrid"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:paddingTop="104dp"
+        android:paddingBottom="112dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:clipToPadding="false"
+        android:scrollbars="none" />
+
+    <!-- Shared Albums: cards + add tile -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/albumsGrid"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:paddingTop="104dp"
+        android:paddingBottom="112dp"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
+        android:clipToPadding="false"
+        android:scrollbars="none"
+        android:visibility="gone" />
+
+    <!-- Top scrim so the title/subheading stay legible as photos scroll beneath them -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="118dp"
+        android:layout_gravity="top"
+        android:background="@drawable/scrim_top" />
+
+    <!-- Title + count / month-year subheading (on top of the grid) -->
+    <LinearLayout
+        android:id="@+id/headerCol"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:orientation="vertical"
         android:layout_marginStart="20dp"
-        android:layout_marginTop="22dp"
-        android:textColor="@color/white"
-        android:textSize="30sp"
-        android:fontFamily="@font/sf_pro_display_bold"
-        android:letterSpacing="-0.02"
-        android:text="Library" />
+        android:layout_marginTop="18dp">
+
+        <TextView
+            android:id="@+id/galleryTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/white"
+            android:textSize="34sp"
+            android:fontFamily="@font/sf_pro_display_bold"
+            android:letterSpacing="-0.02"
+            android:includeFontPadding="false"
+            android:text="Library" />
+
+        <TextView
+            android:id="@+id/galleryCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="0dp"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:fontFamily="@font/sf_pro_text_regular"
+            android:includeFontPadding="false"
+            android:text="" />
+    </LinearLayout>
 
     <!-- Photos / Videos filter (Library only) -->
     <ImageView
@@ -31,31 +82,6 @@
         android:scaleType="center"
         android:padding="11dp"
         android:contentDescription="Filter"
-        android:visibility="gone" />
-
-    <!-- Library: grid of all shared-album photos -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/libraryGrid"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:paddingTop="84dp"
-        android:paddingBottom="112dp"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:clipToPadding="false"
-        android:scrollbars="none" />
-
-    <!-- Shared Albums: cards + add tile -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/albumsGrid"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:paddingTop="84dp"
-        android:paddingBottom="112dp"
-        android:paddingStart="24dp"
-        android:paddingEnd="24dp"
-        android:clipToPadding="false"
-        android:scrollbars="none"
         android:visibility="gone" />
 
     <!-- Bottom-left tab bar: shared condensed→fan-out component -->
@@ -94,10 +120,12 @@
             android:layout_gravity="bottom|center_horizontal"
             android:layout_marginBottom="36dp"
             android:background="@drawable/reaction_pill"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:paddingTop="9dp"
-            android:paddingBottom="9dp"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:paddingTop="11dp"
+            android:paddingBottom="11dp"
             android:textSize="20sp"
             android:textColor="@color/white"
             android:visibility="gone"

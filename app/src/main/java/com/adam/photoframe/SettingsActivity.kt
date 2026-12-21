@@ -87,6 +87,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var updateSub: TextView
     private lateinit var updateBadge: TextView
     private var updateBusy = false
+    private lateinit var storageSub: TextView
 
     private val d get() = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -138,7 +139,8 @@ class SettingsActivity : AppCompatActivity() {
         }
         bar.addView(TextView(this).apply {
             text = "Settings"; setTextColor(LABEL); typeface = tfBold
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f); letterSpacing = -0.02f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f); letterSpacing = -0.02f
+            includeFontPadding = false
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         bar.addView(TextView(this).apply {
             text = "Done"; setTextColor(BLUE); typeface = tfSemi
@@ -219,6 +221,13 @@ class SettingsActivity : AppCompatActivity() {
             g.addView(localEt)
         }
         c.addView(footnote("One folder per line. Photos you copy to the frame appear here."))
+
+        // STORAGE — cache size + free space, with a Clear action.
+        c.addView(header("Storage"))
+        groupOf(c).let { g -> storageRow(g) }
+        c.addView(footnote("Photos you\u2019ve opened are kept on the frame so they load instantly and " +
+            "work offline. If the frame runs low on space, Cloudy stops caching and streams photos " +
+            "instead. An installed SD card is used for the cache automatically."))
 
         // UPDATES — a single row that opens the iOS-style Software Update screen.
         c.addView(header("Updates"))
@@ -422,6 +431,61 @@ class SettingsActivity : AppCompatActivity() {
     /** Opens the iOS-style Software Update screen (version, auto-update controls, update card). */
     private fun onUpdateRowTap() {
         startActivity(Intent(this, SoftwareUpdateActivity::class.java))
+    }
+
+    /** "Photo cache — N used · M free" with a blue Clear action. */
+    private fun storageRow(group: LinearLayout) {
+        val row = rowBase()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(this).apply {
+            text = "Photo cache"; setTextColor(LABEL); typeface = tfReg
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
+        })
+        storageSub = TextView(this).apply {
+            setTextColor(VALUE); typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            includeFontPadding = false; text = "Calculating\u2026"
+            val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT); lp.topMargin = dp(2); layoutParams = lp
+        }
+        col.addView(storageSub)
+        row.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row.addView(TextView(this).apply {
+            text = "Clear"; setTextColor(BLUE); typeface = tfSemi
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); includeFontPadding = false
+            setPadding(dp(10), dp(8), dp(2), dp(8)); isClickable = true
+            setOnClickListener { confirmClearCache() }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.CENTER_VERTICAL })
+        addRow(group, row)
+        refreshStorageRow()
+    }
+
+    private fun refreshStorageRow() {
+        if (!::storageSub.isInitialized) return
+        lifecycleScope.launch {
+            val ctx = this@SettingsActivity
+            val (used, free, sd) = withContext(Dispatchers.IO) {
+                Triple(Storage.cacheBytes(ctx), Storage.freeBytes(ctx), Storage.usingRemovable(ctx))
+            }
+            storageSub.text = buildString {
+                append(Storage.fmt(ctx, used)).append(" used \u00B7 ")
+                append(Storage.fmt(ctx, free)).append(" free")
+                if (sd) append(" \u00B7 SD card")
+            }
+        }
+    }
+
+    private fun confirmClearCache() {
+        AlertDialog.Builder(this)
+            .setTitle("Clear photo cache?")
+            .setMessage("Cached photos will be removed from the frame. They\u2019ll re-download as you view them.")
+            .setPositiveButton("Clear") { _, _ ->
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { Storage.clearCache(applicationContext) }
+                    Toast.makeText(this@SettingsActivity, "Photo cache cleared", Toast.LENGTH_SHORT).show()
+                    refreshStorageRow()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun ghostButton(text: String, onClick: () -> Unit) = Button(this).apply {

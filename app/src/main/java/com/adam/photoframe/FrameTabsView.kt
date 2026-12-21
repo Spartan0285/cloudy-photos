@@ -4,8 +4,6 @@ import android.animation.LayoutTransition
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.os.Handler
-import android.os.Looper
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.Gravity
@@ -43,8 +41,6 @@ class FrameTabsView @JvmOverloads constructor(
     private var focused = Tab.FRAME
     private var expanded = false
     private var onSelect: (Tab) -> Unit = {}
-    private val handler = Handler(Looper.getMainLooper())
-    private val autoCollapse = Runnable { collapse() }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -133,27 +129,22 @@ class FrameTabsView @JvmOverloads constructor(
         }
     }
 
+    /** Fan the bar out. It stays open until the user interacts elsewhere on the screen (scrolls a
+     *  grid, taps a photo) — the host calls collapseIfExpanded() for that. No auto-collapse timer. */
     fun expand() {
         expanded = true
         render()
-        handler.removeCallbacks(autoCollapse)
-        handler.postDelayed(autoCollapse, 6000)
     }
 
     fun collapse() {
         expanded = false
-        handler.removeCallbacks(autoCollapse)
         render()
     }
 
-    /** Arrive already fanned-out (so a screen that just popped up continues the open bar), then
-     *  collapse the whole bar to the focused tab after a beat. */
-    fun openExpandedThenCollapse(delayMs: Long = 600) {
-        expanded = true
-        render()
-        handler.removeCallbacks(autoCollapse)
-        handler.postDelayed(autoCollapse, delayMs)
-    }
+    fun isExpanded() = expanded
+
+    /** Host hook: collapse the fanned-out bar when the user interacts elsewhere (scroll/tap). */
+    fun collapseIfExpanded() { if (expanded) collapse() }
 
     private fun onTabTap(tab: Tab) {
         if (!expanded) { expand(); return }
@@ -190,10 +181,5 @@ class FrameTabsView @JvmOverloads constructor(
             // Condensed: focused tab shows icon only (no label).
             label.visibility = if (!expanded && isFocus) View.GONE else View.VISIBLE
         }
-    }
-
-    override fun onDetachedFromWindow() {
-        handler.removeCallbacks(autoCollapse)
-        super.onDetachedFromWindow()
     }
 }

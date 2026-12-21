@@ -50,20 +50,69 @@ class GalleryActivity : AppCompatActivity() {
     private var showingAlbums = false
 
     private fun applyFilter() {
-        visiblePhotos = when (mediaFilter) {
+        val base = when (mediaFilter) {
             MediaFilter.ALL -> allPhotos
             MediaFilter.PHOTOS -> allPhotos.filter { !it.isVideo }
             MediaFilter.VIDEOS -> allPhotos.filter { it.isVideo }
         }
+        // Chronological, newest first; photos with an unknown date (0) fall to the end.
+        visiblePhotos = base.sortedWith(
+            compareByDescending<Photo> { if (it.dateTaken > 0L) it.dateTaken else Long.MIN_VALUE }
+                .thenBy { it.id })
         photoAdapter.notifyDataSetChanged()
         viewerAdapter.notifyDataSetChanged()
+        updateLibraryHeader()
+    }
+
+    private val monthYearFmt by lazy { java.text.SimpleDateFormat("LLLL yyyy", java.util.Locale.getDefault()) }
+
+    private fun libraryCountText(): String {
+        val n = visiblePhotos.size
+        val noun = when (mediaFilter) {
+            MediaFilter.PHOTOS -> if (n == 1) "Photo" else "Photos"
+            MediaFilter.VIDEOS -> if (n == 1) "Video" else "Videos"
+            MediaFilter.ALL -> if (n == 1) "Item" else "Items"
+        }
+        return "$n $noun"
+    }
+
+    /** Subheading under the title: the total count at the top of the grid, switching to the month/year
+     *  of the top-most visible photo as the user scrolls (Apple Photos style). */
+    private fun updateLibraryHeader() {
+        if (showingAlbums) { b.galleryCount.visibility = View.GONE; return }
+        b.galleryCount.visibility = View.VISIBLE
+        val lm = b.libraryGrid.layoutManager as? GridLayoutManager
+        val first = lm?.findFirstVisibleItemPosition() ?: 0
+        b.galleryCount.text = if (first >= 1) {
+            val d = visiblePhotos.getOrNull(first)?.dateTaken ?: 0L
+            if (d > 0L) monthYearFmt.format(java.util.Date(d)) else libraryCountText()
+        } else libraryCountText()
     }
 
     private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) }
     private val tfDispSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_display_semibold) }
+    private val tfDispBold by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_display_bold) }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun coverDir() = File(cacheDir, "albumcovers")
+
+    /** Load a grid thumbnail: prefer the persistent local thumbnail (no network, survives URL expiry);
+     *  otherwise fetch the derivative once and save a local thumbnail from it for next time. */
+    private fun bindThumb(img: ImageView, p: Photo) {
+        val tf = ThumbStore.file(this, p.id)
+        if (tf.exists() && tf.length() > 0) {
+            img.load(tf) { crossfade(false); memoryCacheKey(p.id) }
+        } else {
+            img.load(p.fallbackUri ?: p.uri) {
+                crossfade(true); memoryCacheKey(p.id); diskCacheKey(p.id)
+                listener(onSuccess = { _, result ->
+                    (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { bmp ->
+                        ThumbStore.write(applicationContext, p.id, bmp)
+                    }
+                })
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,15 +124,30 @@ class GalleryActivity : AppCompatActivity() {
         Brightness.apply(this, prefs)
         b.root.silenceTapSounds()
 
+        // Set the bold display face programmatically — android:fontFamily in XML doesn't reliably
+        // render our .otf bold face, so the title came out at the system default (not bold).
+        b.galleryTitle.typeface = tfDispBold
+        b.galleryCount.typeface = tfSemi   // bold subheading (XML fontFamily won't load the .otf)
         photoAdapter = PhotoAdapter()
         b.libraryGrid.layoutManager = GridLayoutManager(this, 5)
         b.libraryGrid.addItemDecoration(SpacingDecoration(dp(3)))
         b.libraryGrid.adapter = photoAdapter
+        b.libraryGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                updateLibraryHeader()
+                if (dx != 0 || dy != 0) b.frameTabs.collapseIfExpanded()
+            }
+        })
 
         albumAdapter = AlbumAdapter()
         b.albumsGrid.layoutManager = GridLayoutManager(this, 3)
         b.albumsGrid.addItemDecoration(SpacingDecoration(dp(10)))
         b.albumsGrid.adapter = albumAdapter
+        b.albumsGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                if (dx != 0 || dy != 0) b.frameTabs.collapseIfExpanded()
+            }
+        })
 
         setupViewer()
         b.filterChip.setOnClickListener { showFilterMenu() }
@@ -97,15 +161,25 @@ class GalleryActivity : AppCompatActivity() {
                 FrameTabsView.Tab.ALBUMS -> { selectTab(true); b.frameTabs.setFocus(FrameTabsView.Tab.ALBUMS); b.frameTabs.collapse() }
             }
         }
-        // Arrive with the bar already fanned out (continuing the open bar from the Frame screen),
-        // then collapse the whole bar to the focused tab.
-        b.frameTabs.openExpandedThenCollapse()
+        // Arrive condensed (just the focused tab). The user fans it out by tapping it, and it then
+        // stays open until they interact elsewhere (scroll a grid / open a photo).
         loadPhotos()
         refreshMeta()
     }
 
     private val idle by lazy { IdleReturn(this) }
     override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        // Collapse the fanned-out tab bar when the user touches anywhere else (grid, a photo).
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN && ::b.isInitialized
+            && b.frameTabs.isExpanded()) {
+            val r = android.graphics.Rect()
+            b.frameTabs.getGlobalVisibleRect(r)
+            if (!r.contains(ev.rawX.toInt(), ev.rawY.toInt())) b.frameTabs.collapseIfExpanded()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
 
     override fun onResume() {
         super.onResume()
@@ -130,6 +204,7 @@ class GalleryActivity : AppCompatActivity() {
         b.libraryGrid.visibility = if (albums) View.GONE else View.VISIBLE
         b.albumsGrid.visibility = if (albums) View.VISIBLE else View.GONE
         b.filterChip.visibility = if (albums) View.GONE else View.VISIBLE   // filter is Library-only
+        if (albums) b.galleryCount.visibility = View.GONE else updateLibraryHeader()
     }
 
     private fun showFilterMenu() {
@@ -151,11 +226,13 @@ class GalleryActivity : AppCompatActivity() {
         // the network on each open — the old path took ~a minute and usually lost the race with the
         // idle-return, leaving the grid empty. Only cold-fetch when there's no cache yet.
         val cached = repo.loadCache()
-        if (cached.isNotEmpty()) { allPhotos = cached; applyFilter(); return }
+        if (cached.isNotEmpty()) { allPhotos = cached; applyFilter() }
+        // Refresh URLs in the background even when we showed the cache: cells whose thumbnail isn't
+        // local yet need a FRESH (unexpired) derivative URL, and new photos should appear. Thumbnails
+        // we already have stay put (they load from the local ThumbStore regardless of URL).
         lifecycleScope.launch {
             val list = withContext(Dispatchers.IO) { repo.reload() }
-            allPhotos = list
-            applyFilter()
+            if (list.isNotEmpty() && !repo.showingDefaults) { allPhotos = list; applyFilter() }
         }
     }
 
@@ -170,16 +247,7 @@ class GalleryActivity : AppCompatActivity() {
         override fun getItemCount() = visiblePhotos.size
         override fun onBindViewHolder(h: VH, position: Int) {
             val p = visiblePhotos[position]
-            // Grid cells use the medium/thumb derivative (fallbackUri), not the full-res original —
-            // downloading full-res for every one of hundreds of cells would churn memory on the frame.
-            // Cache by the STABLE photo id, not the URL: CloudKit derivative URLs carry a token that
-            // changes on every fetch, so a URL-keyed cache missed every open and re-downloaded all of
-            // them (why some cells stayed blank). Keyed by id, a loaded thumbnail persists — only
-            // genuinely new photos' cells are blank until they load.
-            h.thumb.load(p.fallbackUri ?: p.uri) {
-                crossfade(true)
-                memoryCacheKey(p.id); diskCacheKey(p.id)
-            }
+            bindThumb(h.thumb, p)
             val hidden = prefs.isHidden(p.id)
             h.hiddenIcon.visibility = if (hidden) View.VISIBLE else View.GONE
             h.dim.visibility = if (hidden) View.VISIBLE else View.GONE
@@ -263,7 +331,9 @@ class GalleryActivity : AppCompatActivity() {
                 badge.visibility = View.GONE; plus.visibility = View.VISIBLE
                 name.text = "Add Album"; name.gravity = Gravity.CENTER
                 (name.layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
-                name.translationY = dp(40).toFloat()
+                // Separate the + and the label: lift the icon, drop the label (was ~3px apart).
+                plus.translationY = -dp(24).toFloat()
+                name.translationY = dp(32).toFloat()
                 h.itemView.setOnClickListener { AddAlbumSheet.show(this@GalleryActivity, prefs, null) { refreshMeta(); loadPhotos() } }
                 h.itemView.setOnLongClickListener(null)
                 return

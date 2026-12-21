@@ -107,11 +107,15 @@ class SoftwareUpdateActivity : AppCompatActivity() {
             }, FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER))
         }
         bar.addView(back, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START or Gravity.CENTER_VERTICAL))
-        bar.addView(TextView(this).apply {
-            text = "Software Update"; setTextColor(LABEL); typeface = tfSemi
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
         content.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // Large left-aligned title, consistent with the other screens.
+        content.addView(TextView(this).apply {
+            text = "Software Update"; setTextColor(LABEL); typeface = tfBold
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f); letterSpacing = -0.02f
+            includeFontPadding = false
+            setPadding(dp(20), dp(2), dp(20), dp(6))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // Automatic Updates group.
         content.addView(header("Automatic Updates"))

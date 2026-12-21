@@ -65,6 +65,8 @@ class SlideshowActivity : AppCompatActivity() {
     // Manual navigation: a swipe sends +1 (next) / -1 (prev); the slideshow wait resumes on it.
     private var slideIndex = 0
     private val navChannel = Channel<Int>(Channel.CONFLATED)
+    /** A fresh (unexpired-URL) playlist produced by a background refresh, for the slide loop to pick up. */
+    @Volatile private var pendingRefresh: List<Photo>? = null
     private val gestureDetector by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
@@ -87,8 +89,17 @@ class SlideshowActivity : AppCompatActivity() {
     /** Feed every touch to the gesture detector first, then let normal dispatch proceed. This way a
      *  swipe is recognised even over the PlayerView or other children that would consume it. */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // Collapse the fanned-out tab bar when the user touches anywhere else on the screen.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::b.isInitialized && b.frameTabs.isExpanded()
+            && !hitsTabBar(ev)) b.frameTabs.collapseIfExpanded()
         gestureDetector.onTouchEvent(ev)
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun hitsTabBar(ev: MotionEvent): Boolean {
+        val r = android.graphics.Rect()
+        b.frameTabs.getGlobalVisibleRect(r)
+        return r.contains(ev.rawX.toInt(), ev.rawY.toInt())
     }
 
     private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) }
@@ -513,15 +524,31 @@ class SlideshowActivity : AppCompatActivity() {
             if (list.isEmpty()) { showEmptyHint(); return@launch }
             b.hintBox.visibility = View.GONE
 
-            // When we're showing cached photos, make the first background refresh fire within seconds
-            // (not the usual 15 min) so reactions and any new arrivals come in promptly.
-            var lastReload = if (usedCache) System.currentTimeMillis() - 15 * 60_000L + 6000
-                             else System.currentTimeMillis()
+            var lastReload = System.currentTimeMillis()
+            // When we started from the cache, its URL tokens may already have expired. Kick off a
+            // refresh IMMEDIATELY and in parallel (not after the first slide) so fresh URLs arrive in
+            // a few seconds — this is what cut the cold-start "Can't reach your photos" window. The
+            // loop picks up the result via pendingRefresh; photos already cached by id keep showing
+            // meanwhile.
+            if (usedCache) lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val r = repo.reload()
+                    if (r.isNotEmpty() && !repo.showingDefaults) pendingRefresh = r
+                } catch (_: Throwable) {}
+            }
             var consecutiveFails = 0
             var slides: List<List<Photo>> = emptyList()
             var slidesPortrait = b.root.height > b.root.width
             var slidesSrc: List<Photo>? = null
             while (isActive) {
+                // Pick up a background refresh (fresh URLs / new photos) the moment it's ready.
+                pendingRefresh?.let { fresh ->
+                    pendingRefresh = null
+                    checkNewPhotos(fresh)
+                    list = fresh
+                    slidesSrc = null                 // force a regroup below
+                    lastReload = System.currentTimeMillis()
+                }
                 // (Re)group the photos into slides whenever the source list or the screen orientation
                 // changes: off-orientation (and square) photos are paired 2-up; the rest are singles.
                 val portraitScreen = b.root.height > b.root.width
@@ -884,7 +911,11 @@ class SlideshowActivity : AppCompatActivity() {
         // the 1 GB disk cache keeps working across refreshes and offline. The size suffix keeps the
         // full slide and the small banner/2-up thumbs from colliding on one key.
         val key = "${photo.id}@${vw}x${vh}"
-        decodeUri(photo.uri, vw, vh, key) ?: photo.fallbackUri?.let { decodeUri(it, vw, vh, key) }
+        val bmp = decodeUri(photo.uri, vw, vh, key) ?: photo.fallbackUri?.let { decodeUri(it, vw, vh, key) }
+        // Save a persistent local thumbnail so the Library/Albums grids can show this photo without
+        // ever re-fetching it (even if its URL token has since expired). Writes once per id.
+        if (bmp != null && !photo.isVideo) ThumbStore.write(applicationContext, photo.id, bmp)
+        bmp
     }
 
     /** Decode a single URI with one retry (transient network hiccups shouldn't drop a photo). */

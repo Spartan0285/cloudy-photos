@@ -83,6 +83,7 @@
             android:textSize="34sp"
             android:fontFamily="@font/sf_pro_display_bold"
             android:letterSpacing="-0.02"
+            android:includeFontPadding="false"
             android:text="Album" />
 
         <TextView
@@ -91,10 +92,11 @@
             android:layout_height="wrap_content"
             android:paddingStart="20dp"
             android:paddingBottom="12dp"
-            android:layout_marginTop="2dp"
-            android:textColor="#8E8E93"
+            android:layout_marginTop="0dp"
+            android:textColor="#FFFFFF"
             android:textSize="15sp"
             android:fontFamily="@font/sf_pro_text_regular"
+            android:includeFontPadding="false"
             android:text="" />
 
         <androidx.recyclerview.widget.RecyclerView
@@ -174,10 +176,12 @@
             android:layout_gravity="bottom|center_horizontal"
             android:layout_marginBottom="36dp"
             android:background="@drawable/reaction_pill"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:paddingTop="9dp"
-            android:paddingBottom="9dp"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:paddingTop="11dp"
+            android:paddingBottom="11dp"
             android:textSize="20sp"
             android:textColor="#FFFFFF"
             android:visibility="gone"

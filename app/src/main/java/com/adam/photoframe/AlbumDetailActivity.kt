@@ -65,6 +65,24 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    /** Prefer the persistent local thumbnail; otherwise fetch once and save one for next time
+     *  (so the grid stops touching iCloud derivatives whose URL tokens expire). */
+    private fun bindThumb(img: ImageView, p: Photo) {
+        val tf = ThumbStore.file(this, p.id)
+        if (tf.exists() && tf.length() > 0) {
+            img.load(tf) { crossfade(false); memoryCacheKey(p.id) }
+        } else {
+            img.load(p.fallbackUri ?: p.uri) {
+                crossfade(true); memoryCacheKey(p.id); diskCacheKey(p.id)
+                listener(onSuccess = { _, result ->
+                    (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { bmp ->
+                        ThumbStore.write(applicationContext, p.id, bmp)
+                    }
+                })
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)   // no screen-switch animation
@@ -75,6 +93,9 @@ class AlbumDetailActivity : AppCompatActivity() {
 
         link = intent.getStringExtra(EXTRA_LINK) ?: ""
         b.albumTitle.text = intent.getStringExtra(EXTRA_NAME) ?: "Album"
+        // Bold display face set programmatically — XML fontFamily doesn't reliably render the .otf bold.
+        b.albumTitle.typeface = androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_display_bold)
+        b.albumCount.typeface = androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold)
 
         b.root.silenceTapSounds()
         b.back.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
@@ -144,9 +165,7 @@ class AlbumDetailActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(h: VH, position: Int) {
             val p = visiblePhotos[position]
-            // Stable id key (not the token-bearing URL) so loaded thumbs persist across refreshes;
-            // use the lighter derivative for the grid, same as the Library.
-            h.thumb.load(p.fallbackUri ?: p.uri) { crossfade(true); memoryCacheKey(p.id); diskCacheKey(p.id) }
+            bindThumb(h.thumb, p)
             val hidden = prefs.isHidden(p.id)
             val isSel = selected.contains(position)
             h.hiddenIcon.visibility = if (hidden && !selectMode) View.VISIBLE else View.GONE
