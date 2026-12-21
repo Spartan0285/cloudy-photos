@@ -11,9 +11,9 @@ fun View.silenceTapSounds() {
 }
 
 /** Show grouped reaction emoji ("❤️ 3  👍") in [view], or hide it when there are none. */
-fun showReactions(view: TextView, reactions: List<String>?) {
+fun showReactions(view: TextView, reactions: List<Reaction>?) {
     if (reactions.isNullOrEmpty()) { view.visibility = View.GONE; return }
-    view.text = reactions.groupingBy { it }.eachCount().entries
+    view.text = reactions.groupingBy { it.emoji }.eachCount().entries
         .joinToString("   ") { (e, c) -> if (c > 1) "$e $c" else e }
     view.visibility = View.VISIBLE
 }

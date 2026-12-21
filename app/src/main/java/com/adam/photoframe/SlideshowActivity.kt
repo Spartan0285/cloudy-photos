@@ -54,7 +54,7 @@ class SlideshowActivity : AppCompatActivity() {
     private var slideshowJob: Job? = null
     private var weather: WeatherService.Weather? = null
     private var showingFront = true
-    private var photosSinceMemory = 0
+    private var activityJob: Job? = null
 
     private var barHideJob: Job? = null
     private var menuPopup: android.widget.PopupWindow? = null
@@ -139,6 +139,7 @@ class SlideshowActivity : AppCompatActivity() {
         }
         b.btnDuration.setOnClickListener { showDurationMenu() }
         b.btnTransition.setOnClickListener { showTransitionMenu() }
+        b.btnPlayPause.setOnClickListener { togglePlayPause() }
         b.hintAdd.setOnClickListener { openAddAlbum() }
         clipRound(b.newBannerThumb, dp(12))
         b.newBanner.setOnClickListener { it.visibility = View.GONE; openGallery(false) }
@@ -150,6 +151,10 @@ class SlideshowActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         goImmersive()
+        // Returning to the frame (e.g. from the gallery): chrome hidden, tab bar condensed.
+        topBarUp = false
+        b.chrome.visibility = View.INVISIBLE
+        b.frameTabs.collapse()
         applyClockPosition()
         refreshClock()
         startSlideshow()
@@ -183,6 +188,7 @@ class SlideshowActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         slideshowJob?.cancel()
+        activityJob?.cancel(); b.activityOverlay.visibility = View.GONE
         player?.pause()
         try { menuPopup?.dismiss() } catch (_: Exception) {}; menuPopup = null
     }
@@ -252,7 +258,27 @@ class SlideshowActivity : AppCompatActivity() {
             b.chrome.alpha = 0f; b.chrome.visibility = View.VISIBLE
             b.chrome.animate().alpha(1f).setDuration(220).start()
         }
+        updatePlayPauseChrome()
         applyChromeGlass()
+        barHideJob?.cancel()
+        barHideJob = lifecycleScope.launch { delay(45_000); hideTopBar() }
+    }
+
+    /** Show a play/pause control (left of the gear) only while a video is on screen; keep its icon
+     *  in step with the player. */
+    private fun updatePlayPauseChrome() {
+        val onVideo = b.playerView.visibility == View.VISIBLE && player?.currentMediaItem != null
+        b.playPauseWrap.visibility = if (onVideo) View.VISIBLE else View.GONE
+        if (onVideo) b.btnPlayPause.setImageResource(
+            if (player?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play
+        )
+    }
+
+    private fun togglePlayPause() {
+        val p = player ?: return
+        if (p.isPlaying) p.pause() else p.play()
+        b.btnPlayPause.setImageResource(if (p.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        // keep the chrome up a bit longer after an interaction
         barHideJob?.cancel()
         barHideJob = lifecycleScope.launch { delay(45_000); hideTopBar() }
     }
@@ -266,8 +292,9 @@ class SlideshowActivity : AppCompatActivity() {
 
     /** Refract the blurred backdrop through the three chrome pills (Apple liquid glass). */
     private fun applyChromeGlass() {
-        // Settings is a fixed 56dp circle: half-height radius = full circle.
-        Glass.apply(b.settingsGlass, glassBackdrop, dp(28).toFloat())
+        // Settings is a fixed 70dp circle (matches the tab bar height): half-height radius = full circle.
+        Glass.apply(b.settingsGlass, glassBackdrop, dp(35).toFloat())
+        if (b.playPauseWrap.visibility == View.VISIBLE) Glass.apply(b.playPauseGlass, glassBackdrop, dp(35).toFloat())
         // The pills are wrap_content, so a match_parent glass layer measures to 0 there:
         // size each glass layer to its content and use a half-height radius for a TRUE pill.
         glassOverContent(b.quickGlass, b.quickBar)
@@ -341,6 +368,7 @@ class SlideshowActivity : AppCompatActivity() {
     private fun openGallery(albums: Boolean) {
         b.frameTabs.setBadge(FrameTabsView.Tab.LIBRARY, 0)   // new-photo badge cleared once viewed
         startActivity(Intent(this, GalleryActivity::class.java).putExtra(GalleryActivity.EXTRA_ALBUMS, albums))
+        @Suppress("DEPRECATION") overridePendingTransition(0, 0)   // no screen-switch animation
     }
 
     private fun navigate(dir: Int) {
@@ -431,6 +459,13 @@ class SlideshowActivity : AppCompatActivity() {
         slideshowJob?.cancel()
         slideshowJob = lifecycleScope.launch {
             var list = repo.photos
+            var usedCache = false
+            if (list.isEmpty()) {
+                // Show last session's photos instantly from disk, then refresh in the background,
+                // instead of making the frame sit on "Loading…" through the CloudKit cold fetch.
+                val cached = withContext(Dispatchers.IO) { repo.loadCache() }
+                if (cached.isNotEmpty()) { list = cached; usedCache = true }
+            }
             if (list.isEmpty()) {
                 showHint("Loading\u2026", null); b.hintAdd.visibility = View.GONE
                 list = repo.reload(); checkNewPhotos(list)
@@ -438,20 +473,34 @@ class SlideshowActivity : AppCompatActivity() {
             if (list.isEmpty()) { showEmptyHint(); return@launch }
             b.hintBox.visibility = View.GONE
 
-            var lastReload = System.currentTimeMillis()
+            // When we're showing cached photos, make the first background refresh fire within seconds
+            // (not the usual 15 min) so reactions and any new arrivals come in promptly.
+            var lastReload = if (usedCache) System.currentTimeMillis() - 15 * 60_000L + 6000
+                             else System.currentTimeMillis()
             var consecutiveFails = 0
+            var slides: List<List<Photo>> = emptyList()
+            var slidesPortrait = b.root.height > b.root.width
+            var slidesSrc: List<Photo>? = null
             while (isActive) {
-                val n = list.size
-                val photo = list[((slideIndex % n) + n) % n]   // wraps for forward and backward swipes
+                // (Re)group the photos into slides whenever the source list or the screen orientation
+                // changes: off-orientation (and square) photos are paired 2-up; the rest are singles.
+                val portraitScreen = b.root.height > b.root.width
+                if (slidesSrc !== list || slidesPortrait != portraitScreen || slides.isEmpty()) {
+                    slides = buildSlides(list, portraitScreen)
+                    slidesSrc = list; slidesPortrait = portraitScreen
+                }
+                if (slides.isEmpty()) { waitStep(2000); continue }
+                val m = slides.size
+                val slide = slides[((slideIndex % m) + m) % m]   // wraps for forward and backward swipes
                 var step = 1
                 // catch Throwable (OOM on a low-RAM frame is an Error, not an Exception) so one bad
                 // frame can never kill the loop; every branch waits (and honors a swipe) so we never spin.
                 try {
-                    if (photo.isVideo && photo.videoUrl != null) {
-                        showVideo(photo)                       // blocks during playback
+                    if (slide.size == 1 && slide[0].isVideo && slide[0].videoUrl != null) {
+                        showVideo(slide[0])                    // video always plays full-screen
                         consecutiveFails = 0
                         step = waitStep(1200)                  // floor so an instant-fail clip can't spin
-                    } else if (showPhoto(photo)) {
+                    } else if (showSlide(slide)) {
                         consecutiveFails = 0
                         if (b.hintBox.visibility == View.VISIBLE) b.hintBox.visibility = View.GONE
                         step = waitStep(prefs.slideSeconds * 1000L)
@@ -462,11 +511,7 @@ class SlideshowActivity : AppCompatActivity() {
                     }
                 } catch (t: Throwable) { Log.w("Slideshow", "show failed", t); step = waitStep(3000) }
 
-                slideIndex += step; photosSinceMemory++
-                if (prefs.showMemories && photosSinceMemory >= 12 && Random.nextFloat() < 0.5f) {
-                    try { repo.buildMemory()?.let { showMemory(it); photosSinceMemory = 0 } }
-                    catch (t: Throwable) { Log.w("Slideshow", "memory failed", t) }
-                }
+                slideIndex += step                             // one slide per step (pairing is pre-grouped)
                 if (System.currentTimeMillis() - lastReload > 15 * 60_000L) {
                     try {
                         val refreshed = repo.reload()
@@ -480,41 +525,160 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun showPhoto(photo: Photo): Boolean {
-        val target = if (showingFront) b.imgBack else b.imgFront
-        val outgoing = if (showingFront) b.imgFront else b.imgBack
+    /** Is this photo's orientation the same as the screen's? Such photos fill the screen; the rest
+     *  (off-orientation, and squares) are shown 2-up. Unknown dimensions default to full-screen. */
+    private fun photoFits(p: Photo, portraitScreen: Boolean): Boolean {
+        if (p.width <= 0 || p.height <= 0) return true
+        val landscape = p.width.toFloat() / p.height >= 1.15f
+        val portrait = p.height.toFloat() / p.width >= 1.15f
+        return if (portraitScreen) portrait else landscape
+    }
+
+    /** Group the flat photo list into slides. A photo that matches the screen orientation (or a
+     *  video) is its own single slide; off-orientation and square photos are paired two-to-a-slide
+     *  (shown 2-up). A leftover unpaired off-orientation photo falls back to a single. */
+    private fun buildSlides(list: List<Photo>, portraitScreen: Boolean): List<List<Photo>> {
+        val slides = ArrayList<List<Photo>>()
+        var pending: Photo? = null
+        val src = if (prefs.playVideos) list else list.filter { !it.isVideo }   // "Play videos" off = photos only
+        for (p in src) {
+            val off = !p.isVideo && !photoFits(p, portraitScreen)
+            if (off) {
+                val held = pending
+                if (held == null) pending = p
+                else { slides.add(listOf(held, p)); pending = null }
+            } else {
+                slides.add(listOf(p))
+            }
+        }
+        pending?.let { slides.add(listOf(it)) }
+        return slides
+    }
+
+    /** Show one slide: a single full-screen photo, or two photos paired 2-up (each filling 50%). */
+    private suspend fun showSlide(items: List<Photo>): Boolean {
+        val two = items.size == 2
+        val portraitScreen = b.root.height > b.root.width
         val vw = b.root.width.coerceAtLeast(640)
         val vh = b.root.height.coerceAtLeast(400)
-        val bmp = loadBitmap(photo, vw, vh) ?: return false
-        // Defense-in-depth: if a cancelled video left the player up, make sure a photo isn't hidden under it.
-        if (b.playerView.visibility != View.GONE) b.playerView.visibility = View.GONE
 
-        val fills = bmp.width.toFloat() / bmp.height >= vw.toFloat() / vh
-        // Compute both blurs BEFORE the transition so the glass pills update in lockstep with
-        // the incoming photo instead of lagging a frame behind it.
-        val letterboxBlur = if (prefs.blurredFill && !fills)
-            withContext(Dispatchers.Default) { BlurUtil.blurredFill(bmp, vw / 2, vh / 2) } else null
-        val gb = withContext(Dispatchers.Default) { BlurUtil.blurredFill(bmp, vw, vh) }
-        // Aim the Ken Burns pan at a face (offline, cached). Only for the Ken Burns transition.
-        val face = if (prefs.faceKenBurns && prefs.transition == 0)
-            FaceFinder.center(photo.id, bmp) else null
+        // Load each at the size of the cell it will occupy.
+        val bmps = ArrayList<Bitmap>(items.size)
+        for (it in items) {
+            val cw = if (!two) vw else if (portraitScreen) vw else vw / 2
+            val ch = if (!two) vh else if (portraitScreen) vh / 2 else vh
+            bmps.add(loadBitmap(it, cw, ch) ?: return false)
+        }
+        val first = bmps[0]
+        // A single photo that matches the screen orientation fills it (centerCrop, no bars). Only a
+        // leftover unpaired off-orientation photo is letterboxed with a blurred fill behind.
+        val matchSingle = !two && photoFits(items[0], portraitScreen)
+        val letterboxBlur = if (!two && !matchSingle && prefs.blurredFill)
+            withContext(Dispatchers.Default) { BlurUtil.blurredFill(first, vw / 2, vh / 2) } else null
+        val gb = withContext(Dispatchers.Default) { BlurUtil.blurredFill(first, vw, vh) }
+        // Face-aimed Ken Burns only for a single full photo with the Ken Burns transition.
+        val face = if (!two && prefs.faceKenBurns && prefs.transition == 0)
+            FaceFinder.center(items[0].id, first) else null
 
         withContext(Dispatchers.Main) {
-            b.bgImage.setImageBitmap(letterboxBlur ?: bmp)
+            b.bgImage.setImageBitmap(letterboxBlur ?: gb)
             b.bgScrim.alpha = 1f
             glassBackdrop = gb
 
-            target.setImageBitmap(bmp)
-            runTransition(target, outgoing, vw, face)
+            val targetStage = if (showingFront) b.stageBack else b.stageFront
+            val outgoingStage = if (showingFront) b.stageFront else b.stageBack
+            val cellA = if (showingFront) b.cellBackA else b.cellFrontA
+            val cellB = if (showingFront) b.cellBackB else b.cellFrontB
+
+            layoutCells(cellA, cellB, bmps, portraitScreen, vw, vh, cropSingle = two || matchSingle)
+            // Apply the new cell sizes synchronously so a cell that changed size (e.g. a 2-up half
+            // becoming a full single) never flashes at its old size for a frame as it animates in.
+            targetStage.measure(
+                View.MeasureSpec.makeMeasureSpec(vw, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(vh, View.MeasureSpec.EXACTLY))
+            targetStage.layout(0, 0, vw, vh)
+            runTransition(targetStage, outgoingStage, cellA, if (two) cellB else null, vw, if (two) null else face, two)
             showingFront = !showingFront
-            applyInfo(photo)
+            // Coming out of a video? The clip's final frame is still showing beneath the stages;
+            // once this photo has crossfaded over it, hide + clear the player.
+            if (b.playerView.visibility == View.VISIBLE) {
+                b.playerView.animate().cancel()
+                b.playerView.animate().alpha(0f).setStartDelay(650).setDuration(350)
+                    .withEndAction {
+                        b.playerView.visibility = View.GONE; b.playerView.alpha = 1f
+                        player?.let { it.stop(); it.clearMediaItems() }
+                        if (topBarUp) updatePlayPauseChrome()   // video gone → drop the play/pause button
+                    }.start()
+            }
+            applyInfo(items[0])   // caption comes from the primary photo
+            startActivityOverlay(items)
             if (topBarUp) applyChromeGlass()
         }
         return true
     }
 
+    /** Arrange a stage's two cells: one full-screen (centerCrop to fill, or fitCenter for a
+     *  letterboxed off-orientation fallback), or two halves (centerCrop, no gap). */
+    private fun layoutCells(cellA: ImageView, cellB: ImageView, bmps: List<Bitmap>, portraitScreen: Boolean, vw: Int, vh: Int, cropSingle: Boolean = true) {
+        cellA.animate().cancel(); cellB.animate().cancel()
+        cellA.alpha = 1f; cellB.alpha = 1f
+        val lpA = cellA.layoutParams as FrameLayout.LayoutParams
+        if (bmps.size == 1) {
+            lpA.width = FrameLayout.LayoutParams.MATCH_PARENT
+            lpA.height = FrameLayout.LayoutParams.MATCH_PARENT
+            lpA.gravity = Gravity.CENTER
+            cellA.layoutParams = lpA
+            cellA.scaleType = if (cropSingle) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+            cellA.setImageBitmap(bmps[0])
+            cellB.visibility = View.GONE
+            cellB.setImageBitmap(null)
+        } else {
+            val lpB = cellB.layoutParams as FrameLayout.LayoutParams
+            if (portraitScreen) {   // stacked: top / bottom
+                lpA.width = FrameLayout.LayoutParams.MATCH_PARENT; lpA.height = vh / 2; lpA.gravity = Gravity.TOP
+                lpB.width = FrameLayout.LayoutParams.MATCH_PARENT; lpB.height = vh - vh / 2; lpB.gravity = Gravity.BOTTOM
+            } else {                // side by side: left / right
+                lpA.width = vw / 2; lpA.height = FrameLayout.LayoutParams.MATCH_PARENT; lpA.gravity = Gravity.START
+                lpB.width = vw - vw / 2; lpB.height = FrameLayout.LayoutParams.MATCH_PARENT; lpB.gravity = Gravity.END
+            }
+            cellA.layoutParams = lpA; cellB.layoutParams = lpB
+            cellA.scaleType = ImageView.ScaleType.CENTER_CROP
+            cellB.scaleType = ImageView.ScaleType.CENTER_CROP
+            cellA.setImageBitmap(bmps[0]); cellB.setImageBitmap(bmps[1])
+            cellB.visibility = View.VISIBLE
+        }
+    }
+
     private fun ensurePlayer(): ExoPlayer =
         player ?: ExoPlayer.Builder(this).build().also { it.volume = 0f; player = it }
+
+    /** Suspend until the player is ready to show its first frame (STATE_READY), or ends/errors, or
+     *  the timeout elapses. A short settle follows so the frame is on the surface before we reveal it. */
+    private suspend fun awaitVideoReady(timeoutMs: Long) {
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                val p = player
+                // READY = first frame ready; ENDED/IDLE = finished or a swipe stopped it before it buffered.
+                if (p == null || p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE) {
+                    if (cont.isActive) cont.resume(Unit); return@suspendCancellableCoroutine
+                }
+                lateinit var l: Player.Listener
+                l = object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_READY || state == Player.STATE_ENDED || state == Player.STATE_IDLE) {
+                            p.removeListener(l); if (cont.isActive) cont.resume(Unit)
+                        }
+                    }
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        p.removeListener(l); if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+                p.addListener(l)
+                cont.invokeOnCancellation { p.removeListener(l) }
+            }
+        }
+        delay(120)   // let the first frame land on the surface before the photo dissolves away
+    }
 
     /** Play a video item muted; suspends until it ends (capped) or errors, then tidies up. */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -531,28 +695,40 @@ class SlideshowActivity : AppCompatActivity() {
             }
         }
         withContext(Dispatchers.Main) {
-            // Transition INTO the clip: dissolve the current photo to the poster still, then
-            // the player sits on top of that poster (its shutter is transparent, so the poster
-            // shows until the first video frame renders — no black pop, no "load over" the prev).
-            if (poster != null) {
-                val target = if (showingFront) b.imgBack else b.imgFront
-                val outgoing = if (showingFront) b.imgFront else b.imgBack
-                target.setImageBitmap(poster)
-                crossfade(target, outgoing, 700)
-                showingFront = !showingFront
-            }
-            applyInfo(photo)
-            if (topBarUp) applyChromeGlass()
-
+            // Start the clip UNDER the current photo (the player sits below the stages). We leave the
+            // outgoing photo fully visible for now so nothing blank/poster shows while the video is
+            // still buffering — the dissolve happens only once the first frame is actually ready.
             val p = ensurePlayer()
             b.playerView.player = p
+            b.playerView.animate().cancel()
             b.playerView.alpha = 1f
             b.playerView.visibility = View.VISIBLE
+            // Fill the screen only when the clip's orientation matches the screen's; otherwise letterbox
+            // it (centered, with the blurred poster in the bars) instead of hard-cropping a 16:9 clip on
+            // a portrait screen. (A single PlayerView can't do true 50% 2-up video.)
+            val portraitScreen = vh > vw
+            b.playerView.resizeMode = if (photoFits(photo, portraitScreen))
+                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
             p.volume = 0f
             p.repeatMode = Player.REPEAT_MODE_OFF
             p.setMediaItem(MediaItem.fromUri(photo.videoUrl!!))
             p.prepare()
             p.playWhenReady = true
+
+            applyInfo(photo)
+            startActivityOverlay(listOf(photo))
+            if (topBarUp) { updatePlayPauseChrome(); applyChromeGlass() }
+        }
+        // Hold the outgoing photo until the clip has actually buffered + drawn its first frame, then
+        // dissolve the photo away to reveal the playing video. This avoids the blank/poster flash
+        // that showed when we faded out before the video was ready.
+        awaitVideoReady(6000)
+        withContext(Dispatchers.Main) {
+            if (player?.playbackState != Player.STATE_IDLE) {
+                b.stageFront.animate().alpha(0f).setDuration(500).start()
+                b.stageBack.animate().alpha(0f).setDuration(500).start()
+            }
         }
         // Wait for playback to finish; cap so one very long clip can't stall the slideshow.
         try {
@@ -563,7 +739,8 @@ class SlideshowActivity : AppCompatActivity() {
                     lateinit var listener: Player.Listener
                     listener = object : Player.Listener {
                         override fun onPlaybackStateChanged(state: Int) {
-                            if (state == Player.STATE_ENDED) { p.removeListener(listener); if (cont.isActive) cont.resume(Unit) }
+                            // ENDED = clip finished; IDLE = a swipe called stop() to skip it — both end the wait.
+                            if (state == Player.STATE_ENDED || state == Player.STATE_IDLE) { p.removeListener(listener); if (cont.isActive) cont.resume(Unit) }
                         }
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                             p.removeListener(listener); if (cont.isActive) cont.resume(Unit)
@@ -571,44 +748,39 @@ class SlideshowActivity : AppCompatActivity() {
                     }
                     p.addListener(listener)
                     cont.invokeOnCancellation { p.removeListener(listener) }
-                    // A clip that already ended or errored in the gap before the listener attached
-                    // would otherwise be missed and freeze the frame for the full 90s cap.
-                    if (p.playbackState == Player.STATE_ENDED || p.playerError != null) {
+                    // A clip that already ended, was stopped, or errored in the gap before the listener
+                    // attached would otherwise be missed and freeze the frame for the full 90s cap.
+                    if (p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE || p.playerError != null) {
                         p.removeListener(listener); if (cont.isActive) cont.resume(Unit)
                     }
                 }
             }
         } finally {
-            // Always tidy up, even if the slideshow was cancelled mid-clip (onPause / reload). If
-            // this is skipped the PlayerView stays VISIBLE above the photo layers and covers the
-            // next photo with a frozen frame. NonCancellable so it still runs during cancellation.
+            // Pause at the FINAL frame and leave the player visible beneath the stages. The next
+            // showSlide crossfades the next photo directly over that frame (a true dissolve) and
+            // then hides + clears the player. NonCancellable so this runs even on cancellation.
             withContext(NonCancellable + Dispatchers.Main) {
-                // Park the poster on the layer the next showPhoto will crossfade OUT of, so the
-                // next photo dissolves smoothly over the last frame instead of flashing to black.
-                val outgoingNext = if (showingFront) b.imgFront else b.imgBack
-                val targetNext = if (showingFront) b.imgBack else b.imgFront
-                poster?.let { outgoingNext.setImageBitmap(it) }
-                outgoingNext.alpha = 1f
-                targetNext.alpha = 0f
-                // Hide the player beneath the poster (identical frame) — no visible pop.
-                b.playerView.animate().cancel()
-                b.playerView.alpha = 0f
-                b.playerView.visibility = View.GONE
-                player?.let { it.playWhenReady = false; it.stop(); it.clearMediaItems() }
+                player?.playWhenReady = false   // hold the last frame; do not clear/snap to poster
             }
         }
     }
 
-    /** Dispatch the configured transition. */
-    private fun runTransition(target: ImageView, outgoing: ImageView, vw: Int, face: PointF? = null) {
-        // reset any leftover transform on the incoming view
+    /** Dispatch the configured transition between two stage layers. [kenCell] (and [kenCellB] for a
+     *  2-up) get the Ken Burns move when that transition is selected; both photos of a 2-up pan. */
+    private fun runTransition(target: View, outgoing: View, kenCell: View, kenCellB: View?, vw: Int, face: PointF?, two: Boolean) {
+        // reset any leftover transform on the incoming stage + its cell(s)
         target.animate().cancel()
         target.scaleX = 1f; target.scaleY = 1f; target.translationX = 0f; target.translationY = 0f
-        when (prefs.transition) {
-            0 -> { kenBurns(target, face); crossfade(target, outgoing, 1100) }   // Ken Burns + crossfade
-            1 -> crossfade(target, outgoing, 1100)                          // Crossfade
-            2 -> crossfade(target, outgoing, 420)                           // Dissolve
-            3 -> slide(target, outgoing, vw)                                // Slide
+        for (c in listOfNotNull(kenCell, kenCellB)) {
+            c.animate().cancel(); c.scaleX = 1f; c.scaleY = 1f; c.translationX = 0f; c.translationY = 0f
+        }
+        when {
+            // 2-up: gentle crossfade; both halves Ken Burns too when that transition is on.
+            two -> { if (prefs.transition == 0) { kenBurns(kenCell); kenCellB?.let { kenBurns(it) } }; crossfade(target, outgoing, 900) }
+            prefs.transition == 0 -> { kenBurns(kenCell, face); crossfade(target, outgoing, 1100) }
+            prefs.transition == 1 -> crossfade(target, outgoing, 1100)      // Crossfade
+            prefs.transition == 2 -> crossfade(target, outgoing, 420)       // Dissolve
+            prefs.transition == 3 -> slide(target, outgoing, vw)            // Slide
             else -> {                                                       // None
                 target.alpha = 1f; target.visibility = View.VISIBLE
                 outgoing.alpha = 0f
@@ -616,7 +788,7 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
-    private fun kenBurns(v: ImageView, face: PointF? = null) {
+    private fun kenBurns(v: View, face: PointF? = null) {
         v.animate().cancel()
         val w = v.width.coerceAtLeast(1); val h = v.height.coerceAtLeast(1)
         // With a 1.12x zoom there is ~6% of slack each side to pan into. If a face was found, pan
@@ -641,7 +813,7 @@ class SlideshowActivity : AppCompatActivity() {
         outgoing.animate().alpha(1f).alpha(0f).setDuration(dur).start()
     }
 
-    private fun slide(incoming: ImageView, outgoing: ImageView, vw: Int) {
+    private fun slide(incoming: View, outgoing: View, vw: Int) {
         incoming.alpha = 1f; incoming.visibility = View.VISIBLE
         incoming.translationX = vw.toFloat()
         incoming.animate().translationX(0f).setDuration(620).setInterpolator(DecelerateInterpolator()).start()
@@ -661,14 +833,6 @@ class SlideshowActivity : AppCompatActivity() {
             val sub = date?.let { longDate.format(it) }
             if (sub.isNullOrBlank()) b.subtitle.visibility = View.GONE
             else { b.subtitle.text = sub; b.subtitle.visibility = View.VISIBLE }
-        }
-        // Reactions left on this photo in the shared album (grouped: "❤️ 3  👍").
-        val rx = photo.reactions
-        if (rx.isEmpty()) b.reactionBar.visibility = View.GONE
-        else {
-            val grouped = rx.groupingBy { it }.eachCount()
-            b.reactionBar.text = grouped.entries.joinToString("   ") { (e, c) -> if (c > 1) "$e $c" else e }
-            b.reactionBar.visibility = View.VISIBLE
         }
     }
 
@@ -690,25 +854,51 @@ class SlideshowActivity : AppCompatActivity() {
         return null
     }
 
-    // ---------------- Memories ----------------
+    // ---------------- Reactions & comments overlay ----------------
 
-    private fun showMemory(card: MemoryCard) {
-        lifecycleScope.launch {
-            card.backdrop?.let { p ->
-                val bmp = loadBitmap(p, b.root.width.coerceAtLeast(640), b.root.height.coerceAtLeast(400))
-                if (bmp != null) {
-                    val blurred = withContext(Dispatchers.Default) { BlurUtil.blurredFill(bmp, b.root.width / 2, b.root.height / 2) }
-                    b.bgImage.setImageBitmap(blurred)
-                }
-            }
-            b.infoBox.visibility = View.GONE
-            b.memoryTitle.text = card.title
-            b.memorySubtitle.text = card.subtitle ?: ""
-            b.memoryCard.alpha = 0f; b.memoryCard.visibility = View.VISIBLE
-            b.memoryCard.animate().alpha(1f).setDuration(900).start()
-            delay(5000)
-            b.memoryCard.animate().alpha(0f).setDuration(900).withEndAction { b.memoryCard.visibility = View.GONE }.start()
+    private data class ActivityItem(val author: String?, val body: String, val isEmoji: Boolean)
+
+    /** During a long-enough slide, drift a few of THIS photo's reactions in over it (random
+     *  selection). Owner reactions are named; others are unlabeled. Disabled under 10s/slide.
+     *  Only reactions appear: iCloud ties a reaction to its photo (associatedAssetRef) but a
+     *  comment to the album only, so a comment would land over an unrelated photo. */
+    private fun startActivityOverlay(slidePhotos: List<Photo>) {
+        activityJob?.cancel()
+        b.activityOverlay.visibility = View.GONE
+        if (!prefs.showActivity || prefs.slideSeconds <= 10) return
+        val pool = ArrayList<ActivityItem>()
+        for (p in slidePhotos) for (r in p.reactions) pool.add(ActivityItem(r.authorName, r.emoji, true))
+        if (pool.isEmpty()) return
+        activityJob = lifecycleScope.launch {
+            val total = prefs.slideSeconds * 1000L
+            val count = (prefs.slideSeconds / 12).coerceIn(1, minOf(pool.size, 3))
+            val chosen = pool.shuffled().take(count)
+            val per = total / count
+            val hold = (per - 1800).coerceIn(1800, 5000)
+            delay(900)   // let the photo settle first
+            for (item in chosen) { if (!isActive) break; showOneActivity(item, hold) }
         }
+    }
+
+    private suspend fun showOneActivity(item: ActivityItem, holdMs: Long) {
+        withContext(Dispatchers.Main) {
+            b.activityName.text = item.author ?: ""
+            b.activityName.visibility = if (item.author.isNullOrBlank()) View.GONE else View.VISIBLE
+            b.activityBody.text = item.body
+            b.activityBody.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (item.isEmoji) 46f else 26f)
+            val ov = b.activityOverlay
+            ov.animate().cancel()
+            ov.visibility = View.VISIBLE
+            ov.alpha = 0f; ov.translationY = dp(60).toFloat()
+            ov.animate().alpha(1f).translationY(0f).setDuration(550)
+                .setInterpolator(DecelerateInterpolator()).start()
+        }
+        delay(550 + holdMs)
+        withContext(Dispatchers.Main) {
+            b.activityOverlay.animate().alpha(0f).translationY(-dp(30).toFloat()).setDuration(500)
+                .withEndAction { b.activityOverlay.visibility = View.GONE }.start()
+        }
+        delay(600)
     }
 
     // ---------------- Overlays ----------------

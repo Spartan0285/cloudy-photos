@@ -32,6 +32,8 @@ class AlbumDetailActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private var link = ""
     private var photos: List<Photo> = emptyList()
+    private var visiblePhotos: List<Photo> = emptyList()   // photos after the photos/videos filter
+    private var mediaFilter = MediaFilter.ALL
     private var comments: List<AlbumComment> = emptyList()
 
     private val selected = linkedSetOf<Int>()
@@ -39,10 +41,33 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private lateinit var gridAdapter: GridAdapter
 
+    private fun applyFilter() {
+        visiblePhotos = when (mediaFilter) {
+            MediaFilter.ALL -> photos
+            MediaFilter.PHOTOS -> photos.filter { !it.isVideo }
+            MediaFilter.VIDEOS -> photos.filter { it.isVideo }
+        }
+        gridAdapter.notifyDataSetChanged()
+        viewerAdapter.notifyDataSetChanged()
+    }
+
+    private fun showFilterMenu() {
+        val filters = MediaFilter.values()
+        MenuCard.show(b.filterChip, filters.map { it.label }, filters.indexOf(mediaFilter)) { i ->
+            mediaFilter = filters[i]
+            b.filterChip.setColorFilter(
+                if (mediaFilter == MediaFilter.ALL) android.graphics.Color.WHITE
+                else android.graphics.Color.parseColor("#0A84FF"))
+            selected.clear(); if (selectMode) toggleSelectMode()
+            applyFilter()
+        }
+    }
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION") overridePendingTransition(0, 0)   // no screen-switch animation
         b = ActivityAlbumDetailBinding.inflate(layoutInflater)
         setContentView(b.root)
         prefs = Prefs(this)
@@ -54,6 +79,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.root.silenceTapSounds()
         b.back.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
         b.moreBtn.setOnClickListener { showMore() }
+        b.filterChip.setOnClickListener { showFilterMenu() }
         b.selectBtn.setOnClickListener { toggleSelectMode() }
         b.hideSelected.setOnClickListener { applyHidden(true) }
         b.showSelected.setOnClickListener { applyHidden(false) }
@@ -67,21 +93,26 @@ class AlbumDetailActivity : AppCompatActivity() {
         loadPhotos()
     }
 
+    private val idle by lazy { IdleReturn(this) }
+    override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
+    override fun onResume() { super.onResume(); idle.reset() }
+    override fun onPause() { super.onPause(); idle.cancel() }
+
     override fun onBackPressed() {
         when {
             b.viewer.visibility == View.VISIBLE -> closeViewer()
             selectMode -> toggleSelectMode()
-            else -> @Suppress("DEPRECATION") super.onBackPressed()
+            else -> { @Suppress("DEPRECATION") super.onBackPressed(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
         }
     }
 
     private fun loadPhotos() {
         b.albumCount.text = "Loading\u2026"
         lifecycleScope.launch {
-            val list = withContext(Dispatchers.IO) { ICloudSharedAlbum.fetch(link) }
+            val (list, cm) = withContext(Dispatchers.IO) { ICloudSharedAlbum.fetchAlbum(link) }
             photos = list
-            gridAdapter.notifyDataSetChanged()
-            viewerAdapter.notifyDataSetChanged()
+            comments = cm
+            applyFilter()
             if (list.isEmpty()) {
                 // Distinguish a revoked/changed link from a transient outage so the screen isn't a mystery blank.
                 b.albumCount.text = when (withContext(Dispatchers.IO) { ICloudSharedAlbum.resolveStatus(link) }) {
@@ -93,7 +124,6 @@ class AlbumDetailActivity : AppCompatActivity() {
             } else {
                 b.albumCount.text = if (list.size == 1) "1 Item" else "${list.size} Items"
             }
-            comments = withContext(Dispatchers.IO) { ICloudSharedAlbum.fetchComments(link) }
         }
     }
 
@@ -110,10 +140,10 @@ class AlbumDetailActivity : AppCompatActivity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
             VH(LayoutInflater.from(parent.context).inflate(R.layout.item_photo, parent, false).apply { silenceTapSounds() })
 
-        override fun getItemCount() = photos.size
+        override fun getItemCount() = visiblePhotos.size
 
         override fun onBindViewHolder(h: VH, position: Int) {
-            val p = photos[position]
+            val p = visiblePhotos[position]
             h.thumb.load(p.uri) { crossfade(true) }
             val hidden = prefs.isHidden(p.id)
             val isSel = selected.contains(position)
@@ -164,7 +194,7 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun applyHidden(hidden: Boolean) {
         if (selected.isEmpty()) { exitSelectMode(); return }
-        selected.forEach { i -> photos.getOrNull(i)?.let { prefs.setHidden(it.id, hidden) } }
+        selected.forEach { i -> visiblePhotos.getOrNull(i)?.let { prefs.setHidden(it.id, hidden) } }
         exitSelectMode()
     }
 
@@ -177,7 +207,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.pager.adapter = viewerAdapter
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
-            val p = photos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
+            val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
             val nowHidden = !prefs.isHidden(p.id)
             prefs.setHidden(p.id, nowHidden)
             updateViewerHideLabel()
@@ -197,13 +227,13 @@ class AlbumDetailActivity : AppCompatActivity() {
     private fun closeViewer() { b.viewer.visibility = View.GONE }
 
     private fun updateViewerChrome() {
-        b.viewerCount.text = "${b.pager.currentItem + 1} of ${photos.size}"
+        b.viewerCount.text = "${b.pager.currentItem + 1} of ${visiblePhotos.size}"
         updateViewerHideLabel()
-        showReactions(b.viewerReactions, photos.getOrNull(b.pager.currentItem)?.reactions)
+        showReactions(b.viewerReactions, visiblePhotos.getOrNull(b.pager.currentItem)?.reactions)
     }
 
     private fun updateViewerHideLabel() {
-        val p = photos.getOrNull(b.pager.currentItem) ?: return
+        val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return
         b.viewerHide.text = if (prefs.isHidden(p.id)) "Show" else "Hide"
     }
 
@@ -220,9 +250,9 @@ class AlbumDetailActivity : AppCompatActivity() {
             return VH(img)
         }
 
-        override fun getItemCount() = photos.size
+        override fun getItemCount() = visiblePhotos.size
         override fun onBindViewHolder(h: VH, position: Int) {
-            h.img.load(photos[position].uri) { crossfade(true) }
+            h.img.load(visiblePhotos[position].uri) { crossfade(true) }
         }
     }
 
@@ -242,14 +272,12 @@ class AlbumDetailActivity : AppCompatActivity() {
         val items = ArrayList<String>()
         if (comments.isNotEmpty()) items.add("View Comments (${comments.size})")
         items.add("Remove Album from Frame")
-        AlertDialog.Builder(this)
-            .setItems(items.toTypedArray()) { _, which ->
-                when (items[which]) {
-                    "Remove Album from Frame" -> confirmRemoveAlbum()
-                    else -> showComments()
-                }
+        MenuCard.show(b.moreBtn, items) { which ->
+            when (items[which]) {
+                "Remove Album from Frame" -> confirmRemoveAlbum()
+                else -> showComments()
             }
-            .show()
+        }
     }
 
     private fun showComments() {

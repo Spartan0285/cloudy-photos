@@ -63,14 +63,19 @@ object ICloudSharedAlbum {
         return null
     }
 
-    /** Returns photos with resolved https download URLs, or empty on failure. */
-    fun fetch(link: String, withActivity: Boolean = true): List<Photo> {
-        val token = extractToken(link) ?: run { Log.w(TAG, "No token in: $link"); return emptyList() }
-        // New CloudKit flow first; fall back to legacy webstream for old # links.
-        val ck = try { fetchViaCloudKit(token, withActivity) } catch (e: Exception) { Log.w(TAG, "CloudKit failed", e); emptyList() }
-        if (ck.isNotEmpty()) return ck
-        return try { fetchViaWebstream(token) } catch (e: Exception) { Log.w(TAG, "webstream failed", e); emptyList() }
+    /** Photos with resolved https download URLs (reactions attached) plus the album's comments, in
+     *  ONE network pass. Either list is empty on failure. */
+    fun fetchAlbum(link: String, withActivity: Boolean = true): Pair<List<Photo>, List<AlbumComment>> {
+        val token = extractToken(link) ?: run { Log.w(TAG, "No token in: $link"); return emptyList<Photo>() to emptyList() }
+        // New CloudKit flow first; fall back to legacy webstream for old # links (no comments there).
+        val ck = try { fetchViaCloudKit(token, withActivity) } catch (e: Exception) { Log.w(TAG, "CloudKit failed", e); emptyList<Photo>() to emptyList() }
+        if (ck.first.isNotEmpty()) return ck
+        val ws = try { fetchViaWebstream(token) } catch (e: Exception) { Log.w(TAG, "webstream failed", e); emptyList() }
+        return ws to emptyList()
     }
+
+    /** Returns photos with resolved https download URLs, or empty on failure. */
+    fun fetch(link: String, withActivity: Boolean = true): List<Photo> = fetchAlbum(link, withActivity).first
 
     /**
      * Whether [link] can be loaded right now. Lets the UI tell an empty-because-revoked album
@@ -95,13 +100,7 @@ object ICloudSharedAlbum {
     }
 
     /** Album-level comments (iCloud's public data does not tie comments to a single photo). */
-    fun fetchComments(link: String): List<AlbumComment> {
-        val token = extractToken(link) ?: return emptyList()
-        return try {
-            val ctx = resolveShared(token) ?: return emptyList()
-            fetchActivity(ctx, token).comments
-        } catch (e: Exception) { Log.w(TAG, "fetchComments failed", e); emptyList() }
-    }
+    fun fetchComments(link: String): List<AlbumComment> = fetchAlbum(link).second
 
     /**
      * Resolve-only metadata for one album: title, owner initials and an embedded JPEG
@@ -189,7 +188,12 @@ object ICloudSharedAlbum {
     // ---------------- iOS 27 CloudKit Web Services ----------------
 
     /** Anonymous access context for one resolved public share. */
-    private data class SharedCtx(val partition: String, val pubToken: String, val zoneID: JSONObject)
+    private data class SharedCtx(
+        val partition: String, val pubToken: String, val zoneID: JSONObject,
+        /** The album owner's user record name + first name. iCloud's public access only exposes the
+         *  OWNER's name, so a reaction/comment is named only when its author matches [ownerUrn]. */
+        val ownerUrn: String?, val ownerName: String?
+    )
 
     /** Resolve a share key -> anonymous token + partition + zone, or null if not public/reachable. */
     private fun resolveShared(key: String): SharedCtx? {
@@ -208,11 +212,15 @@ object ICloudSharedAlbum {
         val token = access.optString("token").ifEmpty { return null }
         val partition = access.optString("databasePartition").ifEmpty { "https://$CK_HOST" }
         val zoneID = result.optJSONObject("zoneID") ?: return null
-        return SharedCtx(partition, token, zoneID)
+        val owner = result.optJSONObject("ownerIdentity")
+        val ownerUrn = owner?.optString("userRecordName")?.ifEmpty { null }
+        val ownerName = owner?.optJSONObject("nameComponents")?.optJSONObject("value")
+            ?.optString("givenName")?.ifEmpty { null }
+        return SharedCtx(partition, token, zoneID, ownerUrn, ownerName)
     }
 
-    private fun fetchViaCloudKit(key: String, withActivity: Boolean): List<Photo> {
-        val ctx = resolveShared(key) ?: return emptyList()
+    private fun fetchViaCloudKit(key: String, withActivity: Boolean): Pair<List<Photo>, List<AlbumComment>> {
+        val ctx = resolveShared(key) ?: return emptyList<Photo>() to emptyList()
 
         // Page through the asset records.
         val queryUrl = URL(
@@ -254,27 +262,30 @@ object ICloudSharedAlbum {
         } while (marker != null && masters.size < MAX_PHOTOS && guard < 10)
 
         val photos = masters.mapNotNull { masterToPhoto(it, captions) }
-        if (!withActivity || photos.isEmpty()) return photos
+        if (!withActivity || photos.isEmpty()) return photos to emptyList()
 
-        // Best-effort: pull reactions and attach the emoji to each photo they belong to.
+        // Best-effort: one activity pass yields BOTH reactions (attached per photo) and the
+        // album's comments — so callers that want both don't paginate changes/zone twice.
         return try {
-            val byAsset = fetchActivity(ctx, key).reactionsByAsset
-            if (byAsset.isEmpty()) return photos
-            val byMaster = HashMap<String, MutableList<String>>()
-            for ((asset, emojis) in byAsset) {
+            val activity = fetchActivity(ctx, key)
+            val byAsset = activity.reactionsByAsset
+            if (byAsset.isEmpty()) return photos to activity.comments
+            val byMaster = HashMap<String, MutableList<Reaction>>()
+            for ((asset, rx) in byAsset) {
                 val master = assetToMaster[asset] ?: continue
-                byMaster.getOrPut(master) { ArrayList() }.addAll(emojis)
+                byMaster.getOrPut(master) { ArrayList() }.addAll(rx)
             }
-            photos.map { p ->
-                val emojis = byMaster[p.id.removePrefix("icloud:")]
-                if (emojis.isNullOrEmpty()) p else p.copy(reactions = emojis)
+            val withRx = photos.map { p ->
+                val rx = byMaster[p.id.removePrefix("icloud:")]
+                if (rx.isNullOrEmpty()) p else p.copy(reactions = rx)
             }
-        } catch (e: Exception) { Log.w(TAG, "reactions failed", e); photos }
+            withRx to activity.comments
+        } catch (e: Exception) { Log.w(TAG, "activity failed", e); photos to emptyList() }
     }
 
     // ---------------- Shared-album activity: reactions (per photo) + comments (album) ----------------
 
-    private data class Activity(val reactionsByAsset: Map<String, List<String>>, val comments: List<AlbumComment>)
+    private data class Activity(val reactionsByAsset: Map<String, List<Reaction>>, val comments: List<AlbumComment>)
 
     /**
      * Reactions (CPLReact: an emoji + associatedAssetRef) and comments (CPLPost: a caption) live in
@@ -286,11 +297,16 @@ object ICloudSharedAlbum {
                 "?clientBuildNumber=$BUILD&clientMasteringNumber=$BUILD" +
                 "&sharing_url_key=${enc(key)}&publicAccessAuthToken=${enc(ctx.pubToken)}"
         )
-        val reactions = HashMap<String, MutableList<String>>()
+        val reactions = HashMap<String, MutableList<Reaction>>()
         val comments = ArrayList<AlbumComment>()
         var sync: String? = null
         var more: Boolean
         var guard = 0
+        // The record's author (created.userRecordName); we can name them only if they're the owner.
+        fun authorName(rec: JSONObject): String? {
+            val urn = rec.optJSONObject("created")?.optString("userRecordName")?.ifEmpty { null }
+            return if (urn != null && urn == ctx.ownerUrn) ctx.ownerName else null
+        }
         do {
             more = false
             val zoneReq = JSONObject().put("zoneID", ctx.zoneID).put("reverse", false)
@@ -307,12 +323,12 @@ object ICloudSharedAlbum {
                     "CPLReact" -> {
                         val emoji = decodeEmoji(f.optJSONObject("emojiStringEnc")?.optString("value")) ?: continue
                         val asset = f.optJSONObject("associatedAssetRef")?.optJSONObject("value")?.optString("recordName")
-                        if (!asset.isNullOrEmpty()) reactions.getOrPut(asset) { ArrayList() }.add(emoji)
+                        if (!asset.isNullOrEmpty()) reactions.getOrPut(asset) { ArrayList() }.add(Reaction(emoji, authorName(rec)))
                     }
                     "CPLPost" -> {
                         val text = f.optJSONObject("caption")?.optString("value")?.takeIf { it.isNotBlank() } ?: continue
                         val t = f.optJSONObject("postTimestamp")?.optLong("value") ?: 0L
-                        comments.add(AlbumComment(text, t))
+                        comments.add(AlbumComment(text, t, authorName(rec)))
                     }
                 }
             }

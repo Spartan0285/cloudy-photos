@@ -24,22 +24,8 @@
         android:layout_height="match_parent"
         android:background="#55000000" />
 
-    <!-- Two layers for crossfade; each does the Ken Burns move -->
-    <ImageView
-        android:id="@+id/imgBack"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:scaleType="fitCenter"
-        android:contentDescription="@null" />
-
-    <ImageView
-        android:id="@+id/imgFront"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:scaleType="fitCenter"
-        android:contentDescription="@null" />
-
-    <!-- Video playback (muted autoplay); shown only for video items -->
+    <!-- Video playback (muted autoplay); sits BELOW the photo stages so the next photo can simply
+         crossfade over the final video frame (no snap to a poster). -->
     <androidx.media3.ui.PlayerView
         android:id="@+id/playerView"
         android:layout_width="match_parent"
@@ -47,8 +33,49 @@
         android:visibility="gone"
         app:use_controller="false"
         app:surface_type="texture_view"
-        app:resize_mode="fit"
+        app:resize_mode="zoom"
         app:shutter_background_color="@android:color/transparent" />
+
+    <!-- Two stage layers for crossfade. Each stage holds up to two cells: cellA alone (a single
+         photo filling the screen, with the Ken Burns move applied to the whole stage) or cellA +
+         cellB side-by-side / stacked (the 2-up pairing for off-orientation photos). -->
+    <FrameLayout
+        android:id="@+id/stageBack"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+        <ImageView
+            android:id="@+id/cellBackA"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitCenter"
+            android:contentDescription="@null" />
+        <ImageView
+            android:id="@+id/cellBackB"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop"
+            android:visibility="gone"
+            android:contentDescription="@null" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/stageFront"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+        <ImageView
+            android:id="@+id/cellFrontA"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitCenter"
+            android:contentDescription="@null" />
+        <ImageView
+            android:id="@+id/cellFrontB"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop"
+            android:visibility="gone"
+            android:contentDescription="@null" />
+    </FrameLayout>
 
     <!-- Bottom gradient for date/caption legibility -->
     <View
@@ -107,26 +134,52 @@
             android:text="" />
     </LinearLayout>
 
-    <!-- Reactions left on the current photo (shared album), bottom-right -->
-    <TextView
-        android:id="@+id/reactionBar"
+    <!-- Reactions & comments that drift in over the photo (owner named, others unlabeled),
+         bottom-center, rising + fading. Larger than the caption; the name sits to the left. -->
+    <LinearLayout
+        android:id="@+id/activityOverlay"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|end"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="130dp"
+        android:layout_marginStart="40dp"
         android:layout_marginEnd="40dp"
-        android:layout_marginBottom="40dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
         android:background="@drawable/reaction_pill"
-        android:paddingStart="14dp"
-        android:paddingEnd="14dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp"
-        android:textSize="18sp"
-        android:textColor="@color/white"
-        android:fontFamily="@font/sf_pro_text_semibold"
-        android:shadowColor="#80000000"
-        android:shadowDx="0" android:shadowDy="1" android:shadowRadius="8"
-        android:visibility="gone"
-        android:text="" />
+        android:paddingStart="20dp"
+        android:paddingEnd="22dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp"
+        android:elevation="18dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/activityName"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="14dp"
+            android:textColor="@color/label"
+            android:textSize="22sp"
+            android:fontFamily="@font/sf_pro_text_semibold"
+            android:shadowColor="#80000000"
+            android:shadowDx="0" android:shadowDy="1" android:shadowRadius="8"
+            android:text="" />
+
+        <TextView
+            android:id="@+id/activityBody"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:maxWidth="820dp"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:textColor="@color/white"
+            android:textSize="46sp"
+            android:fontFamily="@font/sf_pro_text_medium"
+            android:shadowColor="#80000000"
+            android:shadowDx="0" android:shadowDy="1" android:shadowRadius="8"
+            android:text="" />
+    </LinearLayout>
 
     <!-- Lock-screen clock: date over big time, centered near top -->
     <LinearLayout
@@ -243,11 +296,36 @@
             android:layout_marginStart="24dp"
             android:layout_marginBottom="26dp" />
 
+        <!-- bottom-right play/pause (liquid glass) — only shown while a video is playing -->
+        <FrameLayout
+            android:id="@+id/playPauseWrap"
+            android:layout_width="70dp"
+            android:layout_height="70dp"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="108dp"
+            android:layout_marginBottom="26dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/playPauseGlass"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null" />
+
+            <ImageView
+                android:id="@+id/btnPlayPause"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:padding="21dp"
+                android:src="@drawable/ic_pause"
+                android:contentDescription="Play or pause the video" />
+        </FrameLayout>
+
         <!-- bottom-right settings (liquid glass) -->
         <FrameLayout
             android:id="@+id/settingsWrap"
-            android:layout_width="56dp"
-            android:layout_height="56dp"
+            android:layout_width="70dp"
+            android:layout_height="70dp"
             android:layout_gravity="bottom|end"
             android:layout_marginEnd="24dp"
             android:layout_marginBottom="26dp">
@@ -262,51 +340,10 @@
                 android:id="@+id/btnSettings"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:padding="16dp"
+                android:padding="19dp"
                 android:src="@drawable/ic_gear"
                 android:contentDescription="@string/settings" />
         </FrameLayout>
-    </FrameLayout>
-
-    <!-- Memories title card overlay -->
-    <FrameLayout
-        android:id="@+id/memoryCard"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone">
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="#59000000" />
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="bottom|start"
-            android:layout_marginStart="40dp"
-            android:layout_marginBottom="44dp"
-            android:orientation="vertical">
-            <TextView
-                android:id="@+id/memorySubtitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textColor="@color/label_secondary"
-                android:textSize="16sp"
-                android:fontFamily="@font/sf_pro_text_semibold"
-                android:letterSpacing="0.06"
-                android:textAllCaps="true"
-                android:text="" />
-            <TextView
-                android:id="@+id/memoryTitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:maxWidth="820dp"
-                android:textColor="@color/white"
-                android:textSize="52sp"
-                android:fontFamily="@font/sf_pro_display_bold"
-                android:letterSpacing="-0.02"
-                android:layout_marginTop="2dp"
-                android:text="" />
-        </LinearLayout>
     </FrameLayout>
 
     <!-- Night dim overlay -->

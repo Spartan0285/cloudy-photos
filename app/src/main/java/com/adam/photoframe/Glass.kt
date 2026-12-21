@@ -26,6 +26,7 @@ object Glass {
         uniform float iRefract;
         uniform float iTint;
         uniform float iLight;
+        uniform float iOpacity;
 
         float roundedDist(float2 p) {
             float2 q = abs(p - iSize * 0.5) - (iSize * 0.5 - iRadius);
@@ -53,8 +54,10 @@ object Glass {
             float rim = (1.0 - smoothstep(0.0, 2.0, abs(d))) * iLight * 1.8;
             col.rgb += half3(rim);
 
-            // Rounded-rect alpha (anti-aliased), premultiplied.
-            float aa = 1.0 - smoothstep(-1.0, 1.0, d);
+            // Rounded-rect alpha (anti-aliased) + an overall glass opacity (<1 lets the live
+            // content behind show through a little, for a real liquid-glass translucency),
+            // premultiplied.
+            float aa = (1.0 - smoothstep(-1.0, 1.0, d)) * iOpacity;
             col.a *= aa;
             col.rgb *= aa;
             return col;
@@ -68,13 +71,13 @@ object Glass {
      * bitmap in screen pixels). Uses the panel's on-screen position to sample the
      * region behind it. Call once the panel is laid out and visible.
      */
-    fun apply(panel: ImageView, backdrop: Bitmap?, radiusPx: Float, tint: Float = 0.30f, light: Float = 0.13f) {
+    fun apply(panel: ImageView, backdrop: Bitmap?, radiusPx: Float, tint: Float = 0.30f, light: Float = 0.13f, opacity: Float = 0.9f) {
         if (!supported || backdrop == null) { fallback(panel, radiusPx); return }
-        panel.post { applyNow(panel, backdrop, radiusPx, tint, light) }
+        panel.post { applyNow(panel, backdrop, radiusPx, tint, light, opacity) }
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun applyNow(panel: ImageView, backdrop: Bitmap, radiusPx: Float, tint: Float, light: Float) {
+    private fun applyNow(panel: ImageView, backdrop: Bitmap, radiusPx: Float, tint: Float, light: Float, opacity: Float) {
         val vw = panel.width; val vh = panel.height
         if (vw <= 0 || vh <= 0) return
         val loc = IntArray(2); panel.getLocationOnScreen(loc)
@@ -92,6 +95,7 @@ object Glass {
             setFloatUniform("iRefract", 18f)
             setFloatUniform("iTint", tint)
             setFloatUniform("iLight", light)
+            setFloatUniform("iOpacity", opacity.coerceIn(0f, 1f))
         }
         panel.setRenderEffect(RenderEffect.createRuntimeShaderEffect(sh, "content"))
     }

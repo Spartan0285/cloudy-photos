@@ -26,7 +26,7 @@
         <activity
             android:name=".SlideshowActivity"
             android:exported="true"
-            android:screenOrientation="landscape"
+            android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode|locale|layoutDirection|density|fontScale|smallestScreenSize|screenLayout"
             android:theme="@style/Theme.PhotoFrame.Fullscreen">
             <intent-filter>
@@ -41,19 +41,21 @@
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.PhotoFrame" />
 
         <activity
             android:name=".AlbumDetailActivity"
             android:exported="false"
-            android:screenOrientation="landscape"
+            android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.PhotoFrame.Fullscreen" />
 
         <activity
             android:name=".GalleryActivity"
             android:exported="false"
-            android:screenOrientation="landscape"
+            android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.PhotoFrame.Fullscreen" />
 

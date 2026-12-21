@@ -42,9 +42,21 @@ class GalleryActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
 
     private var allPhotos: List<Photo> = emptyList()
+    private var visiblePhotos: List<Photo> = emptyList()   // allPhotos after the photos/videos filter
+    private var mediaFilter = MediaFilter.ALL
     private lateinit var photoAdapter: PhotoAdapter
     private lateinit var albumAdapter: AlbumAdapter
     private var showingAlbums = false
+
+    private fun applyFilter() {
+        visiblePhotos = when (mediaFilter) {
+            MediaFilter.ALL -> allPhotos
+            MediaFilter.PHOTOS -> allPhotos.filter { !it.isVideo }
+            MediaFilter.VIDEOS -> allPhotos.filter { it.isVideo }
+        }
+        photoAdapter.notifyDataSetChanged()
+        viewerAdapter.notifyDataSetChanged()
+    }
 
     private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) }
     private val tfDispSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_display_semibold) }
@@ -54,6 +66,7 @@ class GalleryActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION") overridePendingTransition(0, 0)   // no animation switching screens
         b = ActivityGalleryBinding.inflate(layoutInflater)
         setContentView(b.root)
         prefs = Prefs(this)
@@ -71,28 +84,42 @@ class GalleryActivity : AppCompatActivity() {
         b.albumsGrid.adapter = albumAdapter
 
         setupViewer()
+        b.filterChip.setOnClickListener { showFilterMenu() }
         selectTab(intent.getBooleanExtra(EXTRA_ALBUMS, false))
         // Shared condensed→fan-out tab bar: Frame returns to the slideshow; Library/Albums switch here.
         b.frameTabs.bind(if (showingAlbums) FrameTabsView.Tab.ALBUMS else FrameTabsView.Tab.LIBRARY) { tab ->
             when (tab) {
-                FrameTabsView.Tab.FRAME -> finish()
-                FrameTabsView.Tab.LIBRARY -> { selectTab(false); b.frameTabs.setFocus(FrameTabsView.Tab.LIBRARY) }
-                FrameTabsView.Tab.ALBUMS -> { selectTab(true); b.frameTabs.setFocus(FrameTabsView.Tab.ALBUMS) }
+                FrameTabsView.Tab.FRAME -> { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
+                // In-place grid switch: the host collapses the bar itself.
+                FrameTabsView.Tab.LIBRARY -> { selectTab(false); b.frameTabs.setFocus(FrameTabsView.Tab.LIBRARY); b.frameTabs.collapse() }
+                FrameTabsView.Tab.ALBUMS -> { selectTab(true); b.frameTabs.setFocus(FrameTabsView.Tab.ALBUMS); b.frameTabs.collapse() }
             }
         }
+        // Arrive with the bar already fanned out (continuing the open bar from the Frame screen),
+        // then collapse the whole bar to the focused tab.
+        b.frameTabs.openExpandedThenCollapse()
         loadPhotos()
         refreshMeta()
     }
+
+    private val idle by lazy { IdleReturn(this) }
+    override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
 
     override fun onResume() {
         super.onResume()
         albumAdapter.notifyDataSetChanged()
         refreshMeta()
+        idle.reset()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        idle.cancel()
     }
 
     override fun onBackPressed() {
         if (b.viewer.visibility == View.VISIBLE) closeViewer()
-        else @Suppress("DEPRECATION") super.onBackPressed()
+        else { @Suppress("DEPRECATION") super.onBackPressed(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
     }
 
     private fun selectTab(albums: Boolean) {
@@ -100,6 +127,18 @@ class GalleryActivity : AppCompatActivity() {
         b.galleryTitle.text = if (albums) "Shared Albums" else "Library"
         b.libraryGrid.visibility = if (albums) View.GONE else View.VISIBLE
         b.albumsGrid.visibility = if (albums) View.VISIBLE else View.GONE
+        b.filterChip.visibility = if (albums) View.GONE else View.VISIBLE   // filter is Library-only
+    }
+
+    private fun showFilterMenu() {
+        val filters = MediaFilter.values()
+        MenuCard.show(b.filterChip, filters.map { it.label }, filters.indexOf(mediaFilter)) { i ->
+            mediaFilter = filters[i]
+            b.filterChip.setColorFilter(
+                if (mediaFilter == MediaFilter.ALL) android.graphics.Color.WHITE
+                else android.graphics.Color.parseColor("#0A84FF"))
+            applyFilter()
+        }
     }
 
     // ---------------- Library (all photos) ----------------
@@ -115,8 +154,7 @@ class GalleryActivity : AppCompatActivity() {
                 out
             }
             allPhotos = list
-            photoAdapter.notifyDataSetChanged()
-            viewerAdapter.notifyDataSetChanged()
+            applyFilter()
         }
     }
 
@@ -128,9 +166,9 @@ class GalleryActivity : AppCompatActivity() {
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
             VH(LayoutInflater.from(parent.context).inflate(R.layout.item_photo, parent, false).apply { silenceTapSounds() })
-        override fun getItemCount() = allPhotos.size
+        override fun getItemCount() = visiblePhotos.size
         override fun onBindViewHolder(h: VH, position: Int) {
-            val p = allPhotos[position]
+            val p = visiblePhotos[position]
             // Grid cells use the medium/thumb derivative (fallbackUri), not the full-res original —
             // downloading full-res for every one of hundreds of cells would churn memory on the frame.
             h.thumb.load(p.fallbackUri ?: p.uri) { crossfade(true) }
@@ -238,6 +276,7 @@ class GalleryActivity : AppCompatActivity() {
                     putExtra(AlbumDetailActivity.EXTRA_LINK, link)
                     putExtra(AlbumDetailActivity.EXTRA_NAME, meta?.name)
                 })
+                @Suppress("DEPRECATION") overridePendingTransition(0, 0)
             }
             h.itemView.setOnLongClickListener { confirmRemove(link, meta?.name ?: "this album"); true }
         }
@@ -265,7 +304,7 @@ class GalleryActivity : AppCompatActivity() {
         b.pager.adapter = viewerAdapter
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
-            val p = allPhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
+            val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
             prefs.setHidden(p.id, !prefs.isHidden(p.id))
             updateViewerHideLabel()
             photoAdapter.notifyItemChanged(b.pager.currentItem)
@@ -284,13 +323,13 @@ class GalleryActivity : AppCompatActivity() {
     private fun closeViewer() { b.viewer.visibility = View.GONE }
 
     private fun updateViewerChrome() {
-        b.viewerCount.text = "${b.pager.currentItem + 1} of ${allPhotos.size}"
+        b.viewerCount.text = "${b.pager.currentItem + 1} of ${visiblePhotos.size}"
         updateViewerHideLabel()
-        showReactions(b.viewerReactions, allPhotos.getOrNull(b.pager.currentItem)?.reactions)
+        showReactions(b.viewerReactions, visiblePhotos.getOrNull(b.pager.currentItem)?.reactions)
     }
 
     private fun updateViewerHideLabel() {
-        val p = allPhotos.getOrNull(b.pager.currentItem) ?: return
+        val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return
         b.viewerHide.text = if (prefs.isHidden(p.id)) "Show" else "Hide"
     }
 
@@ -304,8 +343,8 @@ class GalleryActivity : AppCompatActivity() {
             }
             return VH(img)
         }
-        override fun getItemCount() = allPhotos.size
-        override fun onBindViewHolder(h: VH, position: Int) { h.img.load(allPhotos[position].uri) { crossfade(true) } }
+        override fun getItemCount() = visiblePhotos.size
+        override fun onBindViewHolder(h: VH, position: Int) { h.img.load(visiblePhotos[position].uri) { crossfade(true) } }
     }
 
     private fun toggleViewerBars() {

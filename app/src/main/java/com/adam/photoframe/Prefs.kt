@@ -24,6 +24,11 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_SLIDE_SECS, 8)
         set(v) = sp.edit().putInt(KEY_SLIDE_SECS, v).apply()
 
+    /** Play videos in the slideshow. Off = the frame shows photos only (videos still appear in Library). */
+    var playVideos: Boolean
+        get() = sp.getBoolean(KEY_PLAY_VIDEOS, true)
+        set(v) = sp.edit().putBoolean(KEY_PLAY_VIDEOS, v).apply()
+
     var showClock: Boolean
         get() = sp.getBoolean(KEY_CLOCK, true)
         set(v) = sp.edit().putBoolean(KEY_CLOCK, v).apply()
@@ -32,9 +37,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_WEATHER, true)
         set(v) = sp.edit().putBoolean(KEY_WEATHER, v).apply()
 
-    var showMemories: Boolean
-        get() = sp.getBoolean(KEY_MEMORIES, true)
-        set(v) = sp.edit().putBoolean(KEY_MEMORIES, v).apply()
+    /** Show shared-album reactions & comments, animated over the photo/video (duration permitting). */
+    var showActivity: Boolean
+        get() = sp.getBoolean(KEY_ACTIVITY, true)
+        set(v) = sp.edit().putBoolean(KEY_ACTIVITY, v).apply()
 
     /** Blurred fill behind letterboxed (portrait) photos. */
     var blurredFill: Boolean
@@ -157,9 +163,10 @@ class Prefs(context: Context) {
         private const val KEY_ICLOUD = "icloud_albums"
         private const val KEY_LOCAL = "local_folders"
         private const val KEY_SLIDE_SECS = "slide_seconds"
+        private const val KEY_PLAY_VIDEOS = "play_videos"
         private const val KEY_CLOCK = "show_clock"
         private const val KEY_WEATHER = "show_weather"
-        private const val KEY_MEMORIES = "show_memories"
+        private const val KEY_ACTIVITY = "show_activity"
         private const val KEY_BLUR_FILL = "blurred_fill"
         private const val KEY_SHUFFLE = "shuffle"
         private const val KEY_LIGHT = "light_mode"

@@ -16,20 +16,21 @@ data class Photo(
     /** True when this item is a video; [videoUrl] is then the playable stream and [uri] a poster still. */
     val isVideo: Boolean = false,
     val videoUrl: String? = null,
-    /** Reaction emoji left on this photo in the shared album (e.g. ["❤️","👍"]), newest-ish first. */
-    val reactions: List<String> = emptyList()
+    /** Reactions left on this photo in the shared album, newest-ish first. */
+    val reactions: List<Reaction> = emptyList()
 )
 
-/** A comment left on a shared album (album-level in iCloud's public data). */
+/** A reaction left on a photo. [authorName] is only known for the album owner (iCloud's public
+ *  access withholds other participants' names), so it's null for everyone else. */
+data class Reaction(
+    val emoji: String,
+    val authorName: String? = null
+)
+
+/** A comment left on a shared album (album-level in iCloud's public data). [authorName] is only
+ *  known for the album owner (null for other participants). */
 data class AlbumComment(
     val text: String,
-    val time: Long
-)
-
-/** Memory / title card shown occasionally between photos, Apple "Memories" style. */
-data class MemoryCard(
-    val title: String,
-    val subtitle: String?,
-    /** The photo used as the (blurred, dimmed) backdrop for the card. */
-    val backdrop: Photo?
+    val time: Long,
+    val authorName: String? = null
 )

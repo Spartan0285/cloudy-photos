@@ -28,7 +28,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.lifecycleScope
 import com.adam.photoframe.databinding.ActivitySettingsBinding
@@ -68,16 +67,17 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var slideDur: Spinner
     private lateinit var transitionSp: Spinner
     private lateinit var clockPosSp: Spinner
-    private lateinit var lightSw: SwitchCompat
-    private lateinit var shuffleSw: SwitchCompat
-    private lateinit var blurSw: SwitchCompat
-    private lateinit var memoriesSw: SwitchCompat
-    private lateinit var faceKbSw: SwitchCompat
-    private lateinit var newBannerSw: SwitchCompat
-    private lateinit var clockSw: SwitchCompat
-    private lateinit var hideClockSw: SwitchCompat
-    private lateinit var weatherSw: SwitchCompat
-    private lateinit var fahrenheitSw: SwitchCompat
+    private lateinit var lightSw: IosSwitch
+    private lateinit var shuffleSw: IosSwitch
+    private lateinit var blurSw: IosSwitch
+    private lateinit var playVideosSw: IosSwitch
+    private lateinit var activitySw: IosSwitch
+    private lateinit var faceKbSw: IosSwitch
+    private lateinit var newBannerSw: IosSwitch
+    private lateinit var clockSw: IosSwitch
+    private lateinit var hideClockSw: IosSwitch
+    private lateinit var weatherSw: IosSwitch
+    private lateinit var fahrenheitSw: IosSwitch
     private lateinit var placeEt: EditText
     private lateinit var nightStartEt: EditText
     private lateinit var nightEndEt: EditText
@@ -127,8 +127,10 @@ class SettingsActivity : AppCompatActivity() {
 
         // (Albums live in the tap-to-open Gallery now, not here.)
 
-        // APPEARANCE
-        c.addView(header("Appearance"))
+        // APPEARANCE — first header sits close under the title (not the full inter-section gap).
+        c.addView(header("Appearance").apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(6)
+        })
         groupOf(c).let { g ->
             lightSw = switchRow(g, "Light mode", prefs.lightMode)
             lightSw.setOnCheckedChangeListener { _, on ->
@@ -144,10 +146,12 @@ class SettingsActivity : AppCompatActivity() {
             transitionSp = spinnerRow(g, "Transition", transitionLabels, prefs.transition)
             shuffleSw = switchRow(g, "Shuffle order", prefs.shuffle)
             blurSw = switchRow(g, "Blurred fill behind photos", prefs.blurredFill)
-            memoriesSw = switchRow(g, "Memories cards", prefs.showMemories)
+            playVideosSw = switchRow(g, "Play videos", prefs.playVideos)
+            activitySw = switchRow(g, "Show reactions", prefs.showActivity)
             faceKbSw = switchRow(g, "Focus Ken Burns on faces", prefs.faceKenBurns)
             newBannerSw = switchRow(g, "New-photo banner", prefs.newPhotoBanner)
         }
+        c.addView(footnote("A photo\u2019s reactions from your shared albums drift in over it when the slide duration is over 10 seconds."))
 
         // CLOCK
         c.addView(header("Clock & date"))
@@ -228,6 +232,15 @@ class SettingsActivity : AppCompatActivity() {
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
         lp.setMargins(dp(16), 0, dp(16), 0); g.layoutParams = lp
         parent.addView(g)
+        // A group that ends up with a single row renders as a full pill (corner radius = half
+        // its height), iOS-style; multi-row groups keep the 12dp rounded-rectangle.
+        g.post {
+            val bg = g.background
+            if (g.childCount == 1 && bg is GradientDrawable) {
+                bg.cornerRadius = g.height / 2f
+                g.invalidateOutline()
+            }
+        }
         return g
     }
 
@@ -245,30 +258,21 @@ class SettingsActivity : AppCompatActivity() {
         if (group.childCount > 0) {
             val div = View(this).apply { setBackgroundColor(DIVIDER) }
             val lp = LinearLayout.LayoutParams(MATCH_PARENT, (d * 0.5f).toInt().coerceAtLeast(1))
-            lp.setMargins(dp(16), 0, 0, 0); div.layoutParams = lp
+            lp.setMargins(dp(16), 0, dp(16), 0); div.layoutParams = lp
             group.addView(div)
         }
         group.addView(row)
     }
 
-    private fun switchRow(group: LinearLayout, label: String, checked: Boolean): SwitchCompat {
+    private fun switchRow(group: LinearLayout, label: String, checked: Boolean): IosSwitch {
         val row = rowBase()
         row.addView(labelView(label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        val sw = SwitchCompat(this).apply {
+        // Custom hand-drawn iOS switch (SwitchCompat squished the thumb into a capsule and
+        // scaled the whole track down). This draws an exact 51x31 pill with a round 27dp knob.
+        val sw = IosSwitch(this).apply {
+            offColor = if (light) 0xFFE9E9EA.toInt() else 0xFF39393D.toInt()
             isChecked = checked
-            trackDrawable = ResourcesCompat.getDrawable(resources, R.drawable.switch_track_ios, null)
-            thumbDrawable = ResourcesCompat.getDrawable(resources, R.drawable.switch_thumb_ios, null)
-            thumbTintList = null
-            // In light mode the OFF track is light grey (iOS); checked stays green.
-            trackTintList = if (light) android.content.res.ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(GREEN, 0xFFE9E9EA.toInt())
-            ) else null
-            switchMinWidth = dp(51); switchPadding = 0; setPadding(0, 0, 0, 0)
-            isSoundEffectsEnabled = false
         }
-        // Let the switch measure to its own drawables (51x31 track, 27 thumb); a fixed box
-        // clips the thumb into a squished oval.
         row.addView(sw, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.CENTER_VERTICAL })
         addRow(group, row)
         return sw
@@ -466,14 +470,27 @@ class SettingsActivity : AppCompatActivity() {
         return slideSecs.indexOf(nearest).coerceAtLeast(0)
     }
 
+    // After 30s of no interaction, save and return to the frame (like tapping Done) so the device
+    // never sits on Settings. save() persists prefs and finish()es back to the slideshow.
+    private var idleJob: kotlinx.coroutines.Job? = null
+    private fun resetIdle() {
+        idleJob?.cancel()
+        idleJob = lifecycleScope.launch { kotlinx.coroutines.delay(30_000); save() }
+    }
+    override fun onUserInteraction() { super.onUserInteraction(); resetIdle() }
+    override fun onResume() { super.onResume(); resetIdle() }
+    override fun onPause() { super.onPause(); idleJob?.cancel() }
+
     private fun save() {
+        idleJob?.cancel()
         prefs.localFolders = localEt.text.toString().split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         prefs.slideSeconds = slideSecs.getOrElse(slideDur.selectedItemPosition) { 8 }
         prefs.transition = transitionSp.selectedItemPosition
         prefs.clockPosition = clockPosSp.selectedItemPosition
         prefs.shuffle = shuffleSw.isChecked
         prefs.blurredFill = blurSw.isChecked
-        prefs.showMemories = memoriesSw.isChecked
+        prefs.playVideos = playVideosSw.isChecked
+        prefs.showActivity = activitySw.isChecked
         prefs.faceKenBurns = faceKbSw.isChecked
         prefs.newPhotoBanner = newBannerSw.isChecked
         prefs.showClock = clockSw.isChecked
