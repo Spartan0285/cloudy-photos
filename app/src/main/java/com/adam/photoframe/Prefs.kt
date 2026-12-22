@@ -132,6 +132,19 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_NIGHT_END_MIN, 0)
         set(v) = sp.edit().putInt(KEY_NIGHT_END_MIN, v).apply()
 
+    /** The frame's time zone (an IANA id like "America/New_York"); "" = follow the device. The frame's
+     *  clock and the night-dim window are evaluated in this zone, so a wrong/un-set OS time zone (common
+     *  on these cheap frames) can be corrected in-app without root — the night window then fires at the
+     *  real local time instead of the device's. */
+    var frameTimeZoneId: String
+        get() = sp.getString(KEY_TZ, "") ?: ""
+        set(v) = sp.edit().putString(KEY_TZ, v).apply()
+
+    /** The effective zone: the in-app override if set, otherwise the device default. */
+    val timeZone: java.util.TimeZone
+        get() = frameTimeZoneId.takeIf { it.isNotEmpty() }
+            ?.let { java.util.TimeZone.getTimeZone(it) } ?: java.util.TimeZone.getDefault()
+
     var useFahrenheit: Boolean
         get() = sp.getBoolean(KEY_FAHRENHEIT, true)
         set(v) = sp.edit().putBoolean(KEY_FAHRENHEIT, v).apply()
@@ -277,6 +290,7 @@ class Prefs(context: Context) {
         private const val KEY_NIGHT_END = "night_end"
         private const val KEY_NIGHT_START_MIN = "night_start_min"
         private const val KEY_NIGHT_END_MIN = "night_end_min"
+        private const val KEY_TZ = "frame_timezone"
         private const val KEY_FAHRENHEIT = "use_fahrenheit"
         private const val KEY_PLACE = "weather_place"
         private const val KEY_CLOCK_POS = "clock_position"

@@ -13,6 +13,7 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
@@ -58,6 +59,8 @@ class SlideshowActivity : AppCompatActivity() {
 
     private var barHideJob: Job? = null
     private var menuPopup: android.widget.PopupWindow? = null
+    private var wifiCardHost: FrameLayout? = null   // the open Wi-Fi picker (morphed from the toolbar)
+    private var morphGlass: ImageView? = null       // open morph card's glass layer, refreshed each slide
     private var clockHideJob: Job? = null
     private var weatherJob: Job? = null
     private var player: ExoPlayer? = null
@@ -116,6 +119,7 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) }
+    private val tfRegular by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_regular) }
 
     private val durSecs = listOf(5, 10, 15, 30, 45, 60, 120, 300, 600, 1800, 3600)
     private val durLabels = listOf("5 seconds", "10 seconds", "15 seconds", "30 seconds", "45 seconds",
@@ -195,6 +199,8 @@ class SlideshowActivity : AppCompatActivity() {
         b.btnDuration.setOnClickListener { showDurationMenu() }
         b.btnTransition.setOnClickListener { showTransitionMenu() }
         b.btnBrightness.setOnClickListener { showBrightnessPill() }
+        b.wifiSignal.isSoundEffectsEnabled = false
+        b.wifiSignal.setOnClickListener { showWifiCard() }
         b.btnPlayPause.setOnClickListener { togglePlayPause() }
         b.hintAdd.setOnClickListener { openAddAlbum() }
         clipRound(b.newBannerThumb, dp(12))
@@ -226,6 +232,7 @@ class SlideshowActivity : AppCompatActivity() {
         startSlideshow()
         startWeatherLoop()
         refreshUpdateDot()
+        b.wifiSignal.refresh()
     }
 
     private var updateJob: Job? = null
@@ -285,12 +292,14 @@ class SlideshowActivity : AppCompatActivity() {
         lp.leftMargin = 0; lp.rightMargin = 0; lp.topMargin = 0; lp.bottomMargin = 0
         val inner: Int
         when (prefs.clockPosition) {
-            1 -> { lp.gravity = Gravity.TOP or Gravity.START; lp.topMargin = px(34); lp.leftMargin = px(40); inner = Gravity.START }
-            2 -> { lp.gravity = Gravity.TOP or Gravity.END; lp.topMargin = px(34); lp.rightMargin = px(40); inner = Gravity.END }
+            // Top positions sit BELOW the top-right quick toolbar (spans ~22-80dp) so the date line
+            // never tucks under it.
+            1 -> { lp.gravity = Gravity.TOP or Gravity.START; lp.topMargin = px(88); lp.leftMargin = px(40); inner = Gravity.START }
+            2 -> { lp.gravity = Gravity.TOP or Gravity.END; lp.topMargin = px(88); lp.rightMargin = px(40); inner = Gravity.END }
             3 -> { lp.gravity = Gravity.CENTER; inner = Gravity.CENTER_HORIZONTAL }
             4 -> { lp.gravity = Gravity.BOTTOM or Gravity.START; lp.bottomMargin = px(44); lp.leftMargin = px(40); inner = Gravity.START }
             5 -> { lp.gravity = Gravity.BOTTOM or Gravity.END; lp.bottomMargin = px(44); lp.rightMargin = px(40); inner = Gravity.END }
-            else -> { lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.topMargin = px(34); inner = Gravity.CENTER_HORIZONTAL }
+            else -> { lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.topMargin = px(88); inner = Gravity.CENTER_HORIZONTAL }
         }
         b.clockBox.layoutParams = lp
         b.clockBox.gravity = inner
@@ -325,6 +334,7 @@ class SlideshowActivity : AppCompatActivity() {
         }
         updatePlayPauseChrome()
         applyChromeGlass()
+        b.wifiSignal.refresh()   // current signal each time the chrome appears
         barHideJob?.cancel()
         barHideJob = lifecycleScope.launch { delay(45_000); hideTopBar() }
     }
@@ -400,6 +410,8 @@ class SlideshowActivity : AppCompatActivity() {
         // The pills are wrap_content, so a match_parent glass layer measures to 0 there:
         // size each glass layer to its content and use a half-height radius for a TRUE pill.
         glassOverContent(b.quickGlass, b.quickBar)
+        // An open morph card (Wi-Fi picker, dropdown, brightness) re-refracts with the moving slides.
+        morphGlass?.let { Glass.apply(it, glassBackdrop, dp(22).toFloat()); if (fade) dissolveGlass(it) }
         // The tab bar is now the self-contained FrameTabsView with its own capsule background.
         if (fade) dissolveGlass(b.settingsGlass, b.playPauseGlass, b.quickGlass)
     }
@@ -507,6 +519,280 @@ class SlideshowActivity : AppCompatActivity() {
         menuPopup = pw
         pw.setOnDismissListener { if (topBarUp) showTopBar() }
         pw.showAsDropDown(b.btnBrightness, 0, dp(16), Gravity.END)   // gap below the toolbar
+    }
+
+    // ---- Wi-Fi picker: the quick toolbar morphs into a glass card listing nearby networks. ----
+
+    /** Open the picker. The card is pinned to the toolbar's top-right corner and scaled up from the
+     *  toolbar's footprint (pivot = that corner) while the toolbar fades out, so it reads as the bar
+     *  growing into a card. Networks are scanned off-thread and filled in; tapping outside reverses
+     *  the morph. Joining needs root (these frames have it); without it we open the system panel. */
+    private fun showWifiCard() {
+        if (wifiCardHost != null) return
+        barHideJob?.cancel()
+        try { menuPopup?.dismiss() } catch (_: Exception) {}
+
+        val cardW = dp(300)
+        val glass = ImageView(this)
+        val list = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+        }
+        val title = android.widget.TextView(this).apply {
+            text = "Wi\u2011Fi"; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+        }
+        val scroll = android.widget.ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
+            addView(list, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val content = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(title, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(scroll, android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(300)))
+        }
+        addWifiSettingsRow(content)   // pinned below the scrollable network list, iOS-style
+        list.addView(wifiStatusRow("Scanning\u2026"))
+
+        val card = FrameLayout(this).apply {
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) =
+                    o.setRoundRect(0, 0, v.width, v.height, dp(22).toFloat())
+            }
+            elevation = dp(16).toFloat()
+            addView(glass, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(content, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_card)
+            alpha = 0f   // stay hidden until the morph-in sets scale, so there's no full-size flash
+        }
+
+        val host = FrameLayout(this)
+        // Catcher behind the card: a tap anywhere outside closes the picker.
+        host.addView(View(this).apply { setOnClickListener { dismissWifiCard() } },
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        host.addView(card, FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.TOP or Gravity.END
+            topMargin = dp(22); marginEnd = dp(24)   // align with the toolbar's own top-right inset
+        })
+        b.chrome.addView(host, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        wifiCardHost = host
+        morphGlass = glass
+
+        // Morph in: grow from the toolbar's footprint, pinned at the shared top-right corner.
+        card.post {
+            Glass.apply(glass, glassBackdrop, dp(22).toFloat())
+            val tbW = b.quickWrap.width.coerceAtLeast(1)
+            val tbH = b.quickWrap.height.coerceAtLeast(1)
+            card.pivotX = card.width.toFloat(); card.pivotY = 0f
+            card.scaleX = tbW / card.width.toFloat()
+            card.scaleY = tbH / card.height.toFloat()
+            card.alpha = 0f
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(280).setInterpolator(DecelerateInterpolator(1.4f)).start()
+            b.quickWrap.animate().alpha(0f).setDuration(160).start()
+        }
+
+        lifecycleScope.launch {
+            val rooted = withContext(Dispatchers.IO) { WifiController.available() }
+            if (!rooted) { fillWifiFallback(list); return@launch }
+            val nets = withContext(Dispatchers.IO) { WifiController.scan() }
+            val current = withContext(Dispatchers.IO) { WifiController.currentSsid() }
+            if (wifiCardHost !== host) return@launch   // closed meanwhile
+            fillWifiList(list, nets, current, glass)
+        }
+    }
+
+    private fun fillWifiList(list: android.widget.LinearLayout, nets: List<WifiController.Net>,
+                             current: String?, glass: ImageView) {
+        list.removeAllViews()
+        if (nets.isEmpty()) list.addView(wifiStatusRow("No networks found"))
+        else for (net in nets) list.addView(wifiRow(net, net.ssid == current, list, glass))
+        glass.post { Glass.apply(glass, glassBackdrop, dp(22).toFloat()) }
+    }
+
+    /** Footer: a hairline divider then "Wi\u2011Fi Settings\u2026", which opens Android's full Wi-Fi
+     *  settings (the floating return-to-frame button brings them back). */
+    private fun addWifiSettingsRow(list: android.widget.LinearLayout) {
+        list.addView(View(this).apply { setBackgroundColor(0x1AFFFFFF) },
+            android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))).apply {
+                topMargin = dp(6); bottomMargin = dp(2) })
+        list.addView(android.widget.TextView(this).apply {
+            text = "Wi\u2011Fi Settings\u2026"; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            // Left-align to the glyph column: row pad(14) + check(24) + glyph marginStart(6) = 44dp.
+            setPadding(dp(44), dp(13), dp(16), dp(13))
+            background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_row)
+            isSoundEffectsEnabled = false
+            setOnClickListener {
+                dismissWifiCard()
+                try { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } catch (_: Exception) {}
+            }
+        })
+    }
+
+    private fun fillWifiFallback(list: android.widget.LinearLayout) {
+        list.removeAllViews()
+        list.addView(wifiStatusRow("Open Android Wi\u2011Fi settings").apply {
+            setOnClickListener {
+                dismissWifiCard()
+                try { startActivity(Intent(Settings.Panel.ACTION_WIFI)) } catch (_: Exception) {}
+            }
+        })
+    }
+
+    private fun wifiStatusRow(text: String) = android.widget.TextView(this).apply {
+        this.text = text; setTextColor(0xB3FFFFFF.toInt()); typeface = tfSemi
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+        setPadding(dp(18), dp(14), dp(18), dp(14))
+        isSoundEffectsEnabled = false
+    }
+
+    /** One network row: [check slot] [signal glyph + lock] [SSID]. */
+    private fun wifiRow(net: WifiController.Net, connected: Boolean,
+                        list: android.widget.LinearLayout, glass: ImageView): View {
+        val row = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(11), dp(16), dp(11))
+            background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_row)
+            isSoundEffectsEnabled = false
+        }
+        val check = ImageView(this).apply {
+            if (connected) setImageResource(R.drawable.ic_check)
+            imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+        }
+        row.addView(check, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
+        val glyph = WifiGlyphView(this).apply { setState(net.secured) }
+        row.addView(glyph, android.widget.LinearLayout.LayoutParams(dp(46), dp(28)).apply { marginStart = dp(6) })
+        row.addView(android.widget.TextView(this).apply {
+            text = net.ssid; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
+        row.setOnClickListener {
+            if (connected) return@setOnClickListener
+            if (net.secured) wifiPasswordPrompt(net.ssid) { pw -> wifiConnect(net, pw, list, glass) }
+            else wifiConnect(net, "", list, glass)
+        }
+        return row
+    }
+
+    private fun wifiConnect(net: WifiController.Net, password: String,
+                            list: android.widget.LinearLayout, glass: ImageView) {
+        list.removeAllViews()
+        list.addView(wifiStatusRow("Connecting to \u201C${net.ssid}\u201D\u2026"))
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) { WifiController.connect(net, password) }
+            b.wifiSignal.refresh()
+            if (ok) { dismissWifiCard() }
+            else {
+                val nets = withContext(Dispatchers.IO) { WifiController.scan() }
+                val cur = withContext(Dispatchers.IO) { WifiController.currentSsid() }
+                if (wifiCardHost == null) return@launch
+                list.removeAllViews()
+                list.addView(wifiStatusRow("Couldn\u2019t join \u201C${net.ssid}\u201D"))
+                for (n in nets) list.addView(wifiRow(n, n.ssid == cur, list, glass))
+            }
+        }
+    }
+
+    /** Bottom-sheet password entry driven by the app's own iOS keyboard (no system IME). */
+    private fun wifiPasswordPrompt(ssid: String, onJoin: (String) -> Unit) {
+        val field = android.widget.EditText(this).apply {
+            hint = "Password for \u201C$ssid\u201D"; setHintTextColor(0x66FFFFFF)
+            setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f)
+            background = null; setPadding(dp(4), dp(10), dp(4), dp(10))
+            showSoftInputOnFocus = false
+        }
+        val nav = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        lateinit var dialog: android.app.Dialog
+        nav.addView(android.widget.TextView(this).apply {
+            text = "Cancel"; setTextColor(0xFF0A84FF.toInt()); typeface = tfSemi
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
+            setOnClickListener { dialog.dismiss() }
+        }, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        nav.addView(android.widget.TextView(this).apply {
+            text = ssid; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val join = {
+            val pw = field.text.toString()
+            dialog.dismiss(); onJoin(pw)
+        }
+        nav.addView(android.widget.TextView(this).apply {
+            text = "Join"; setTextColor(0xFF0A84FF.toInt()); typeface = tfSemi
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
+            setOnClickListener { join() }
+        }, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val panel = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f)
+                setColor(0xF21C1C1E.toInt())
+            }
+            addView(nav, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(field, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        }
+        val kb = IosKeyboardView(this).apply {
+            returnLabel = "Join"
+            onChar = { s ->
+                val st = field.selectionStart.coerceAtLeast(0); val en = field.selectionEnd.coerceAtLeast(st)
+                field.text.replace(st, en, s)
+            }
+            onDelete = {
+                val st = field.selectionStart; val en = field.selectionEnd
+                if (en > st) field.text.delete(st, en) else if (st > 0) field.text.delete(st - 1, st)
+            }
+            onDone = { join() }
+        }
+        val col = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(panel, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(kb, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        dialog = android.app.Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
+            setContentView(col)
+            window?.apply {
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                setGravity(Gravity.BOTTOM)
+                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setDimAmount(0.45f)
+                addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            }
+            setOnShowListener { field.requestFocus() }
+        }
+        dialog.show()
+    }
+
+    /** Morph the card back into the toolbar and remove it. */
+    private fun dismissWifiCard() {
+        val host = wifiCardHost ?: return
+        wifiCardHost = null
+        morphGlass = null
+        val card = host.getChildAt(1)
+        b.quickWrap.animate().alpha(1f).setDuration(180).start()
+        if (card != null) {
+            val tbW = b.quickWrap.width.coerceAtLeast(1); val tbH = b.quickWrap.height.coerceAtLeast(1)
+            card.animate().scaleX(tbW / card.width.toFloat()).scaleY(tbH / card.height.toFloat()).alpha(0f)
+                .setDuration(200).setInterpolator(AccelerateDecelerateInterpolator())
+                .withEndAction { b.chrome.removeView(host) }.start()
+        } else b.chrome.removeView(host)
+        if (topBarUp) showTopBar()   // restart the chrome auto-hide timer
     }
 
     private fun openGallery(albums: Boolean) {
@@ -1097,6 +1383,9 @@ class SlideshowActivity : AppCompatActivity() {
             val timeFmt = SimpleDateFormat(if (android.text.format.DateFormat.is24HourFormat(this@SlideshowActivity)) "HH:mm" else "h:mm", Locale.getDefault())
             val dateFmt = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault())
             while (isActive) {
+                // Honor the in-app time-zone override so the shown clock matches the night-dim window.
+                val tz = prefs.timeZone
+                timeFmt.timeZone = tz; dateFmt.timeZone = tz
                 val now = Date()
                 b.clock.text = timeFmt.format(now)
                 b.lockDate.text = dateFmt.format(now)
@@ -1127,7 +1416,7 @@ class SlideshowActivity : AppCompatActivity() {
     /** True when the clock is inside the user's configured night-dim window. */
     private fun inNightWindow(): Boolean {
         if (!prefs.nightDimEnabled) return false
-        val now = Calendar.getInstance()
+        val now = Calendar.getInstance(prefs.timeZone)
         val cur = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         val start = prefs.nightStartHour * 60 + prefs.nightStartMinute
         val end = prefs.nightEndHour * 60 + prefs.nightEndMinute

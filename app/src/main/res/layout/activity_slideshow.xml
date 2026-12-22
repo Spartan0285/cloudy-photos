@@ -193,7 +193,7 @@
         android:gravity="center_horizontal"
         android:clipChildren="false"
         android:clipToPadding="false"
-        android:layout_marginTop="34dp">
+        android:layout_marginTop="88dp">
 
         <TextView
             android:id="@+id/lockDate"
@@ -291,9 +291,16 @@
                     android:id="@+id/btnBrightness"
                     android:layout_width="52dp"
                     android:layout_height="46dp"
-                    android:padding="12dp"
+                    android:padding="9dp"
                     android:src="@drawable/ic_brightness"
                     android:contentDescription="Brightness" />
+
+                <com.adam.photoframe.WifiSignalView
+                    android:id="@+id/wifiSignal"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
+                    android:padding="7dp"
+                    android:contentDescription="Wi-Fi" />
             </LinearLayout>
         </FrameLayout>
 

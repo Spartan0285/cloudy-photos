@@ -82,6 +82,12 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var placeEt: EditText
     private var nightStartH = 22; private var nightStartM = 0
     private var nightEndH = 7; private var nightEndM = 0
+    private lateinit var tzSpinner: Spinner
+    // Curated US zones (the frame is a US gift: weather is a US zip, units are °F). "" = follow device.
+    private val tzIds = listOf("", "America/New_York", "America/Chicago", "America/Denver",
+        "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu")
+    private val tzLabels = listOf("Device default", "Eastern", "Central", "Mountain",
+        "Arizona (no DST)", "Pacific", "Alaska", "Hawaii")
     private lateinit var localEt: EditText
     private lateinit var albumRow: LinearLayout
     private lateinit var updateLabel: TextView
@@ -205,8 +211,21 @@ class SettingsActivity : AppCompatActivity() {
             nightDimSw = switchRow(g, "Night dimming", prefs.nightDimEnabled)
             timeRow(g, "Dim from", { nightStartH to nightStartM }) { h, m -> nightStartH = h; nightStartM = m }
             timeRow(g, "Until", { nightEndH to nightEndM }) { h, m -> nightEndH = h; nightEndM = m }
+            val tzSel = tzIds.indexOf(prefs.frameTimeZoneId).let { if (it < 0) 0 else it }
+            tzSpinner = spinnerRow(g, "Time zone", tzLabels, tzSel)
         }
-        c.addView(footnote("Dims the screen overnight between these times. A tap wakes it to full brightness for a few minutes."))
+        c.addView(footnote("Dims the screen overnight between these times. A tap wakes it to full brightness for a few minutes. Set the time zone if the clock or dimming is off by hours \u2014 the frame\u2019s own clock may be wrong."))
+
+        // SOUND
+        c.addView(header("Sound"))
+        groupOf(c).let { g ->
+            val am = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+            val maxv = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            sliderRow(g, "Volume", am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC), maxv) { v ->
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, 0)
+            }
+        }
+        c.addView(footnote("Playback volume for videos in your albums. The slideshow keeps videos muted."))
 
         // LOCAL PHOTOS
         c.addView(header("Local photo folders"))
@@ -343,6 +362,22 @@ class SettingsActivity : AppCompatActivity() {
         row.setOnClickListener { sp.performClick() }
         addRow(group, row)
         return sp
+    }
+
+    /** A row with a label and a slider (0..max). onChange fires live as the user drags. */
+    private fun sliderRow(group: LinearLayout, label: String, value: Int, max: Int, onChange: (Int) -> Unit) {
+        val row = rowBase()
+        row.addView(labelView(label), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.CENTER_VERTICAL })
+        val sb = android.widget.SeekBar(this).apply {
+            this.max = max; progress = value.coerceIn(0, max)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: android.widget.SeekBar, p: Int, fromUser: Boolean) { if (fromUser) onChange(p) }
+                override fun onStartTrackingTouch(s: android.widget.SeekBar) {}
+                override fun onStopTrackingTouch(s: android.widget.SeekBar) {}
+            })
+        }
+        row.addView(sb, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(16); gravity = Gravity.CENTER_VERTICAL })
+        addRow(group, row)
     }
 
     /** A row showing a time like "10:00 PM" that opens a TimePickerDialog to change it. */
@@ -705,6 +740,7 @@ class SettingsActivity : AppCompatActivity() {
         prefs.nightDimEnabled = nightDimSw.isChecked
         prefs.nightStartHour = nightStartH; prefs.nightStartMinute = nightStartM
         prefs.nightEndHour = nightEndH; prefs.nightEndMinute = nightEndM
+        prefs.frameTimeZoneId = tzIds.getOrElse(tzSpinner.selectedItemPosition) { "" }
 
         val place = placeEt.text.toString().trim()
         if (place.isNotEmpty() && place != prefs.weatherPlace) {
