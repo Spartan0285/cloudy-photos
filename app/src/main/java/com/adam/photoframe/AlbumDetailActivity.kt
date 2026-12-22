@@ -3,8 +3,10 @@ package com.adam.photoframe
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -13,12 +15,19 @@ import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.doOnLayout
 import java.io.File
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
@@ -47,6 +56,9 @@ class AlbumDetailActivity : AppCompatActivity() {
     private var selectMode = false
 
     private lateinit var gridAdapter: GridAdapter
+
+    private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) }
+    private val tfReg by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_regular) }
 
     private fun applyFilter() {
         visiblePhotos = when (mediaFilter) {
@@ -183,8 +195,21 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private val idle by lazy { IdleReturn(this) }
     override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
-    override fun onResume() { super.onResume(); idle.reset() }
-    override fun onPause() { super.onPause(); idle.cancel() }
+    override fun onResume() {
+        super.onResume(); idle.reset()
+        if (currentVideoVH != null) { seekHandler.removeCallbacks(seekTick); seekHandler.post(seekTick) }
+    }
+    override fun onPause() {
+        super.onPause(); idle.cancel()
+        viewerPlayer?.pause()
+        seekHandler.removeCallbacks(seekTick)   // don't keep polling a paused player in the background
+    }
+    override fun onDestroy() {
+        super.onDestroy()
+        seekHandler.removeCallbacks(seekTick)
+        viewerPlayer?.release()
+        viewerPlayer = null
+    }
 
     override fun onBackPressed() {
         when {
@@ -305,25 +330,230 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private lateinit var viewerAdapter: ViewerAdapter
 
+    // ---- Video playback in the viewer (shared ExoPlayer attached to the current video page) ----
+    private var viewerPlayer: ExoPlayer? = null
+    private var currentVideoVH: ViewerAdapter.VH? = null
+    private var videoMuted = true
+    private var seekDragging = false
+    private val seekHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val seekTick = object : Runnable {
+        override fun run() {
+            updateVideoProgress()
+            seekHandler.postDelayed(this, 500)
+        }
+    }
+
+    private fun ensureViewerPlayer(): ExoPlayer =
+        viewerPlayer ?: ExoPlayer.Builder(this).build().also { pl ->
+            pl.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) { updatePlayPauseIcon() }
+                override fun onPlaybackStateChanged(state: Int) { updatePlayPauseIcon() }
+            })
+            viewerPlayer = pl
+        }
+
+    private fun setupVideoControls() {
+        b.btnVideoPlay.setOnClickListener {
+            val pl = viewerPlayer ?: return@setOnClickListener
+            if (pl.isPlaying) pl.pause()
+            else { if (pl.playbackState == Player.STATE_ENDED) pl.seekTo(0); pl.play() }
+            idle.reset()
+        }
+        b.btnVideoMute.setOnClickListener {
+            videoMuted = !videoMuted
+            viewerPlayer?.volume = if (videoMuted) 0f else 1f
+            updateMuteIcon()
+            idle.reset()
+        }
+        b.videoSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {}
+            override fun onStartTrackingTouch(sb: SeekBar) { seekDragging = true }
+            override fun onStopTrackingTouch(sb: SeekBar) {
+                seekDragging = false
+                viewerPlayer?.seekTo(sb.progress.toLong()); idle.reset()
+            }
+        })
+    }
+
+    private fun updatePlayPauseIcon() {
+        b.btnVideoPlay.setImageResource(
+            if (viewerPlayer?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play)
+    }
+
+    private fun updateMuteIcon() {
+        b.btnVideoMute.setImageResource(
+            if (videoMuted) R.drawable.ic_volume_off else R.drawable.ic_volume_high)
+    }
+
+    private fun updateVideoProgress() {
+        val pl = viewerPlayer ?: return
+        val dur = pl.duration
+        if (dur > 0 && dur != androidx.media3.common.C.TIME_UNSET) b.videoSeek.max = dur.toInt()
+        if (!seekDragging) b.videoSeek.progress = pl.currentPosition.toInt()
+    }
+
+    /** Attach the shared player to the current page if it's a video (autoplay, muted) and show the
+     *  control pill; otherwise detach and hide. Called on open and on every page change. */
+    private fun syncVideoForPage(position: Int) {
+        detachVideo()
+        val p = visiblePhotos.getOrNull(position) ?: return
+        if (!p.isVideo || p.videoUrl == null) return
+        val rv = b.pager.getChildAt(0) as? RecyclerView ?: return
+        val vh = rv.findViewHolderForAdapterPosition(position) as? ViewerAdapter.VH ?: return
+        val pl = ensureViewerPlayer()
+        vh.playerView.player = pl
+        vh.playerView.visibility = View.VISIBLE
+        currentVideoVH = vh
+        videoMuted = true
+        pl.volume = 0f
+        pl.repeatMode = Player.REPEAT_MODE_OFF
+        pl.setMediaItem(MediaItem.fromUri(p.videoUrl))
+        pl.prepare()
+        pl.playWhenReady = true
+        b.videoControls.visibility = View.VISIBLE
+        b.videoControls.alpha = 1f
+        b.videoSeek.progress = 0
+        updateMuteIcon(); updatePlayPauseIcon()
+        seekHandler.removeCallbacks(seekTick); seekHandler.post(seekTick)
+    }
+
+    private fun detachVideo() {
+        seekHandler.removeCallbacks(seekTick)
+        viewerPlayer?.let { it.playWhenReady = false; it.stop() }
+        currentVideoVH?.let { it.playerView.player = null; it.playerView.visibility = View.GONE }
+        currentVideoVH = null
+        b.videoControls.visibility = View.GONE
+    }
+
     private fun setupViewer() {
         viewerAdapter = ViewerAdapter()
         b.pager.adapter = viewerAdapter
-        // Match the Library viewer: round glass buttons carry the same rim glow as the toolbar. The
-        // full-screen viewer stays dark in both themes (only the browse screens follow the toggle).
-        b.viewerBack.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
-        // "Hide"/"Show" is a text button → a PILL with matching glow, not an oval. Viewer is dark-only.
-        Glass.glassPill(b.viewerHide, false)
+        b.pager.offscreenPageLimit = 1   // preload the neighbours so swiping is instant, not black
+        setupVideoControls()
+        // The full-screen viewer stays DARK in both themes — photos read best on dark chrome, and only
+        // the browse screens follow the light/dark toggle. Back is its own circle; info + hide share
+        // one glass capsule (the "unified toolbar") that morphs into the info card.
+        val d = resources.displayMetrics.density
+        b.viewerBack.background = Glass.circle(false)
+        b.viewerActions.background = Glass.capsule(dp(22).toFloat(), false)
+        b.viewerBack.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        b.viewerActions.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        b.viewerScrim.visibility = View.VISIBLE
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
-            val nowHidden = !prefs.isHidden(p.id)
-            prefs.setHidden(p.id, nowHidden)
+            prefs.setHidden(p.id, !prefs.isHidden(p.id))
             updateViewerHideLabel()
             gridAdapter.notifyItemChanged(b.pager.currentItem)
         }
+        b.viewerInfo.setOnClickListener { toggleInfoCard() }
+        b.viewerInfoScrim.setOnClickListener { hideInfoCard() }
         b.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
-            override fun onPageSelected(position: Int) { updateViewerChrome() }
+            override fun onPageSelected(position: Int) {
+                hideInfoCard()   // the card is about the photo we're leaving
+                updateViewerChrome(); idle.reset()
+                // Views may not be laid out yet right after setCurrentItem; post so the VH exists.
+                b.pager.post { syncVideoForPage(position) }
+            }
         })
+    }
+
+    // ---------------- Photo-info card (i button) ----------------
+
+    private val infoDateFmt by lazy { java.text.SimpleDateFormat("MMM d, yyyy 'at' h:mm a", java.util.Locale.getDefault()) }
+
+    private fun toggleInfoCard() {
+        if (b.viewerInfoCard.visibility == View.VISIBLE) hideInfoCard() else showInfoCard()
+    }
+
+    private fun showInfoCard() {
+        val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return
+        buildInfoCard(p)
+        b.viewerInfoScrim.visibility = View.VISIBLE
+        val card = b.viewerInfoCard
+        val cap = b.viewerActions
+        card.visibility = View.VISIBLE
+        card.alpha = 0f
+        // Grow out of the unified toolbar: scale up from the capsule's footprint, pivoting top-right so
+        // it unfolds from under the i/hide buttons — the same motion as the Frame's Wi-Fi dropdown.
+        card.post {
+            card.pivotX = card.width.toFloat(); card.pivotY = 0f
+            card.scaleX = cap.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1)
+            card.scaleY = cap.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1)
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(280).setInterpolator(android.view.animation.DecelerateInterpolator(1.4f)).start()
+            cap.animate().alpha(0f).setDuration(160).start()
+        }
+    }
+
+    private fun hideInfoCard() {
+        val card = b.viewerInfoCard
+        if (card.visibility != View.VISIBLE) return
+        b.viewerInfoScrim.visibility = View.GONE
+        val cap = b.viewerActions
+        card.pivotX = card.width.toFloat(); card.pivotY = 0f
+        card.animate()
+            .scaleX(cap.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1))
+            .scaleY(cap.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1))
+            .alpha(0f).setDuration(180).setInterpolator(zoomEase)
+            .withEndAction { card.visibility = View.GONE }.start()
+        cap.animate().alpha(1f).setDuration(200).start()
+    }
+
+    private fun buildInfoCard(p: Photo) {
+        val light = false   // the full-screen viewer (and its info card) stays dark in both themes
+        val card = b.viewerInfoCard
+        card.removeAllViews()
+        card.background = Glass.glow(dp(20).toFloat(), light)
+        // Heading, matching the Wi-Fi / duration dropdown's title treatment.
+        card.addView(TextView(this).apply {
+            text = "Info"; setTextColor(Theme.icon(light)); typeface = tfSemi
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setPadding(0, 0, 0, dp(10))
+        })
+        var any = false
+        if (p.dateTaken > 0L) { addInfoRow(card, "Date Taken", infoDateFmt.format(java.util.Date(p.dateTaken)), light); any = true }
+        tryExifModel(p)?.let { addInfoRow(card, "Camera", it, light); any = true }
+        p.source.takeIf { it.isNotBlank() && !it.equals("Default", true) }
+            ?.let { addInfoRow(card, "Shared Album", it, light); any = true }
+        if (!any) addInfoRow(card, "", "No details available", light)
+    }
+
+    private fun addInfoRow(card: ViewGroup, label: String, value: String, light: Boolean) {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) }
+        }
+        if (label.isNotEmpty()) col.addView(TextView(this).apply {
+            text = label; setTextColor(Theme.subtle(light)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = tfSemi; includeFontPadding = false
+        })
+        col.addView(TextView(this).apply {
+            text = value; setTextColor(Theme.icon(light)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            typeface = tfReg; includeFontPadding = false
+            setPadding(0, if (label.isEmpty()) 0 else dp(1), 0, 0)
+        })
+        card.addView(col)
+    }
+
+    /** Best-effort camera make/model from EXIF. Only local (content:/file:) URIs are read; remote
+     *  iCloud photos usually have EXIF stripped, so this returns null and the row is omitted. */
+    private fun tryExifModel(p: Photo): String? {
+        val uriStr = p.fallbackUri ?: p.uri
+        if (!uriStr.startsWith("content:") && !uriStr.startsWith("file:")) return null
+        return try {
+            contentResolver.openInputStream(android.net.Uri.parse(uriStr))?.use { ins ->
+                val exif = android.media.ExifInterface(ins)
+                val make = exif.getAttribute(android.media.ExifInterface.TAG_MAKE)?.trim()
+                val model = exif.getAttribute(android.media.ExifInterface.TAG_MODEL)?.trim()
+                when {
+                    !model.isNullOrEmpty() && !make.isNullOrEmpty() && !model.startsWith(make, true) -> "$make $model"
+                    !model.isNullOrEmpty() -> model
+                    !make.isNullOrEmpty() -> make
+                    else -> null
+                }
+            }
+        } catch (t: Throwable) { null }
     }
 
     // ---- thumbnail ⇄ full-screen mask-reveal zoom (same as the Library) ----
@@ -394,6 +624,8 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.viewer.visibility = View.VISIBLE
         b.pager.setCurrentItem(index, false)
         updateViewerChrome()
+        // setCurrentItem to the already-current page won't fire onPageSelected, so kick off video here.
+        b.pager.post { syncVideoForPage(index) }
         val dr = source?.drawable; val from = source?.let { rectInRoot(it) }
         zoomDrawable = dr
         if (dr != null && from != null && b.root.width > 0) {
@@ -405,6 +637,8 @@ class AlbumDetailActivity : AppCompatActivity() {
     }
 
     private fun closeViewer() {
+        hideInfoCard()
+        detachVideo()
         val cur = b.pager.currentItem
         val dr = currentViewerImage() ?: zoomDrawable
         val target = findThumbRect(cur)
@@ -424,43 +658,98 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun updateViewerHideLabel() {
         val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return
-        b.viewerHide.text = if (prefs.isHidden(p.id)) "Show" else "Hide"
+        // Hidden → eye (tap to show); visible → eye-slash (tap to hide).
+        b.viewerHide.setImageResource(if (prefs.isHidden(p.id)) R.drawable.ic_eye else R.drawable.ic_eye_slash)
     }
 
     private inner class ViewerAdapter : RecyclerView.Adapter<ViewerAdapter.VH>() {
-        inner class VH(val img: ImageView) : RecyclerView.ViewHolder(img)
-
+        inner class VH(val root: FrameLayout, val img: ZoomableImageView, val spinner: SpinnerView,
+                       val playerView: PlayerView) : RecyclerView.ViewHolder(root)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val img = ImageView(parent.context).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                scaleType = ImageView.ScaleType.FIT_CENTER
+            val ctx = parent.context
+            val img = ZoomableImageView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
                 setOnClickListener { toggleViewerBars() }
             }
-            return VH(img)
+            // Video surface, overlaid on the poster image; attached to the shared player only while
+            // this page is the current one. No built-in controls — we use our own glass pill.
+            val playerView = PlayerView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setBackgroundColor(Color.BLACK)
+                setShutterBackgroundColor(Color.TRANSPARENT)   // let the poster show until first frame
+                visibility = View.GONE
+                setOnClickListener { toggleViewerBars() }
+            }
+            // iOS-style loading wheel shown until the full photo arrives (so it's never a black screen).
+            val spinner = SpinnerView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
+            }
+            val root = FrameLayout(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
+                addView(img); addView(playerView); addView(spinner)
+            }
+            return VH(root, img, spinner, playerView)
         }
-
         override fun getItemCount() = visiblePhotos.size
         override fun onBindViewHolder(h: VH, position: Int) {
             val p = visiblePhotos[position]
-            // Medium derivative, not the full original: fast, cached, and correctly oriented
-            // (the original's EXIF rotation is mis-applied on some portrait photos).
-            h.img.load(p.fallbackUri ?: p.uri) {
-                crossfade(true)
+            h.img.resetZoom()
+            // Recycled holder: detach any video surface; the image below shows the poster/photo.
+            h.playerView.player = null
+            h.playerView.visibility = View.GONE
+            idle.reset()   // viewing/loading a photo keeps the frame from drifting back to the slideshow
+            val tf = ThumbStore.file(this@AlbumDetailActivity, p.id)
+            // The loading wheel stays up over the (blurry) thumb until the sharp image arrives.
+            h.spinner.visibility = View.VISIBLE
+            if (tf.exists() && tf.length() > 0) {
+                // Never a black screen: show the local grid thumbnail INSTANTLY, then sharpen on top.
+                h.img.load(tf) {
+                    crossfade(false); memoryCacheKey(p.id)
+                    listener(onSuccess = { _, _ -> loadFull(h, p) }, onError = { _, _ -> loadFull(h, p) })
+                }
+            } else {
+                loadFull(h, p)
+            }
+        }
+        private fun loadFull(h: VH, p: Photo) {
+            // Display the MEDIUM derivative, not the full original: it's screen-resolution (so it
+            // arrives in well under a second and stays cached), and it's a standard oriented JPEG —
+            // which also avoids the full original's occasional wrong rotation (portrait as landscape)
+            // on photos whose original carries EXIF the decoder mis-applies.
+            val url = p.fallbackUri ?: p.uri
+            h.img.load(url) {
+                // NO crossfade: Coil's CrossfadeDrawable reports a UNION of placeholder+result intrinsic
+                // sizes, so a differently-oriented thumb placeholder would give the matrix a wrong aspect
+                // that sticks (portrait photo displayed landscape). A clean drawable keeps orientation right.
+                crossfade(false)
                 memoryCacheKey("${p.id}:disp"); diskCacheKey("${p.id}:disp")
-                placeholderMemoryCacheKey(p.id)   // show the local thumb instantly, no black frame
+                placeholderMemoryCacheKey(p.id)   // keep the thumb on screen while the sharp one loads
+                listener(
+                    onSuccess = { _, _ -> h.spinner.visibility = View.GONE; idle.reset() },
+                    onError = { _, _ -> h.spinner.visibility = View.GONE }
+                )
             }
         }
     }
 
     private fun toggleViewerBars() {
         val show = b.viewerBar.visibility != View.VISIBLE
+        if (!show) hideInfoCard()   // hiding the chrome dismisses the info card too
         val a = if (show) 1f else 0f
         if (show) { b.viewerBar.visibility = View.VISIBLE; b.viewerScrim.visibility = View.VISIBLE }
         b.viewerBar.animate().alpha(a).setDuration(180).withEndAction {
             if (!show) { b.viewerBar.visibility = View.INVISIBLE; b.viewerScrim.visibility = View.INVISIBLE }
         }.start()
         b.viewerScrim.animate().alpha(a).setDuration(180).start()
+        // Keep the video pill in step with the chrome (only when a video is actually showing).
+        if (currentVideoVH != null) {
+            if (show) b.videoControls.visibility = View.VISIBLE
+            b.videoControls.animate().alpha(a).setDuration(180).withEndAction {
+                if (!show) b.videoControls.visibility = View.INVISIBLE
+            }.start()
+        }
     }
 
     // ---------------- More menu ----------------
@@ -515,5 +804,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         const val EXTRA_NAME = "name"
         const val EXTRA_ZOOM_RECT = "zoom_rect"
         const val EXTRA_COVER = "cover_path"
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }
 }
