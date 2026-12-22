@@ -89,26 +89,32 @@ object MenuCard {
         val rl = IntArray(2); root.getLocationInWindow(rl)
         val ax = al[0] - rl[0]; val ay = al[1] - rl[1]
         val cardW = dp(widthDp)
+        // Pin the card's TOP-RIGHT to the anchor's top-right (not below it) so it grows out of the
+        // toolbar itself — the toolbar's footprint becomes the card — exactly like the Frame's morph.
         host.addView(card, FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = (ax + anchor.width - cardW).coerceIn(dp(8), (root.width - cardW - dp(8)).coerceAtLeast(dp(8)))
-            topMargin = ay + anchor.height + dp(8)
+            topMargin = ay
         })
         root.addView(host, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val ease = DecelerateInterpolator(1.4f)
         dismiss = {
+            // Shrink back into the toolbar's footprint and fade the toolbar back in — the morph reversed.
+            anchor.animate().alpha(1f).setDuration(200).start()
             card.animate().scaleX(anchor.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1))
                 .scaleY(anchor.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1))
                 .alpha(0f).setDuration(180).setInterpolator(ease)
                 .withEndAction { (host.parent as? ViewGroup)?.removeView(host) }.start()
         }
-        // Grow out of the anchor (top-right pivot), exactly like the slideshow's morph.
+        // Grow out of the toolbar (scale up from its footprint, top-right pivot) while the toolbar
+        // fades out — the toolbar becomes the card, exactly like the slideshow's openMorph.
         card.post {
             card.pivotX = card.width.toFloat(); card.pivotY = 0f
             card.scaleX = anchor.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1)
             card.scaleY = anchor.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1)
             card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(280).setInterpolator(ease).start()
+            anchor.animate().alpha(0f).setDuration(160).start()
         }
     }
 }
