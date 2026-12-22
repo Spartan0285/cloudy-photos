@@ -33,6 +33,11 @@ object Storage {
 
     fun imageCacheDir(ctx: Context): File = File(cacheRoot(ctx), "image_cache")
 
+    /** The slideshow's own full-size-photo disk cache (up to 1 GB — usually the largest consumer).
+     *  Its Coil loader lives on the primary external volume, NOT [cacheRoot], so it must be counted
+     *  and cleared separately. Keep this path in step with SlideshowActivity's loader directory. */
+    fun photoCacheDir(ctx: Context): File = File(ctx.externalCacheDir ?: ctx.cacheDir, "photo_cache")
+
     /** True when the volume we're caching to is a removable card / USB stick. */
     fun usingRemovable(ctx: Context): Boolean =
         externalDirs(ctx).maxByOrNull { it.usableSpace }?.let { removable(it) } ?: false
@@ -56,7 +61,8 @@ object Storage {
 
     /** Everything Cloudy caches on the frame: local thumbnails + image disk cache + album covers. */
     fun cacheBytes(ctx: Context): Long =
-        ThumbStore.sizeBytes(ctx) + dirSize(imageCacheDir(ctx)) + dirSize(File(ctx.cacheDir, "albumcovers"))
+        ThumbStore.sizeBytes(ctx) + dirSize(imageCacheDir(ctx)) + dirSize(photoCacheDir(ctx)) +
+            dirSize(File(ctx.cacheDir, "albumcovers"))
 
     /** Remove the on-device cache. Coil's disk cache is cleared through its own API (it keeps a
      *  journal), the rest by deleting the files. Photos re-download as they're next viewed. */
@@ -65,6 +71,7 @@ object Storage {
         try {
             coil.Coil.imageLoader(ctx).apply { diskCache?.clear(); memoryCache?.clear() }
         } catch (_: Throwable) {}
+        dirDelete(photoCacheDir(ctx))   // the slideshow's separate 1 GB loader cache (Coil recreates it on next use)
         dirDelete(File(ctx.cacheDir, "albumcovers"))
     }
 

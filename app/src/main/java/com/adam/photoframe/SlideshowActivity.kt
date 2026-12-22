@@ -244,9 +244,10 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
-    /** Show the red dot on the gear whenever an update is waiting to be installed. */
+    /** Show the red dot on the gear only while a version newer than the installed one is waiting.
+     *  (hasPendingUpdate also clears a stale pref, so the badge drops as soon as we're on that version.) */
     private fun refreshUpdateDot() {
-        b.updateDot.visibility = if (prefs.pendingUpdateVersion.isNotEmpty()) View.VISIBLE else View.GONE
+        b.updateDot.visibility = if (UpdateManager.hasPendingUpdate(this, prefs)) View.VISIBLE else View.GONE
     }
 
     override fun onPause() {

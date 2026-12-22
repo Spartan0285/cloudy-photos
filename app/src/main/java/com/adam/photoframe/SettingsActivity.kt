@@ -419,9 +419,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun refreshUpdateRow() {
         updateLabel.text = "Software Updates"
-        val pending = prefs.pendingUpdateVersion
-        if (pending.isNotEmpty()) {
-            updateSub.text = "Version $pending available"
+        if (UpdateManager.hasPendingUpdate(this, prefs)) {
+            updateSub.text = "Version ${prefs.pendingUpdateVersion} available"
             updateSub.visibility = View.VISIBLE
             updateBadge.visibility = View.VISIBLE
         } else {

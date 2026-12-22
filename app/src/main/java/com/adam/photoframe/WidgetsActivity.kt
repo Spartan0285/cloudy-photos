@@ -134,10 +134,14 @@ class WidgetsActivity : AppCompatActivity() {
 
     private val idle by lazy { IdleReturn(this) }
     override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
-    override fun onResume() { super.onResume(); idle.reset(); loadMlb(); scheduleNews(); scheduleNewsRotation() }
+    override fun onResume() {
+        super.onResume(); idle.reset(); loadMlb(); scheduleNews(); scheduleNewsRotation()
+        if (editMode) startJiggle()   // resume jiggle if we paused while still in edit mode
+    }
     override fun onPause() {
         super.onPause(); idle.cancel()
         mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
+        stopJiggle(); editAnim?.cancel()   // never leave the infinite jiggle animators running (e.g. Frame tab calls finish() mid-edit)
     }
 
     // ---------------- backdrop (last frame photo, blurred + dimmed) ----------------

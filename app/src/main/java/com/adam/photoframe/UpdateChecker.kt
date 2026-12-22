@@ -137,7 +137,7 @@ object UpdateChecker {
         runSu("pm", "install", "-r", apk.absolutePath)?.contains("Success", ignoreCase = true) == true
 
     /** Compares dotted numeric versions ("1.2" vs "1.10"); non-numeric parts are ignored. */
-    private fun isNewer(remote: String, current: String): Boolean {
+    fun isNewer(remote: String, current: String): Boolean {
         val r = remote.split(".").map { it.toIntOrNull() ?: 0 }
         val c = current.split(".").map { it.toIntOrNull() ?: 0 }
         val n = maxOf(r.size, c.size)

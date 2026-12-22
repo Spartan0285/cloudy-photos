@@ -30,6 +30,18 @@ object UpdateManager {
         else         -> hour >= start || hour < end
     }
 
+    /** True iff a version newer than the one installed is recorded as pending. Side-effect: clears a
+     *  stale [Prefs.pendingUpdateVersion] when it is not actually newer (e.g. right after we updated
+     *  to it), so the gear/Settings badge can't linger until the next network check. Local-only — no
+     *  network, so the badge self-corrects even offline. */
+    fun hasPendingUpdate(ctx: Context, prefs: Prefs): Boolean {
+        val pending = prefs.pendingUpdateVersion
+        if (pending.isEmpty()) return false
+        if (UpdateChecker.isNewer(pending, currentVersion(ctx))) return true
+        prefs.pendingUpdateVersion = ""
+        return false
+    }
+
     /** Called periodically from the slideshow. Safe to call often; self-throttles the network check. */
     fun tick(ctx: Context, prefs: Prefs, scope: CoroutineScope) {
         scope.launch {
@@ -39,7 +51,7 @@ object UpdateManager {
                 val upd = UpdateChecker.check(currentVersion(ctx))
                 prefs.pendingUpdateVersion = upd?.version ?: ""
             }
-            if (prefs.pendingUpdateVersion.isEmpty()) return@launch
+            if (!hasPendingUpdate(ctx, prefs)) return@launch
             val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
             if (prefs.autoUpdate && inWindow(hour, prefs.updateWindowStart, prefs.updateWindowEnd)) {
                 installNow(ctx, prefs)

@@ -38,7 +38,11 @@ object ICloudSharedAlbum {
     private const val CONTAINER = "com.apple.photos.cloud"
     private const val BUILD = "2646Build24"
     private const val PAGE = 100
-    private const val MAX_PHOTOS = 400
+    // Cap high enough that realistic family albums are fetched in full. The query has no explicit sort
+    // direction, so a partial fetch could keep the OLDEST photos and never show recent additions; the
+    // repository sorts the fetched set newest-first, so fetching the whole album is what guarantees the
+    // newest show. (At ~50 masters/page, 2000 ≈ 40 pages; guard caps the loop.)
+    private const val MAX_PHOTOS = 2000
 
     // legacy webstream
     private const val WS_START_HOST = "p01-sharedstreams.icloud.com"
@@ -146,7 +150,7 @@ object ICloudSharedAlbum {
             val name = fields?.optJSONObject("cloudkit.title")?.optString("value")
                 ?.takeIf { it.isNotBlank() } ?: return null
 
-            val nc = result.optJSONObject("ownerIdentity")?.optJSONObject("nameComponents")
+            val nc = nameComponents(result.optJSONObject("ownerIdentity"))
             val gi = nc?.optString("givenName")?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
             val fi = nc?.optString("familyName")?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
             val initials = (gi + fi).ifEmpty { name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "□" }
@@ -214,9 +218,16 @@ object ICloudSharedAlbum {
         val zoneID = result.optJSONObject("zoneID") ?: return null
         val owner = result.optJSONObject("ownerIdentity")
         val ownerUrn = owner?.optString("userRecordName")?.ifEmpty { null }
-        val ownerName = owner?.optJSONObject("nameComponents")?.optJSONObject("value")
-            ?.optString("givenName")?.ifEmpty { null }
+        val ownerName = nameComponents(owner)?.optString("givenName")?.ifEmpty { null }
         return SharedCtx(partition, token, zoneID, ownerUrn, ownerName)
+    }
+
+    /** CloudKit's resolve response sometimes nests the owner's name fields under a "value" object and
+     *  sometimes exposes them directly on "nameComponents". Return whichever actually holds the fields,
+     *  so the owner name/initials resolve regardless of which shape iCloud sends. */
+    private fun nameComponents(ownerIdentity: JSONObject?): JSONObject? {
+        val nc = ownerIdentity?.optJSONObject("nameComponents") ?: return null
+        return nc.optJSONObject("value") ?: nc
     }
 
     private fun fetchViaCloudKit(key: String, withActivity: Boolean): Pair<List<Photo>, List<AlbumComment>> {
@@ -259,7 +270,7 @@ object ICloudSharedAlbum {
             }
             marker = resp.optString("continuationMarker", "").ifEmpty { null }
             guard++
-        } while (marker != null && masters.size < MAX_PHOTOS && guard < 10)
+        } while (marker != null && masters.size < MAX_PHOTOS && guard < 60)
 
         val photos = masters.mapNotNull { masterToPhoto(it, captions) }
         if (!withActivity || photos.isEmpty()) return photos to emptyList()
