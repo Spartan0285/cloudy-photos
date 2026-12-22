@@ -548,12 +548,9 @@ class SlideshowActivity : AppCompatActivity() {
         openMorph(dp(280)) {
             android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.VERTICAL
-                addView(android.widget.TextView(this@SlideshowActivity).apply {
-                    text = title; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
-                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
-                    setPadding(dp(18), dp(14), dp(18), dp(6))
-                }, android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                addView(MenuCard.titleView(this@SlideshowActivity, title),
+                    android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 labels.forEachIndexed { i, label ->
                     addView(choiceRow(label, i == selected) { onPick(i); dismissMorph() },
                         android.widget.LinearLayout.LayoutParams(
@@ -564,28 +561,11 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
-    /** One choice row: [check slot] [label], matching a Wi-Fi row minus the signal glyph. */
-    private fun choiceRow(label: String, checked: Boolean, onTap: () -> Unit): View {
-        val row = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(11), dp(16), dp(11))
-            background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_row)
-            isSoundEffectsEnabled = false
-        }
-        val check = ImageView(this).apply {
-            if (checked) setImageResource(R.drawable.ic_check)
-            imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
-        }
-        row.addView(check, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
-        row.addView(android.widget.TextView(this).apply {
-            text = label; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
-            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-        }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
-        row.setOnClickListener { onTap() }
-        return row
-    }
+    /** One choice row — the shared MenuCard row, so the Frame's live-glass morph and the browse-screen
+     *  dropdowns use one definition and can never drift. (The Frame keeps its own live glass + scale +
+     *  dismiss engine; only the row/title DNA is shared.) */
+    private fun choiceRow(label: String, checked: Boolean, onTap: () -> Unit): View =
+        MenuCard.row(this, label, checked, onTap)
 
     /** Footer mirroring the Wi-Fi card's: a hairline divider then "Slideshow Settings\u2026", left-aligned
      *  to the label column, opening Settings scrolled to the Slideshow section. */

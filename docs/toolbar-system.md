@@ -39,6 +39,11 @@ tab-fan scaling (`applyChromeScale`). Its dropdowns use `openMorph`/`showChoiceM
 live-refracting sibling of `MenuCard`. This is deliberate: only the Frame sits over a moving backdrop.
 It stays bespoke in `SlideshowActivity`, and it is the behavior the other pieces were built to match.
 
+The menu **rows and heading are shared**, though: `MenuCard.row()` and `MenuCard.titleView()` are the
+one definition of a check-row and title, used by both `MenuCard.show()` (static glass) and the Frame's
+`choiceRow` / choice title (live glass). So the two card looks can't drift; only the glass backing and
+the scale/dismiss engine differ.
+
 ## Settings-as-data
 
 `SettingsActivity` is declared, not hand-built: `buildSections()` returns a `List<SettingsSection>`
@@ -51,7 +56,9 @@ local folders) defer to `save()` on Close/idle. `Custom` is the escape hatch for
 
 ## Deferred (next steps)
 
-1. **Unify the two morphs** — give `MenuCard` an optional live-glass backing so `openMorph` /
-   `showChoiceMorph` collapse into it; the Frame then uses the same menu with refraction turned on.
+1. **Full morph-engine merge** — the row/title are already shared (above). The remaining step is to give
+   `MenuCard` an optional live-glass backing so `openMorph` / `showChoiceMorph` collapse into it entirely
+   and the Frame's dropdowns, brightness and Wi-Fi all route through one engine. Deferred as higher-risk:
+   the Frame can't be screenshotted, and its live-refraction lifecycle is deeply coupled.
 2. **Live mode for `GlassToolbar`** — an opt-in `applyLiveGlass(backdrop, radius)` so the Frame's
    toolbar can adopt the component too.

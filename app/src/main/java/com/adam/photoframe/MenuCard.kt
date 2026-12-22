@@ -25,14 +25,53 @@ import androidx.core.content.res.ResourcesCompat
  * same 280ms decelerate motion — rather than a flat pop-down.
  */
 object MenuCard {
+    /**
+     * ONE menu check-row: `[check slot] [label]` on a `menu_row` press highlight, white 20sp regular.
+     * The single definition of a menu row, shared by the browse-screen dropdowns ([show]) and the
+     * Frame's live-glass choice morph (`SlideshowActivity.choiceRow`) so the two can never drift.
+     */
+    fun row(ctx: android.content.Context, label: String, checked: Boolean, onTap: () -> Unit): View {
+        val d = ctx.resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        val reg = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_regular) } catch (_: Exception) { null }
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(11), dp(16), dp(11))
+            background = ContextCompat.getDrawable(ctx, R.drawable.menu_row)
+            isSoundEffectsEnabled = false
+        }
+        row.addView(ImageView(ctx).apply {
+            if (checked) setImageResource(R.drawable.ic_check)
+            imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+        }, LinearLayout.LayoutParams(dp(24), dp(24)))
+        row.addView(TextView(ctx).apply {
+            text = label; setTextColor(Color.WHITE); reg?.let { typeface = it }
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
+        row.setOnClickListener { onTap() }
+        return row
+    }
+
+    /** The menu heading: white 20sp semibold at the card's standard title inset. Shared with the Frame. */
+    fun titleView(ctx: android.content.Context, text: String): TextView {
+        val d = ctx.resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        val semi = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_semibold) } catch (_: Exception) { null }
+        return TextView(ctx).apply {
+            this.text = text; setTextColor(Color.WHITE); semi?.let { typeface = it }
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+        }
+    }
+
     fun show(anchor: View, labels: List<String>, selected: Int = -1, widthDp: Int = 260, title: String? = null, onPick: (Int) -> Unit) {
         val ctx = anchor.context
         val root = (ctx as? Activity)?.findViewById<ViewGroup>(android.R.id.content)
             ?: (anchor.rootView as? ViewGroup) ?: return
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
-        val semi = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_semibold) } catch (_: Exception) { null }
-        val reg = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_regular) } catch (_: Exception) { null }
         val radius = dp(22).toFloat()
 
         // Card: same frosted-glass fill + rim + radius as the slideshow morph card.
@@ -47,7 +86,8 @@ object MenuCard {
                 override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
             }
             elevation = dp(16).toFloat()
-            val p = dp(6); setPadding(p, p, p, p)
+            // No outer padding: rows run edge-to-edge (clipped to the rounded card) exactly like the
+            // Frame's morph card, so the row inset matches everywhere.
             alpha = 0f
         }
 
@@ -57,31 +97,12 @@ object MenuCard {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         title?.let {
-            card.addView(TextView(ctx).apply {
-                text = it; setTextColor(Color.WHITE); semi?.let { f -> typeface = f }
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-                setPadding(dp(12), dp(8), dp(12), dp(6))
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            card.addView(titleView(ctx, it), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         labels.forEachIndexed { i, label ->
-            val row = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(11), dp(16), dp(11))
-                background = ContextCompat.getDrawable(ctx, R.drawable.menu_row)
-                isSoundEffectsEnabled = false
-            }
-            row.addView(ImageView(ctx).apply {
-                if (i == selected) setImageResource(R.drawable.ic_check)
-                imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-            }, LinearLayout.LayoutParams(dp(24), dp(24)))
-            row.addView(TextView(ctx).apply {
-                text = label; setTextColor(Color.WHITE); reg?.let { typeface = it }
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
-                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
-            row.setOnClickListener { onPick(i); dismiss() }
-            card.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            card.addView(row(ctx, label, i == selected) { onPick(i); dismiss() },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
         // Position the card just below the anchor with its right edge aligned to the anchor's.
