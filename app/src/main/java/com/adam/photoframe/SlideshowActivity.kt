@@ -58,7 +58,6 @@ class SlideshowActivity : AppCompatActivity() {
     private var activityJob: Job? = null
 
     private var barHideJob: Job? = null
-    private var menuPopup: android.widget.PopupWindow? = null
     private var morphHost: FrameLayout? = null   // the open Wi-Fi picker (morphed from the toolbar)
     private var morphGlass: ImageView? = null       // open morph card's glass layer, refreshed each slide
     private var morphRadius = 0f                     // open morph card's corner radius (pill for brightness)
@@ -278,7 +277,6 @@ class SlideshowActivity : AppCompatActivity() {
         slideshowJob?.cancel()
         activityJob?.cancel(); b.activityOverlay.visibility = View.GONE
         player?.pause()
-        try { menuPopup?.dismiss() } catch (_: Exception) {}; menuPopup = null
     }
     override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); releaseLocks(); player?.release(); player = null }
 
@@ -486,7 +484,6 @@ class SlideshowActivity : AppCompatActivity() {
     private fun openMorph(cardW: Int, radiusPx: Int = dp(22), build: (ImageView) -> View) {
         if (morphHost != null) return
         barHideJob?.cancel()
-        try { menuPopup?.dismiss() } catch (_: Exception) {}
         morphRadius = radiusPx.toFloat()
         val glass = ImageView(this)
         val content = build(glass)
