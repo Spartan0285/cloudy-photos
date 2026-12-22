@@ -189,4 +189,17 @@ object Glass {
         view.foreground = if (light) null
             else GlassEdgeDrawable(view.resources.displayMetrics.density, -1f, 0.5f)
     }
+
+    /**
+     * The canonical treatment for a SQUARE round icon button (back, filter, viewer back): a circle
+     * glass fill plus the pill rim glow over a photo (dark); in light mode the light circle carries its
+     * own rim so the bright glow is dropped. Use this everywhere instead of hand-setting circle_glass +
+     * GlassEdgeDrawable, so round buttons stay consistent. Pair with [glassPill] (text buttons) and
+     * [GlassToolbar] (capsule toolbars).
+     */
+    fun glassCircle(view: android.view.View, light: Boolean) {
+        view.background = circle(light)
+        view.foreground = if (light) null
+            else GlassEdgeDrawable(view.resources.displayMetrics.density, -1f, 0.5f)
+    }
 }

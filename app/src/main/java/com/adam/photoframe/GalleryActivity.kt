@@ -822,11 +822,9 @@ class GalleryActivity : AppCompatActivity() {
         // The full-screen viewer stays DARK in both themes — photos read best on dark chrome, and only
         // the browse screens follow the light/dark toggle. Back is its own circle; info + hide share
         // one glass capsule (the "unified toolbar") that morphs into the info card.
-        val d = resources.displayMetrics.density
-        b.viewerBack.background = Glass.circle(false)
-        b.viewerActions.background = Glass.capsule(dp(22).toFloat(), false)
-        b.viewerBack.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
-        b.viewerActions.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        // Dark-always chrome via the shared system: back circle (Glass.glassCircle) + the GlassToolbar
+        // capsule (viewerActions, auto-glass).
+        Glass.glassCircle(b.viewerBack, false)
         b.viewerScrim.visibility = View.VISIBLE
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {

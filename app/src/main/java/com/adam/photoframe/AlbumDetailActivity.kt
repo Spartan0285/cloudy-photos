@@ -127,15 +127,10 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.albumCount.typeface = androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold)
 
         b.root.silenceTapSounds()
-        // Same 50% glass edge glow as the widget cards, on the round toolbar buttons.
-        val glow = { GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f) }
-        b.back.foreground = glow()
-        // Filter + More live in one glass capsule (unified toolbar) — the capsule carries the fill and
-        // the rim glow, not the individual icons; themes with light/dark like the round buttons.
-        b.filterMoreBar.background = Glass.capsule(dp(22).toFloat(), light)
-        if (!light) b.filterMoreBar.foreground = glow()
-        // "Select"/"Done" is a wider-than-tall TEXT button → a PILL (not circle_glass, which is an oval
-        // and stretches). One helper sets the pill fill + matching pill glow (dark) / light pill (light).
+        // Shared toolbar system: round buttons via Glass.glassCircle, the Filter/More capsule via the
+        // GlassToolbar component, text buttons via Glass.glassPill — each owns its own glass treatment.
+        Glass.glassCircle(b.back, light)
+        b.filterMoreBar.light = light
         Glass.glassPill(b.selectBtn, light)
         b.selectBtn.setTextColor(Theme.icon(light))
         b.back.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
@@ -144,15 +139,11 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.selectBtn.setOnClickListener { toggleSelectMode() }
         b.hideSelected.setOnClickListener { applyHidden(true) }
         b.showSelected.setOnClickListener { applyHidden(false) }
-        // Light mode: swap the dark glass chrome for light glass + near-black glyphs (slideshow stays dark).
+        // Light mode: the glass treatments above already themed; just tint the glyphs dark.
         if (light) {
             val tint = android.content.res.ColorStateList.valueOf(Theme.icon(true))
-            // Back is its own circle; Filter/More sit in the capsule (themed above) so they only need
-            // their glyphs tinted dark.
-            b.back.background = Glass.circle(true); b.back.foreground = null; b.back.imageTintList = tint
+            b.back.imageTintList = tint
             b.filterChip.imageTintList = tint; b.moreBtn.imageTintList = tint
-            b.filterMoreBar.foreground = null
-            // selectBtn already themed by Glass.glassPill above (pill in both modes).
         }
 
         gridAdapter = GridAdapter()
@@ -433,11 +424,9 @@ class AlbumDetailActivity : AppCompatActivity() {
         // The full-screen viewer stays DARK in both themes — photos read best on dark chrome, and only
         // the browse screens follow the light/dark toggle. Back is its own circle; info + hide share
         // one glass capsule (the "unified toolbar") that morphs into the info card.
-        val d = resources.displayMetrics.density
-        b.viewerBack.background = Glass.circle(false)
-        b.viewerActions.background = Glass.capsule(dp(22).toFloat(), false)
-        b.viewerBack.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
-        b.viewerActions.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        // Viewer is dark-always: the back circle (Glass.glassCircle) and the GlassToolbar capsule
+        // (viewerActions, auto-glass) own their own treatment.
+        Glass.glassCircle(b.viewerBack, false)
         b.viewerScrim.visibility = View.VISIBLE
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
