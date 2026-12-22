@@ -1,58 +1,114 @@
 package com.adam.photoframe
 
+import android.app.Activity
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 
 /**
- * The frame's own dark rounded dropdown (same look as the slideshow's duration/transition menus),
- * reusable from any screen so we never fall back to a stock Android dialog/menu. Drops from [anchor].
+ * The frame's own glass dropdown, shared by every Library / Shared-Albums view so we never fall back
+ * to a stock Android menu. It MATCHES the slideshow's Wi-Fi / duration morph exactly: a dark frosted
+ * glass card that GROWS out of the [anchor] (pivoting at its top-right), with the same corner radius,
+ * row treatment (leading check slot + 20sp regular label on a [menu_row] press highlight) and the
+ * same 280ms decelerate motion — rather than a flat pop-down.
  */
 object MenuCard {
-    fun show(anchor: View, labels: List<String>, selected: Int = -1, widthDp: Int = 240, onPick: (Int) -> Unit) {
+    fun show(anchor: View, labels: List<String>, selected: Int = -1, widthDp: Int = 260, title: String? = null, onPick: (Int) -> Unit) {
         val ctx = anchor.context
+        val root = (ctx as? Activity)?.findViewById<ViewGroup>(android.R.id.content)
+            ?: (anchor.rootView as? ViewGroup) ?: return
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
         val semi = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_semibold) } catch (_: Exception) { null }
+        val reg = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_regular) } catch (_: Exception) { null }
+        val radius = dp(22).toFloat()
 
+        // Card: same frosted-glass fill + rim + radius as the slideshow morph card.
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = ContextCompat.getDrawable(context, R.drawable.menu_card)
+            background = GradientDrawable().apply {
+                setColor(0xF21F1F22.toInt()); cornerRadius = radius
+                setStroke(dp(1).coerceAtLeast(1), 0x26FFFFFF)
+            }
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
+            }
+            elevation = dp(16).toFloat()
             val p = dp(6); setPadding(p, p, p, p)
-            elevation = dp(14).toFloat()
+            alpha = 0f
         }
-        val pw = PopupWindow(card, dp(widthDp), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            elevation = dp(14).toFloat()
-            isOutsideTouchable = true
+
+        val host = FrameLayout(ctx)
+        lateinit var dismiss: () -> Unit
+        host.addView(View(ctx).apply { setOnClickListener { dismiss() } },
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        title?.let {
+            card.addView(TextView(ctx).apply {
+                text = it; setTextColor(Color.WHITE); semi?.let { f -> typeface = f }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                setPadding(dp(12), dp(8), dp(12), dp(6))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         labels.forEachIndexed { i, label ->
-            val row = TextView(ctx).apply {
-                text = label
-                setTextColor(Color.WHITE)
-                semi?.let { typeface = it }
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(13), dp(14), dp(13))
-                background = ContextCompat.getDrawable(context, R.drawable.menu_row)
+                setPadding(dp(14), dp(11), dp(16), dp(11))
+                background = ContextCompat.getDrawable(ctx, R.drawable.menu_row)
                 isSoundEffectsEnabled = false
-                if (i == selected) {
-                    setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_check, 0)
-                    compoundDrawablePadding = dp(10)
-                }
-                setOnClickListener { onPick(i); pw.dismiss() }
             }
+            row.addView(ImageView(ctx).apply {
+                if (i == selected) setImageResource(R.drawable.ic_check)
+                imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            }, LinearLayout.LayoutParams(dp(24), dp(24)))
+            row.addView(TextView(ctx).apply {
+                text = label; setTextColor(Color.WHITE); reg?.let { typeface = it }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
+            row.setOnClickListener { onPick(i); dismiss() }
             card.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        // Guard against BadTokenException if the activity is mid-finish.
-        try { pw.showAsDropDown(anchor, 0, dp(8), Gravity.END) } catch (_: Exception) {}
+
+        // Position the card just below the anchor with its right edge aligned to the anchor's.
+        val al = IntArray(2); anchor.getLocationInWindow(al)
+        val rl = IntArray(2); root.getLocationInWindow(rl)
+        val ax = al[0] - rl[0]; val ay = al[1] - rl[1]
+        val cardW = dp(widthDp)
+        host.addView(card, FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = (ax + anchor.width - cardW).coerceIn(dp(8), (root.width - cardW - dp(8)).coerceAtLeast(dp(8)))
+            topMargin = ay + anchor.height + dp(8)
+        })
+        root.addView(host, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        val ease = DecelerateInterpolator(1.4f)
+        dismiss = {
+            card.animate().scaleX(anchor.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1))
+                .scaleY(anchor.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1))
+                .alpha(0f).setDuration(180).setInterpolator(ease)
+                .withEndAction { (host.parent as? ViewGroup)?.removeView(host) }.start()
+        }
+        // Grow out of the anchor (top-right pivot), exactly like the slideshow's morph.
+        card.post {
+            card.pivotX = card.width.toFloat(); card.pivotY = 0f
+            card.scaleX = anchor.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1)
+            card.scaleY = anchor.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1)
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(280).setInterpolator(ease).start()
+        }
     }
 }

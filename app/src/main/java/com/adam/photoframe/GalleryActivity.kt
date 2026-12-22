@@ -819,24 +819,15 @@ class GalleryActivity : AppCompatActivity() {
         b.pager.adapter = viewerAdapter
         b.pager.offscreenPageLimit = 1   // preload the neighbours so swiping is instant, not black
         setupVideoControls()
-        // Theme the viewer chrome. Controls sit over photos: dark mode = dark glass + white glyphs,
-        // light mode = light glass + near-black glyphs. Back is its own circle; info + hide share one
-        // glass capsule (the "unified toolbar") that morphs into the info card.
-        val light = prefs.lightMode
+        // The full-screen viewer stays DARK in both themes — photos read best on dark chrome, and only
+        // the browse screens follow the light/dark toggle. Back is its own circle; info + hide share
+        // one glass capsule (the "unified toolbar") that morphs into the info card.
         val d = resources.displayMetrics.density
-        b.viewerBack.background = Glass.circle(light)
-        b.viewerActions.background = Glass.capsule(dp(22).toFloat(), light)
-        val iconTint = android.content.res.ColorStateList.valueOf(Theme.icon(light))
-        b.viewerBack.imageTintList = iconTint
-        b.viewerInfo.imageTintList = iconTint
-        b.viewerHide.imageTintList = iconTint
-        b.viewerCount.setTextColor(Theme.icon(light))
-        if (!light) {   // the bright rim reads on dark glass; light glass has its own dark rim
-            b.viewerBack.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
-            b.viewerActions.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
-        }
-        // The dark top scrim exists for white-on-photo legibility; not wanted in light mode.
-        b.viewerScrim.visibility = if (light) View.GONE else View.VISIBLE
+        b.viewerBack.background = Glass.circle(false)
+        b.viewerActions.background = Glass.capsule(dp(22).toFloat(), false)
+        b.viewerBack.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        b.viewerActions.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        b.viewerScrim.visibility = View.VISIBLE
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
@@ -899,7 +890,7 @@ class GalleryActivity : AppCompatActivity() {
     }
 
     private fun buildInfoCard(p: Photo) {
-        val light = prefs.lightMode
+        val light = false   // the full-screen viewer (and its info card) stays dark in both themes
         val card = b.viewerInfoCard
         card.removeAllViews()
         card.background = Glass.glow(dp(20).toFloat(), light)

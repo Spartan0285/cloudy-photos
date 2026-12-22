@@ -330,16 +330,10 @@ class AlbumDetailActivity : AppCompatActivity() {
     private fun setupViewer() {
         viewerAdapter = ViewerAdapter()
         b.pager.adapter = viewerAdapter
-        // Match the Library viewer: round glass buttons carry the same rim glow as the toolbar.
+        // Match the Library viewer: round glass buttons carry the same rim glow as the toolbar. The
+        // full-screen viewer stays dark in both themes (only the browse screens follow the toggle).
         b.viewerBack.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
         b.viewerHide.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
-        if (prefs.lightMode) {   // viewer chrome over photos: light glass + near-black glyphs, no top scrim
-            val tint = android.content.res.ColorStateList.valueOf(Theme.icon(true))
-            b.viewerBack.background = Glass.circle(true); b.viewerBack.foreground = null; b.viewerBack.imageTintList = tint
-            b.viewerHide.background = Glass.circle(true); b.viewerHide.foreground = null; b.viewerHide.setTextColor(Theme.icon(true))
-            b.viewerCount.setTextColor(Theme.icon(true))
-            b.viewerScrim.visibility = View.GONE
-        }
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
