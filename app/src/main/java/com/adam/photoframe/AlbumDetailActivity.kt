@@ -119,7 +119,11 @@ class AlbumDetailActivity : AppCompatActivity() {
         // Same 50% glass edge glow as the widget cards, on the round toolbar buttons.
         val glow = { GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f) }
         b.back.foreground = glow(); b.moreBtn.foreground = glow()
-        b.filterChip.foreground = glow(); b.selectBtn.foreground = glow()
+        b.filterChip.foreground = glow()
+        // "Select"/"Done" is a wider-than-tall TEXT button → a PILL (not circle_glass, which is an oval
+        // and stretches). One helper sets the pill fill + matching pill glow (dark) / light pill (light).
+        Glass.glassPill(b.selectBtn, light)
+        b.selectBtn.setTextColor(Theme.icon(light))
         b.back.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
         b.moreBtn.setOnClickListener { showMore() }
         b.filterChip.setOnClickListener { showFilterMenu() }
@@ -132,8 +136,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             listOf(b.back, b.moreBtn, b.filterChip).forEach {
                 it.background = Glass.circle(true); it.foreground = null; it.imageTintList = tint
             }
-            b.selectBtn.background = Glass.circle(true); b.selectBtn.foreground = null
-            b.selectBtn.setTextColor(Theme.icon(true))
+            // selectBtn already themed by Glass.glassPill above (pill in both modes).
         }
 
         gridAdapter = GridAdapter()
@@ -333,7 +336,8 @@ class AlbumDetailActivity : AppCompatActivity() {
         // Match the Library viewer: round glass buttons carry the same rim glow as the toolbar. The
         // full-screen viewer stays dark in both themes (only the browse screens follow the toggle).
         b.viewerBack.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
-        b.viewerHide.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
+        // "Hide"/"Show" is a text button → a PILL with matching glow, not an oval. Viewer is dark-only.
+        Glass.glassPill(b.viewerHide, false)
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener

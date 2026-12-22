@@ -165,4 +165,28 @@ object Glass {
         if (light) { setColor(0xCCFFFFFF.toInt()); setStroke(1, 0x1F000000) }
         else { setColor(0x80191B20.toInt()); setStroke(1, 0x33FFFFFF) }
     }
+
+    /**
+     * A true-PILL glass fill for a wider-than-tall TEXT button (Select, Hide/Show, Close) over a
+     * photo. The large radius renders as a pill at any button height — unlike [circle] / [circle_glass]
+     * (an oval), which only reads as a circle on a square view and stretches into an ellipse here.
+     */
+    fun pill(light: Boolean): android.graphics.drawable.Drawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = 1000f                                   // >= half-height ⇒ pill at any size
+        if (light) { setColor(0xCCFFFFFF.toInt()); setStroke(1, 0x1F000000) }
+        else { setColor(0xD91C1C1E.toInt()); setStroke(1, 0x26FFFFFF) }
+    }
+
+    /**
+     * Apply the canonical text-pill treatment to [view] in one call: a pill glass fill plus the pill
+     * rim glow over a photo (dark mode). In light mode the light fill carries its own rim, so the
+     * bright [GlassEdgeDrawable] glow is dropped — matching how the round icon buttons theme. Use this
+     * for every glass TEXT button so the shape/fill/glow never drift apart again.
+     */
+    fun glassPill(view: android.view.View, light: Boolean) {
+        view.background = pill(light)
+        view.foreground = if (light) null
+            else GlassEdgeDrawable(view.resources.displayMetrics.density, -1f, 0.5f)
+    }
 }

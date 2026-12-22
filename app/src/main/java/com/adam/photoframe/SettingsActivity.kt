@@ -17,7 +17,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewOutlineProvider
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -723,13 +722,21 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun ghostButton(text: String, textColor: Int = BLUE, onClick: () -> Unit) = Button(this).apply {
+    // A hand-built TextView control (not a stock Button) so it matches the app's other rows: no
+    // Material elevation / all-caps / default ripple — just the grouped fill plus a subtle highlight
+    // clipped to the rounded corners.
+    private fun ghostButton(text: String, textColor: Int = BLUE, onClick: () -> Unit) = TextView(this).apply {
         this.text = text; setTextColor(textColor); typeface = tfReg
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); isAllCaps = false
-        background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(12).toFloat() }
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+        gravity = android.view.Gravity.CENTER
+        val r = dp(12).toFloat()
+        background = GradientDrawable().apply { setColor(GROUP); cornerRadius = r }
+        val mask = GradientDrawable().apply { setColor(android.graphics.Color.WHITE); cornerRadius = r }
+        foreground = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x22FFFFFF), null, mask)
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, dp(50))
         lp.setMargins(dp(16), dp(14), dp(16), 0); layoutParams = lp
-        stateListAnimator = null
+        isClickable = true; isFocusable = true
         setOnClickListener { onClick() }
     }
 
