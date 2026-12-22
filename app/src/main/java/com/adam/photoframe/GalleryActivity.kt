@@ -60,6 +60,7 @@ class GalleryActivity : AppCompatActivity() {
     private lateinit var albumAdapter: AlbumAdapter
     private var showingAlbums = false
     private var currentMode = ViewSwitcherBar.Mode.ALL
+    private var pendingOpenPhotoId: String? = null   // deep-link: open this photo full-screen once loaded
 
     private fun applyFilter() {
         val base = when (mediaFilter) {
@@ -75,6 +76,19 @@ class GalleryActivity : AppCompatActivity() {
         viewerAdapter.notifyDataSetChanged()
         if (currentMode != ViewSwitcherBar.Mode.ALL) rebuildGroupRows()
         updateLibraryHeader()
+        maybeOpenPendingPhoto()
+    }
+
+    /** Deep-link from the Frame (double-tap a slide): open that photo full-screen once it's in the list. */
+    private fun maybeOpenPendingPhoto() {
+        val id = pendingOpenPhotoId ?: return
+        val idx = visiblePhotos.indexOfFirst { it.id == id }
+        if (idx < 0) return   // not in the loaded set yet; a later refresh may still bring it in
+        pendingOpenPhotoId = null
+        b.libraryGrid.post {
+            (b.libraryGrid.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(idx, 0)
+            openViewer(idx)
+        }
     }
 
     private val monthYearFmt by lazy { java.text.SimpleDateFormat("LLLL yyyy", java.util.Locale.getDefault()) }
@@ -105,6 +119,7 @@ class GalleryActivity : AppCompatActivity() {
     private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) }
     private val tfDispSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_display_semibold) }
     private val tfDispBold by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_display_bold) }
+    private val tfReg by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_regular) }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun coverDir() = File(cacheDir, "albumcovers")
@@ -144,6 +159,19 @@ class GalleryActivity : AppCompatActivity() {
         // render our .otf bold face, so the title came out at the system default (not bold).
         b.galleryTitle.typeface = tfDispBold
         b.galleryCount.typeface = tfSemi   // bold subheading (XML fontFamily won't load the .otf)
+        // Light/dark: the Library, Albums grid and the viewer's letterbox backdrop follow the manual
+        // toggle (the slideshow stays dark). Viewer controls stay glass/white — they sit over photos.
+        val light = prefs.lightMode
+        b.root.setBackgroundColor(Theme.bg(light))
+        b.galleryTitle.setTextColor(Theme.label(light))
+        b.galleryCount.setTextColor(Theme.label(light))
+        b.viewer.setBackgroundColor(Theme.bg(light))
+        if (light) {
+            // A dark top scrim would fight the now-black title; use a light one so the title stays
+            // legible as photos scroll beneath it.
+            b.headerScrim.background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Theme.bg(true), 0x00F2F2F7))
+        }
         photoAdapter = PhotoAdapter()
         b.libraryGrid.layoutManager = GridLayoutManager(this, 5)
         b.libraryGrid.addItemDecoration(SpacingDecoration(dp(3)))
@@ -180,7 +208,8 @@ class GalleryActivity : AppCompatActivity() {
         setupViewer()
         b.filterChip.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)   // 50% glass edge glow
         b.filterChip.setOnClickListener { showFilterMenu() }
-        selectTab(intent.getBooleanExtra(EXTRA_ALBUMS, false))
+        pendingOpenPhotoId = intent.getStringExtra(EXTRA_OPEN_PHOTO_ID)
+        selectTab(intent.getBooleanExtra(EXTRA_ALBUMS, false) && pendingOpenPhotoId == null)
         // Shared condensed→fan-out tab bar: Frame returns to the slideshow; Library/Albums switch here.
         b.frameTabs.bind(if (showingAlbums) FrameTabsView.Tab.ALBUMS else FrameTabsView.Tab.LIBRARY) { tab ->
             when (tab) {
@@ -509,7 +538,7 @@ class GalleryActivity : AppCompatActivity() {
             if (viewType == 0) {
                 val tv = TextView(parent.context).apply {
                     typeface = tfDispBold
-                    setTextColor(Color.WHITE)
+                    setTextColor(Theme.label(prefs.lightMode))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
                     includeFontPadding = false
                     setPadding(dp(4), dp(18), dp(4), dp(10))
@@ -582,7 +611,7 @@ class GalleryActivity : AppCompatActivity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val cover = SquareFrameLayout(parent.context).apply {
                 layoutParams = RecyclerView.LayoutParams(RecyclerView.LayoutParams.MATCH_PARENT, RecyclerView.LayoutParams.WRAP_CONTENT)
-                background = GradientDrawable().apply { setColor(0xFF1C1C1E.toInt()); cornerRadius = dp(20).toFloat() }
+                background = GradientDrawable().apply { setColor(Theme.card(prefs.lightMode)); cornerRadius = dp(20).toFloat() }
                 clipToOutline = true
                 outlineProvider = object : ViewOutlineProvider() {
                     override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, dp(20).toFloat())
@@ -777,6 +806,11 @@ class GalleryActivity : AppCompatActivity() {
         b.pager.adapter = viewerAdapter
         b.pager.offscreenPageLimit = 1   // preload the neighbours so swiping is instant, not black
         setupVideoControls()
+        // Round glass buttons with the same rim glow as the main toolbar (each view needs its own instance).
+        val d = resources.displayMetrics.density
+        b.viewerBack.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        b.viewerHide.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        b.viewerInfo.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
@@ -784,13 +818,96 @@ class GalleryActivity : AppCompatActivity() {
             updateViewerHideLabel()
             photoAdapter.notifyItemChanged(b.pager.currentItem)
         }
+        b.viewerInfo.setOnClickListener { toggleInfoCard() }
+        b.viewerInfoScrim.setOnClickListener { hideInfoCard() }
         b.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
+                hideInfoCard()   // the card is about the photo we're leaving
                 updateViewerChrome(); idle.reset()
                 // Views may not be laid out yet right after setCurrentItem; post so the VH exists.
                 b.pager.post { syncVideoForPage(position) }
             }
         })
+    }
+
+    // ---------------- Photo-info card (i button) ----------------
+
+    private val infoDateFmt by lazy { java.text.SimpleDateFormat("MMM d, yyyy 'at' h:mm a", java.util.Locale.getDefault()) }
+
+    private fun toggleInfoCard() {
+        if (b.viewerInfoCard.visibility == View.VISIBLE) hideInfoCard() else showInfoCard()
+    }
+
+    private fun showInfoCard() {
+        val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return
+        buildInfoCard(p)
+        b.viewerInfoScrim.visibility = View.VISIBLE
+        val card = b.viewerInfoCard
+        card.visibility = View.VISIBLE
+        card.scaleX = 0.7f; card.scaleY = 0.7f; card.alpha = 0f
+        // Grow from the top-right corner, toward the i button, once we know the measured width.
+        card.post {
+            card.pivotX = card.width.toFloat(); card.pivotY = 0f
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200)
+                .setInterpolator(zoomEase).start()
+        }
+    }
+
+    private fun hideInfoCard() {
+        val card = b.viewerInfoCard
+        if (card.visibility != View.VISIBLE) return
+        b.viewerInfoScrim.visibility = View.GONE
+        card.animate().scaleX(0.7f).scaleY(0.7f).alpha(0f).setDuration(140)
+            .withEndAction { card.visibility = View.GONE }.start()
+    }
+
+    private fun buildInfoCard(p: Photo) {
+        val card = b.viewerInfoCard
+        card.removeAllViews()
+        card.background = Glass.glow(dp(18).toFloat())
+        var any = false
+        if (p.dateTaken > 0L) { addInfoRow(card, "DATE TAKEN", infoDateFmt.format(java.util.Date(p.dateTaken))); any = true }
+        tryExifModel(p)?.let { addInfoRow(card, "CAMERA", it); any = true }
+        p.source.takeIf { it.isNotBlank() && !it.equals("Default", true) }
+            ?.let { addInfoRow(card, "SHARED ALBUM", it); any = true }
+        if (!any) addInfoRow(card, "", "No details available")
+    }
+
+    private fun addInfoRow(card: ViewGroup, label: String, value: String) {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) }
+        }
+        if (label.isNotEmpty()) col.addView(TextView(this).apply {
+            text = label; setTextColor(0xFF9A9AA0.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = tfSemi; letterSpacing = 0.06f; includeFontPadding = false
+        })
+        col.addView(TextView(this).apply {
+            text = value; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = tfReg; includeFontPadding = false
+            setPadding(0, if (label.isEmpty()) 0 else dp(2), 0, 0)
+        })
+        card.addView(col)
+    }
+
+    /** Best-effort camera make/model from EXIF. Only local (content:/file:) URIs are read; remote
+     *  iCloud photos usually have EXIF stripped, so this returns null and the row is omitted. */
+    private fun tryExifModel(p: Photo): String? {
+        val uriStr = p.fallbackUri ?: p.uri
+        if (!uriStr.startsWith("content:") && !uriStr.startsWith("file:")) return null
+        return try {
+            contentResolver.openInputStream(android.net.Uri.parse(uriStr))?.use { ins ->
+                val exif = android.media.ExifInterface(ins)
+                val make = exif.getAttribute(android.media.ExifInterface.TAG_MAKE)?.trim()
+                val model = exif.getAttribute(android.media.ExifInterface.TAG_MODEL)?.trim()
+                when {
+                    !model.isNullOrEmpty() && !make.isNullOrEmpty() && !model.startsWith(make, true) -> "$make $model"
+                    !model.isNullOrEmpty() -> model
+                    !make.isNullOrEmpty() -> make
+                    else -> null
+                }
+            }
+        } catch (t: Throwable) { null }
     }
 
     // ---------------- Zoom transition (thumbnail ⇄ full-screen, Apple-style) ----------------
@@ -923,6 +1040,7 @@ class GalleryActivity : AppCompatActivity() {
     }
 
     private fun closeViewer() {
+        hideInfoCard()
         detachVideo()
         val cur = b.pager.currentItem
         val dr = currentViewerImage() ?: zoomDrawable
@@ -1026,6 +1144,7 @@ class GalleryActivity : AppCompatActivity() {
 
     private fun toggleViewerBars() {
         val show = b.viewerBar.visibility != View.VISIBLE
+        if (!show) hideInfoCard()   // hiding the chrome dismisses the info card too
         val a = if (show) 1f else 0f
         if (show) { b.viewerBar.visibility = View.VISIBLE; b.viewerScrim.visibility = View.VISIBLE }
         b.viewerBar.animate().alpha(a).setDuration(180).withEndAction {
@@ -1052,6 +1171,8 @@ class GalleryActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_ALBUMS = "albums"
+        /** Launch the Library and open this photo id full-screen (e.g. double-tapping a Frame slide). */
+        const val EXTRA_OPEN_PHOTO_ID = "open_photo_id"
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }

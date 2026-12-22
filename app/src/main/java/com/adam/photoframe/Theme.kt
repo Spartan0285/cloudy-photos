@@ -1,0 +1,22 @@
+package com.adam.photoframe
+
+import android.graphics.Color
+
+/**
+ * Shared light/dark palette for the Library, Shared Albums, album detail and the full-screen
+ * photo viewer, driven by the manual `prefs.lightMode` toggle (the same values the Settings
+ * screen uses). The always-on slideshow deliberately stays dark regardless of this, so photos
+ * pop — only the browse/manage surfaces follow the toggle.
+ */
+object Theme {
+    /** Screen background. */
+    fun bg(light: Boolean) = if (light) 0xFFF2F2F7.toInt() else Color.BLACK
+    /** Grouped card / row background. */
+    fun card(light: Boolean) = if (light) 0xFFFFFFFF.toInt() else 0xFF1C1C1E.toInt()
+    /** Primary text / icon tint. */
+    fun label(light: Boolean) = if (light) Color.BLACK else Color.WHITE
+    /** Secondary text. */
+    fun subtle(light: Boolean) = 0xFF8E8E93.toInt()
+    /** Hairline separators. */
+    fun separator(light: Boolean) = if (light) 0x1A000000 else 0x1AFFFFFF
+}

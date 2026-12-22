@@ -66,6 +66,12 @@ class SlideshowActivity : AppCompatActivity() {
     private var weatherJob: Job? = null
     private var player: ExoPlayer? = null
 
+    // Per-moment mute override for the current video. Videos play muted by default; the toolbar mute
+    // button toggles this while a clip is on screen. Reset to muted whenever a new clip starts.
+    private var videoMuted = true
+    // The id of the photo/video currently on screen, for the double-tap "open in Library" gesture.
+    @Volatile private var currentPhotoId: String? = null
+
     // Night dimming: wake to full brightness on a tap, re-dim 3 min after the last interaction.
     private var lastInteraction = 0L
     private val wakeMs = 3 * 60_000L
@@ -79,8 +85,15 @@ class SlideshowActivity : AppCompatActivity() {
     private val gestureDetector by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
+            // onSingleTapConfirmed (not onSingleTapUp) so a double-tap doesn't also toggle the chrome:
+            // a single tap still reveals it (after the brief double-tap window), preserving behavior.
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 if (prefs.clockHideUntilTap) revealClock() else showTopBar(); return true
+            }
+            // Double-tap a photo → open that exact photo full-screen in the Library (quick way to e.g.
+            // hide a photo you just saw on the frame). Ignored while a morph card / dialog is open.
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (morphHost == null) openCurrentInLibrary(); return true
             }
             override fun onLongPress(e: MotionEvent) { showTopBar() }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
@@ -183,6 +196,7 @@ class SlideshowActivity : AppCompatActivity() {
         // Same glass edge glow as the widget cards, at 50%, on the round chrome buttons.
         b.settingsWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
         b.playPauseWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
+        b.muteWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)   // mute (video only)
         b.quickWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)   // duration/transition/brightness pill
         // Shared condensed→fan-out tab bar. On the Frame screen, picking Frame just hides chrome.
         b.frameTabs.bind(FrameTabsView.Tab.FRAME) { tab ->
@@ -203,6 +217,7 @@ class SlideshowActivity : AppCompatActivity() {
         b.wifiSignal.isSoundEffectsEnabled = false
         b.wifiSignal.setOnClickListener { showWifiCard() }
         b.btnPlayPause.setOnClickListener { togglePlayPause() }
+        b.btnMute.setOnClickListener { toggleMute() }
         b.hintAdd.setOnClickListener { openAddAlbum() }
         clipRound(b.newBannerThumb, dp(12))
         b.newBanner.setOnClickListener { it.visibility = View.GONE; openGallery(false) }
@@ -350,7 +365,7 @@ class SlideshowActivity : AppCompatActivity() {
      *  overlaps the gear. */
     private fun applyChromeScale() {
         val s = 1f + (66f / 48f - 1f) * tabProgress
-        for (w in listOf(b.settingsWrap, b.playPauseWrap)) {
+        for (w in listOf(b.settingsWrap, b.playPauseWrap, b.muteWrap)) {
             if (w.width == 0) continue
             w.pivotX = w.width / 2f
             w.pivotY = w.height.toFloat()
@@ -361,10 +376,13 @@ class SlideshowActivity : AppCompatActivity() {
     private fun updatePlayPauseChrome() {
         val onVideo = b.playerView.visibility == View.VISIBLE && player?.currentMediaItem != null
         b.playPauseWrap.visibility = if (onVideo) View.VISIBLE else View.GONE
-        if (onVideo) b.playPauseWrap.post { applyChromeScale() }
+        // The mute button lives (and is glassed) only while a video is on screen; hidden for photos.
+        b.muteWrap.visibility = if (onVideo) View.VISIBLE else View.GONE
+        if (onVideo) { b.playPauseWrap.post { applyChromeScale() }; b.muteWrap.post { applyChromeScale() } }
         if (onVideo) b.btnPlayPause.setImageResource(
             if (player?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play
         )
+        if (onVideo) updateMuteIcon()
     }
 
     private fun togglePlayPause() {
@@ -372,6 +390,21 @@ class SlideshowActivity : AppCompatActivity() {
         if (p.isPlaying) p.pause() else p.play()
         b.btnPlayPause.setImageResource(if (p.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
         // keep the chrome up a bit longer after an interaction
+        barHideJob?.cancel()
+        barHideJob = lifecycleScope.launch { delay(45_000); hideTopBar() }
+    }
+
+    /** Speaker-off (muted) vs speaker-high (unmuted), reflecting the current override. */
+    private fun updateMuteIcon() =
+        b.btnMute.setImageResource(if (videoMuted) R.drawable.ic_volume_off else R.drawable.ic_volume_high)
+
+    /** Toggle audio on the CURRENT video only: unmute raises the player volume to full, mute drops it
+     *  to 0. A per-moment override so the user can hear a clip they like; the next clip starts muted. */
+    private fun toggleMute() {
+        val p = player ?: return
+        videoMuted = !videoMuted
+        p.volume = if (videoMuted) 0f else 1f
+        updateMuteIcon()
         barHideJob?.cancel()
         barHideJob = lifecycleScope.launch { delay(45_000); hideTopBar() }
     }
@@ -408,13 +441,14 @@ class SlideshowActivity : AppCompatActivity() {
         // Settings is a 48dp circle (matches the condensed tab bar height): half-height radius = full circle.
         Glass.apply(b.settingsGlass, glassBackdrop, dp(24).toFloat())
         if (b.playPauseWrap.visibility == View.VISIBLE) Glass.apply(b.playPauseGlass, glassBackdrop, dp(24).toFloat())
+        if (b.muteWrap.visibility == View.VISIBLE) Glass.apply(b.muteGlass, glassBackdrop, dp(24).toFloat())
         // The pills are wrap_content, so a match_parent glass layer measures to 0 there:
         // size each glass layer to its content and use a half-height radius for a TRUE pill.
         glassOverContent(b.quickGlass, b.quickBar)
         // An open morph card (Wi-Fi picker, dropdown, brightness) re-refracts with the moving slides.
         morphGlass?.let { Glass.apply(it, glassBackdrop, morphRadius); if (fade) dissolveGlass(it) }
         // The tab bar is now the self-contained FrameTabsView with its own capsule background.
-        if (fade) dissolveGlass(b.settingsGlass, b.playPauseGlass, b.quickGlass)
+        if (fade) dissolveGlass(b.settingsGlass, b.playPauseGlass, b.muteGlass, b.quickGlass)
     }
 
     /** Soft dissolve for the glass layers when the backdrop changes: drop to partial opacity and ease
@@ -821,6 +855,17 @@ class SlideshowActivity : AppCompatActivity() {
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)   // no screen-switch animation
     }
 
+    /** Double-tap gesture: open the currently-shown photo full-screen in the Library's viewer, via
+     *  GalleryActivity.EXTRA_OPEN_PHOTO_ID (handy for quickly hiding a photo you just saw). */
+    private fun openCurrentInLibrary() {
+        val id = currentPhotoId ?: return
+        try {
+            startActivity(Intent(this, GalleryActivity::class.java).putExtra(GalleryActivity.EXTRA_OPEN_PHOTO_ID, id))
+            @Suppress("DEPRECATION") overridePendingTransition(0, 0)
+            Log.d("Slideshow", "double-tap open in Library: $id")
+        } catch (t: Throwable) { Log.w("Slideshow", "open in Library failed", t) }
+    }
+
     private fun openWidgets() {
         startActivity(Intent(this, WidgetsActivity::class.java))
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)
@@ -1085,6 +1130,7 @@ class SlideshowActivity : AppCompatActivity() {
             }
             applyInfo(items[0])   // caption comes from the primary photo
             prefs.lastFrameId = items[0].id   // Widgets screen uses the last shown photo as its backdrop
+            currentPhotoId = items[0].id      // double-tap opens this exact photo in the Library
             startActivityOverlay(items)
             if (topBarUp) applyChromeGlass(fade = true)
         }
@@ -1187,6 +1233,7 @@ class SlideshowActivity : AppCompatActivity() {
             b.playerView.resizeMode = if (photoFits(photo, portraitScreen))
                 androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+            videoMuted = true   // each new clip starts muted; the toolbar button can unmute it
             p.volume = 0f
             p.repeatMode = Player.REPEAT_MODE_OFF
             p.setMediaItem(MediaItem.fromUri(photo.videoUrl!!))
@@ -1194,6 +1241,7 @@ class SlideshowActivity : AppCompatActivity() {
             p.playWhenReady = true
 
             applyInfo(photo)
+            currentPhotoId = photo.id   // double-tap opens this exact clip in the Library
             startActivityOverlay(listOf(photo))
         }
         // Hold the outgoing photo until the clip has actually buffered + drawn its first frame, then

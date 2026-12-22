@@ -202,6 +202,9 @@ class Prefs(context: Context) {
         get() = sp.getStringSet(KEY_HIDDEN, emptySet())!!.toSet()
         set(v) = sp.edit().putStringSet(KEY_HIDDEN, v).apply()
 
+    /** Wipe every stored preference so the app returns to its first-run defaults. */
+    fun clearAll() = sp.edit().clear().apply()
+
     fun isHidden(id: String) = hiddenPhotos.contains(id)
 
     fun setHidden(id: String, hidden: Boolean) {

@@ -229,7 +229,7 @@ class SettingsActivity : AppCompatActivity() {
                 if (on != prefs.lightMode) { prefs.lightMode = on; recreate() }
             }
         }
-        c.addView(footnote("Light mode themes the Settings screen. The slideshow and Library stay dark so photos pop."))
+        c.addView(footnote("Light mode themes Settings and the Library. The slideshow stays dark so photos pop."))
 
         // SLIDESHOW
         slideshowHeader = header("Slideshow").also { c.addView(it) }
@@ -327,6 +327,71 @@ class SettingsActivity : AppCompatActivity() {
             try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
             catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
         })
+
+        // DEVICE — reset, restart, power off (restart/power off need root on the frame).
+        c.addView(header("Device"))
+        c.addView(ghostButton("Restart Frame") { confirmRestart() })
+        c.addView(ghostButton("Power Off") { confirmPowerOff() })
+        c.addView(ghostButton("Reset Cloudy Photos", RED) { confirmReset() })
+        c.addView(footnote("Restart and Power Off control the frame itself. Reset erases everything and " +
+            "returns Cloudy to a fresh setup."))
+    }
+
+    // ---------------- Device actions ----------------
+
+    /** Clears every stored preference and relaunches the app at its entry screen (SlideshowActivity),
+     *  clearing the back stack so Cloudy reloads from first-run defaults. */
+    private fun confirmReset() {
+        AlertDialog.Builder(this)
+            .setTitle("Reset Cloudy Photos?")
+            .setMessage("This removes ALL albums, settings and hidden-photo choices and returns the frame " +
+                "to a fresh setup. This can\u2019t be undone.")
+            .setPositiveButton("Reset") { _, _ ->
+                prefs.clearAll()
+                val i = Intent(this, SlideshowActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                startActivity(i)
+                finishAffinity()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmRestart() {
+        AlertDialog.Builder(this)
+            .setTitle("Restart the frame?")
+            .setMessage("The frame will turn off and come back on in a moment.")
+            .setPositiveButton("Restart") { _, _ -> rootExec("reboot") }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmPowerOff() {
+        AlertDialog.Builder(this)
+            .setTitle("Power off the frame?")
+            .setMessage("The frame will turn off. You\u2019ll need to unplug and replug it, or use the power " +
+                "button, to turn it back on.")
+            .setPositiveButton("Power Off") { _, _ -> rootExec("reboot", "-p") }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Runs a root command on the frame off the main thread, AOSP `su 0 <cmd>` form (same approach as
+     *  [WifiController]), falling back to `su root` / `su -c`. */
+    private fun rootExec(vararg cmd: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val forms = listOf(
+                listOf("su", "0") + cmd,
+                listOf("su", "root") + cmd,
+                listOf("su", "-c", cmd.joinToString(" "))
+            )
+            for (full in forms) {
+                try {
+                    val p = ProcessBuilder(full).redirectErrorStream(true).start()
+                    if (p.waitFor() == 0) break
+                } catch (_: Exception) { /* try next form */ }
+            }
+        }
     }
 
     private fun header(text: String) = TextView(this).apply {
@@ -616,8 +681,8 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun ghostButton(text: String, onClick: () -> Unit) = Button(this).apply {
-        this.text = text; setTextColor(BLUE); typeface = tfReg
+    private fun ghostButton(text: String, textColor: Int = BLUE, onClick: () -> Unit) = Button(this).apply {
+        this.text = text; setTextColor(textColor); typeface = tfReg
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); isAllCaps = false
         background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(12).toFloat() }
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, dp(50))

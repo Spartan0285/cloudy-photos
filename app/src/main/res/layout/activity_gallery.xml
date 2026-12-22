@@ -45,6 +45,7 @@
 
     <!-- Top scrim so the title/subheading stay legible as photos scroll beneath them -->
     <View
+        android:id="@+id/headerScrim"
         android:layout_width="match_parent"
         android:layout_height="118dp"
         android:layout_gravity="top"
@@ -218,6 +219,7 @@
                 android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:padding="10dp"
+                android:background="@drawable/circle_glass"
                 android:src="@drawable/ic_chevron_left"
                 android:contentDescription="Back" />
             <TextView
@@ -231,13 +233,45 @@
                 android:fontFamily="@font/sf_pro_text_semibold"
                 android:text="" />
             <ImageView
+                android:id="@+id/viewerInfo"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginEnd="12dp"
+                android:padding="11dp"
+                android:background="@drawable/circle_glass"
+                android:src="@drawable/ic_info"
+                android:contentDescription="Photo info" />
+            <ImageView
                 android:id="@+id/viewerHide"
                 android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:padding="10dp"
+                android:background="@drawable/circle_glass"
                 android:src="@drawable/ic_eye_slash"
                 android:contentDescription="Hide or show this photo" />
         </LinearLayout>
+
+        <!-- Tap-catcher + photo-info card (date taken / camera / source album); morphs in from the i button -->
+        <View
+            android:id="@+id/viewerInfoScrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/viewerInfoCard"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="66dp"
+            android:layout_marginEnd="20dp"
+            android:minWidth="224dp"
+            android:orientation="vertical"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:paddingTop="16dp"
+            android:paddingBottom="8dp"
+            android:visibility="gone" />
     </FrameLayout>
 
 </FrameLayout>

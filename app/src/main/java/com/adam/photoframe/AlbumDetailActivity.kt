@@ -101,6 +101,14 @@ class AlbumDetailActivity : AppCompatActivity() {
         prefs = Prefs(this)
         goImmersive()
 
+        // Light/dark: album grid + viewer letterbox follow the manual toggle; viewer controls stay
+        // glass/white over photos. (The slideshow itself stays dark.)
+        val light = prefs.lightMode
+        b.root.setBackgroundColor(Theme.bg(light))
+        b.albumTitle.setTextColor(Theme.label(light))
+        b.albumCount.setTextColor(Theme.label(light))
+        b.viewer.setBackgroundColor(Theme.bg(light))
+
         link = intent.getStringExtra(EXTRA_LINK) ?: ""
         b.albumTitle.text = intent.getStringExtra(EXTRA_NAME) ?: "Album"
         // Bold display face set programmatically — XML fontFamily doesn't reliably render the .otf bold.
@@ -313,6 +321,9 @@ class AlbumDetailActivity : AppCompatActivity() {
     private fun setupViewer() {
         viewerAdapter = ViewerAdapter()
         b.pager.adapter = viewerAdapter
+        // Match the Library viewer: round glass buttons carry the same rim glow as the toolbar.
+        b.viewerBack.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
+        b.viewerHide.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener

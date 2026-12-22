@@ -313,13 +313,14 @@
             android:layout_marginStart="24dp"
             android:layout_marginBottom="26dp" />
 
-        <!-- bottom-right play/pause (liquid glass) — only shown while a video is playing -->
+        <!-- bottom-right play/pause (liquid glass) — only shown while a video is playing.
+             Order from the right edge: settings (24dp), mute (96dp), play/pause (168dp). -->
         <FrameLayout
             android:id="@+id/playPauseWrap"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:layout_gravity="bottom|end"
-            android:layout_marginEnd="96dp"
+            android:layout_marginEnd="168dp"
             android:layout_marginBottom="26dp"
             android:visibility="gone">
 
@@ -336,6 +337,32 @@
                 android:padding="14dp"
                 android:src="@drawable/ic_pause"
                 android:contentDescription="Play or pause the video" />
+        </FrameLayout>
+
+        <!-- bottom-right mute/unmute (liquid glass) — only shown while a video is playing. Sits
+             to the RIGHT of play/pause and to the LEFT of settings. Default muted. -->
+        <FrameLayout
+            android:id="@+id/muteWrap"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="96dp"
+            android:layout_marginBottom="26dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/muteGlass"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null" />
+
+            <ImageView
+                android:id="@+id/btnMute"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:padding="14dp"
+                android:src="@drawable/ic_volume_off"
+                android:contentDescription="Mute or unmute the video" />
         </FrameLayout>
 
         <!-- bottom-right settings (liquid glass) -->
