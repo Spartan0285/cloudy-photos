@@ -17,6 +17,19 @@
         android:clipToPadding="false"
         android:scrollbars="none" />
 
+    <!-- Months / Years grouped view (section headers + bento); swapped in for libraryGrid -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/groupedGrid"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:paddingTop="104dp"
+        android:paddingBottom="112dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:clipToPadding="false"
+        android:scrollbars="none"
+        android:visibility="gone" />
+
     <!-- Shared Albums: cards + add tile -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/albumsGrid"
@@ -84,6 +97,15 @@
         android:contentDescription="Filter"
         android:visibility="gone" />
 
+    <!-- Centered Years / Months / All switcher (Library only; shows when the main bar is condensed) -->
+    <com.adam.photoframe.ViewSwitcherBar
+        android:id="@+id/viewSwitcher"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="26dp"
+        android:visibility="gone" />
+
     <!-- Bottom-left tab bar: shared condensed→fan-out component -->
     <com.adam.photoframe.FrameTabsView
         android:id="@+id/frameTabs"
@@ -131,6 +153,56 @@
             android:visibility="gone"
             android:text="" />
 
+        <!-- Liquid-glass video controls: play/pause, scrubber, mute (shown only for video pages) -->
+        <LinearLayout
+            android:id="@+id/videoControls"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@drawable/tabbar_capsule"
+            android:layout_marginStart="20dp"
+            android:layout_marginEnd="20dp"
+            android:layout_marginBottom="40dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:visibility="gone">
+            <ImageView
+                android:id="@+id/btnVideoPlay"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:padding="9dp"
+                android:src="@drawable/ic_pause"
+                android:tint="@color/white"
+                android:contentDescription="Play or pause" />
+            <SeekBar
+                android:id="@+id/videoSeek"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_marginEnd="10dp"
+                android:paddingTop="12dp"
+                android:paddingBottom="12dp"
+                android:progressDrawable="@drawable/video_seek"
+                android:splitTrack="false"
+                android:thumb="@null"
+                android:thumbOffset="0dp"
+                android:maxHeight="6dp"
+                android:minHeight="6dp" />
+            <ImageView
+                android:id="@+id/btnVideoMute"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:padding="9dp"
+                android:src="@drawable/ic_volume_off"
+                android:tint="@color/white"
+                android:contentDescription="Mute or unmute" />
+        </LinearLayout>
+
         <LinearLayout
             android:id="@+id/viewerBar"
             android:layout_width="match_parent"
@@ -158,16 +230,13 @@
                 android:textSize="16sp"
                 android:fontFamily="@font/sf_pro_text_semibold"
                 android:text="" />
-            <TextView
+            <ImageView
                 android:id="@+id/viewerHide"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Hide"
-                android:textColor="@color/white"
-                android:textSize="16sp"
-                android:fontFamily="@font/sf_pro_text_semibold"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="6dp" />
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:padding="10dp"
+                android:src="@drawable/ic_eye_slash"
+                android:contentDescription="Hide or show this photo" />
         </LinearLayout>
     </FrameLayout>
 

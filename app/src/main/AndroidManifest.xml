@@ -61,6 +61,13 @@
             android:theme="@style/Theme.PhotoFrame.Fullscreen" />
 
         <activity
+            android:name=".WidgetsActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.PhotoFrame.Fullscreen" />
+
+        <activity
             android:name=".SoftwareUpdateActivity"
             android:exported="false"
             android:screenOrientation="fullSensor"

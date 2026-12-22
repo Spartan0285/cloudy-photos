@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
  * stretch of no interaction, so the device always drifts back to showing photos. Reset on every
  * touch; cancelled while the screen isn't resumed.
  */
-class IdleReturn(private val activity: AppCompatActivity, private val timeoutMs: Long = 30_000L) {
+class IdleReturn(private val activity: AppCompatActivity, private val timeoutMs: Long = 120_000L) {
     private var job: Job? = null
 
     fun reset() {

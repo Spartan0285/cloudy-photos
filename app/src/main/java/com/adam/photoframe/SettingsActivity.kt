@@ -68,6 +68,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var transitionSp: Spinner
     private lateinit var clockPosSp: Spinner
     private lateinit var lightSw: IosSwitch
+    private lateinit var nightDimSw: IosSwitch
     private lateinit var shuffleSw: IosSwitch
     private lateinit var blurSw: IosSwitch
     private lateinit var playVideosSw: IosSwitch
@@ -201,10 +202,11 @@ class SettingsActivity : AppCompatActivity() {
         nightStartH = prefs.nightStartHour; nightStartM = prefs.nightStartMinute
         nightEndH = prefs.nightEndHour; nightEndM = prefs.nightEndMinute
         groupOf(c).let { g ->
+            nightDimSw = switchRow(g, "Night dimming", prefs.nightDimEnabled)
             timeRow(g, "Dim from", { nightStartH to nightStartM }) { h, m -> nightStartH = h; nightStartM = m }
             timeRow(g, "Until", { nightEndH to nightEndM }) { h, m -> nightEndH = h; nightEndM = m }
         }
-        c.addView(footnote("The screen dims overnight between these times."))
+        c.addView(footnote("Dims the screen overnight between these times. A tap wakes it to full brightness for a few minutes."))
 
         // LOCAL PHOTOS
         c.addView(header("Local photo folders"))
@@ -227,7 +229,8 @@ class SettingsActivity : AppCompatActivity() {
         groupOf(c).let { g -> storageRow(g) }
         c.addView(footnote("Photos you\u2019ve opened are kept on the frame so they load instantly and " +
             "work offline. If the frame runs low on space, Cloudy stops caching and streams photos " +
-            "instead. An installed SD card is used for the cache automatically."))
+            "instead. An installed SD card is used for the cache automatically. Rebuild re-downloads " +
+            "everything from your albums if a photo ever shows wrong."))
 
         // UPDATES — a single row that opens the iOS-style Software Update screen.
         c.addView(header("Updates"))
@@ -449,6 +452,12 @@ class SettingsActivity : AppCompatActivity() {
         col.addView(storageSub)
         row.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         row.addView(TextView(this).apply {
+            text = "Rebuild"; setTextColor(BLUE); typeface = tfSemi
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); includeFontPadding = false
+            setPadding(dp(10), dp(8), dp(10), dp(8)); isClickable = true
+            setOnClickListener { confirmRebuildLibrary() }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.CENTER_VERTICAL })
+        row.addView(TextView(this).apply {
             text = "Clear"; setTextColor(BLUE); typeface = tfSemi
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); includeFontPadding = false
             setPadding(dp(10), dp(8), dp(2), dp(8)); isClickable = true
@@ -481,6 +490,31 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     withContext(Dispatchers.IO) { Storage.clearCache(applicationContext) }
                     Toast.makeText(this@SettingsActivity, "Photo cache cleared", Toast.LENGTH_SHORT).show()
+                    refreshStorageRow()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Full reset: clears cached photos AND the stored photo lists, forcing a fresh fetch from the
+     *  shared albums. Fixes display glitches caused by stale cached metadata (e.g. wrong orientation,
+     *  a video mislabeled as a photo). Heavier than Clear — everything re-downloads. */
+    private fun confirmRebuildLibrary() {
+        AlertDialog.Builder(this)
+            .setTitle("Rebuild library?")
+            .setMessage("Clears all cached photos and photo lists, then re-downloads everything from " +
+                "your shared albums. Use this if photos show wrong (e.g. wrong orientation). It may take " +
+                "a minute over Wi-Fi.")
+            .setPositiveButton("Rebuild") { _, _ ->
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        Storage.clearCache(applicationContext)
+                        AlbumCache.clearAll(applicationContext)
+                        runCatching { java.io.File(applicationContext.filesDir, "playlist_cache.json").delete() }
+                    }
+                    Toast.makeText(this@SettingsActivity, "Rebuilding library\u2026 photos will reload",
+                        Toast.LENGTH_LONG).show()
                     refreshStorageRow()
                 }
             }
@@ -669,6 +703,7 @@ class SettingsActivity : AppCompatActivity() {
         prefs.clockHideUntilTap = hideClockSw.isChecked
         prefs.showWeather = weatherSw.isChecked
         prefs.useFahrenheit = fahrenheitSw.isChecked
+        prefs.nightDimEnabled = nightDimSw.isChecked
         prefs.nightStartHour = nightStartH; prefs.nightStartMinute = nightStartM
         prefs.nightEndHour = nightEndH; prefs.nightEndMinute = nightEndM
 

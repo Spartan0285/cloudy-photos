@@ -109,6 +109,11 @@ class Prefs(context: Context) {
         get() = java.lang.Double.longBitsToDouble(sp.getLong(KEY_LON, 0L)).let { if (it == 0.0) Double.NaN else it }
         set(v) = sp.edit().putLong(KEY_LON, java.lang.Double.doubleToRawLongBits(v)).apply()
 
+    /** Master switch for night dimming. */
+    var nightDimEnabled: Boolean
+        get() = sp.getBoolean(KEY_NIGHT_DIM_ON, true)
+        set(v) = sp.edit().putBoolean(KEY_NIGHT_DIM_ON, v).apply()
+
     /** Night dim: dim the screen between these hours (24h). -1 disables. */
     var nightStartHour: Int
         get() = sp.getInt(KEY_NIGHT_START, 22)
@@ -192,6 +197,55 @@ class Prefs(context: Context) {
         hiddenPhotos = cur
     }
 
+    // ---------------- Widgets dashboard ----------------
+    var widgetStock: String
+        get() = sp.getString(KEY_W_STOCK, "AAPL")!!
+        set(v) = sp.edit().putString(KEY_W_STOCK, v).apply()
+    /** Weather widget location (US ZIP or city). Blank → reuse the frame's weather location. */
+    var widgetZip: String
+        get() = sp.getString(KEY_W_ZIP, "")!!
+        set(v) = sp.edit().putString(KEY_W_ZIP, v).apply()
+    var widgetTeamId: Int
+        get() = sp.getInt(KEY_W_TEAM, 147)
+        set(v) = sp.edit().putInt(KEY_W_TEAM, v).apply()
+    var widgetTeamName: String
+        get() = sp.getString(KEY_W_TEAMNAME, "Yankees")!!
+        set(v) = sp.edit().putString(KEY_W_TEAMNAME, v).apply()
+    var widgetCity: String
+        get() = sp.getString(KEY_W_CITY, "London")!!
+        set(v) = sp.edit().putString(KEY_W_CITY, v).apply()
+    var widgetCityTz: String
+        get() = sp.getString(KEY_W_CITYTZ, "Europe/London")!!
+        set(v) = sp.edit().putString(KEY_W_CITYTZ, v).apply()
+    var widgetCityLabel: String
+        get() = sp.getString(KEY_W_CITYLABEL, "London")!!
+        set(v) = sp.edit().putString(KEY_W_CITYLABEL, v).apply()
+    /** Id of the last NON-VIDEO photo the slideshow displayed — used as the Widgets screen background. */
+    var lastFrameId: String
+        get() = sp.getString(KEY_W_LASTFRAME, "")!!
+        set(v) = sp.edit().putString(KEY_W_LASTFRAME, v).apply()
+    /** MLB widget: true = home team on the left (default); false = your followed team always on the left. */
+    var widgetHomeLeft: Boolean
+        get() = sp.getBoolean(KEY_W_HOMELEFT, true)
+        set(v) = sp.edit().putBoolean(KEY_W_HOMELEFT, v).apply()
+    /** Calendar widget: start each week on Monday instead of Sunday. */
+    var weekStartMonday: Boolean
+        get() = sp.getBoolean(KEY_W_WEEKMON, false)
+        set(v) = sp.edit().putBoolean(KEY_W_WEEKMON, v).apply()
+    /** News widget: NYT RSS section (HomePage, World, Business, Technology, Sports, …). */
+    var widgetNewsTopic: String
+        get() = sp.getString(KEY_W_NEWSTOPIC, "HomePage")!!
+        set(v) = sp.edit().putString(KEY_W_NEWSTOPIC, v).apply()
+    /** News widget: auto-refresh interval in minutes. */
+    var widgetNewsIntervalMin: Int
+        get() = sp.getInt(KEY_W_NEWSINT, 30)
+        set(v) = sp.edit().putInt(KEY_W_NEWSINT, v).apply()
+    /** Bumped when the thumbnail format/orientation handling changes, to force a one-time cache reset
+     *  so stale (e.g. wrong-oriented) local thumbnails are regenerated. */
+    var thumbCacheVersion: Int
+        get() = sp.getInt(KEY_THUMB_CACHE_VER, 0)
+        set(v) = sp.edit().putInt(KEY_THUMB_CACHE_VER, v).apply()
+
     companion object {
         private const val KEY_ICLOUD = "icloud_albums"
         private const val KEY_LOCAL = "local_folders"
@@ -214,6 +268,7 @@ class Prefs(context: Context) {
         private const val KEY_KNOWN = "known_photos"
         private const val KEY_LAT = "weather_lat"
         private const val KEY_LON = "weather_lon"
+        private const val KEY_NIGHT_DIM_ON = "night_dim_on"
         private const val KEY_NIGHT_START = "night_start"
         private const val KEY_NIGHT_END = "night_end"
         private const val KEY_NIGHT_START_MIN = "night_start_min"
@@ -226,6 +281,21 @@ class Prefs(context: Context) {
         private const val KEY_BRIGHTNESS = "screen_brightness"
         private const val KEY_ALBUM_META = "album_meta_cache"
         private const val KEY_HIDDEN = "hidden_photos"
+        private const val KEY_W_STOCK = "widget_stock"
+        private const val KEY_W_ZIP = "widget_zip"
+        private const val KEY_W_TEAM = "widget_team_id"
+        private const val KEY_W_TEAMNAME = "widget_team_name"
+        private const val KEY_W_CITY = "widget_city"
+        private const val KEY_W_CITYTZ = "widget_city_tz"
+        private const val KEY_W_CITYLABEL = "widget_city_label"
+        private const val KEY_W_LASTFRAME = "widget_last_frame_id"
+        private const val KEY_W_HOMELEFT = "widget_home_left"
+        private const val KEY_W_WEEKMON = "widget_week_monday"
+        private const val KEY_W_NEWSTOPIC = "widget_news_topic"
+        private const val KEY_W_NEWSINT = "widget_news_interval_min"
+        private const val KEY_THUMB_CACHE_VER = "thumb_cache_version"
+        /** Current thumbnail-cache generation; bump to force a one-time regeneration. */
+        const val THUMB_CACHE_VERSION = 2
 
         // Default local folder: drop photos here over Wi-Fi/ADB/SD card.
         private const val DEFAULT_LOCAL = "/sdcard/PhotoFrame"

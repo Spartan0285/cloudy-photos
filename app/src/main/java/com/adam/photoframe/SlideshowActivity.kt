@@ -62,6 +62,11 @@ class SlideshowActivity : AppCompatActivity() {
     private var weatherJob: Job? = null
     private var player: ExoPlayer? = null
 
+    // Night dimming: wake to full brightness on a tap, re-dim 3 min after the last interaction.
+    private var lastInteraction = 0L
+    private val wakeMs = 3 * 60_000L
+    private val redimRun = Runnable { applyBrightness() }
+
     // Manual navigation: a swipe sends +1 (next) / -1 (prev); the slideshow wait resumes on it.
     private var slideIndex = 0
     private val navChannel = Channel<Int>(Channel.CONFLATED)
@@ -89,9 +94,17 @@ class SlideshowActivity : AppCompatActivity() {
     /** Feed every touch to the gesture detector first, then let normal dispatch proceed. This way a
      *  swipe is recognised even over the PlayerView or other children that would consume it. */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        // Collapse the fanned-out tab bar when the user touches anywhere else on the screen.
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::b.isInitialized && b.frameTabs.isExpanded()
-            && !hitsTabBar(ev)) b.frameTabs.collapseIfExpanded()
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            // Collapse the fanned-out tab bar when the user touches anywhere else on the screen.
+            if (::b.isInitialized && b.frameTabs.isExpanded() && !hitsTabBar(ev)) b.frameTabs.collapseIfExpanded()
+            // Wake the frame to full brightness on any touch during night dimming; re-dim 3 min later.
+            lastInteraction = System.currentTimeMillis()
+            if (::b.isInitialized && prefs.nightDimEnabled && inNightWindow()) {
+                applyBrightness()
+                b.root.removeCallbacks(redimRun)
+                b.root.postDelayed(redimRun, wakeMs)
+            }
+        }
         gestureDetector.onTouchEvent(ev)
         return super.dispatchTouchEvent(ev)
     }
@@ -121,8 +134,21 @@ class SlideshowActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         b = ActivitySlideshowBinding.inflate(layoutInflater)
         setContentView(b.root)
+        b.root.silenceTapSounds()   // no system click sound on chrome taps
         prefs = Prefs(this)
         repo = PhotoRepository(this)
+        // One-time cache reset after a thumbnail-handling change, so stale wrong-oriented local
+        // thumbnails are purged and regenerated correctly on next view.
+        if (prefs.thumbCacheVersion < Prefs.THUMB_CACHE_VERSION) {
+            prefs.thumbCacheVersion = Prefs.THUMB_CACHE_VERSION
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                Storage.clearCache(applicationContext)
+                // Photo-list caches stored the raw (wrong-orientation) dimensions; drop them so the
+                // next fetch re-saves each photo with the medium derivative's correct dims.
+                AlbumCache.clearAll(applicationContext)
+                runCatching { java.io.File(applicationContext.filesDir, "playlist_cache.json").delete() }
+            }
+        }
         // Big persistent disk cache = full-size photos are downloaded once and kept locally
         // (offline-resilient, instant re-shows, smoother transitions). respectCacheHeaders(false)
         // keeps them regardless of iCloud's short cache lifetimes.
@@ -141,7 +167,7 @@ class SlideshowActivity : AppCompatActivity() {
 
         goImmersive()
         acquireLocks()
-        Brightness.apply(this, prefs)
+        applyBrightness()
         ensureStorageAccess()
 
         b.root.silenceTapSounds()
@@ -149,14 +175,23 @@ class SlideshowActivity : AppCompatActivity() {
         // so the gesture detector sees every touch even when the PlayerView (video) is on top and would
         // otherwise consume the swipe before it reached the root.
         b.btnSettings.setOnClickListener { openSettings() }
+        // Same glass edge glow as the widget cards, at 50%, on the round chrome buttons.
+        b.settingsWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
+        b.playPauseWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
+        b.quickWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)   // duration/transition/brightness pill
         // Shared condensed→fan-out tab bar. On the Frame screen, picking Frame just hides chrome.
         b.frameTabs.bind(FrameTabsView.Tab.FRAME) { tab ->
             when (tab) {
                 FrameTabsView.Tab.FRAME -> hideTopBar()
                 FrameTabsView.Tab.LIBRARY -> { FrameTabsView.openOnNextArrival = true; openGallery(false) }
                 FrameTabsView.Tab.ALBUMS -> { FrameTabsView.openOnNextArrival = true; openGallery(true) }
+                FrameTabsView.Tab.WIDGETS -> openWidgets()
             }
         }
+        // Grow/shrink the settings gear (and play/pause) in lock-step with the tab group's open/close
+        // animation, so they stay matched in height the whole time. Scale from the BOTTOM so they grow
+        // upward exactly like the bar (bottom edge fixed). 66/48 = the fanned/condensed height ratio.
+        b.frameTabs.onProgress = { p -> tabProgress = p; applyChromeScale() }
         b.btnDuration.setOnClickListener { showDurationMenu() }
         b.btnTransition.setOnClickListener { showTransitionMenu() }
         b.btnBrightness.setOnClickListener { showBrightnessPill() }
@@ -173,13 +208,19 @@ class SlideshowActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         goImmersive()
-        Brightness.apply(this, prefs)
+        lastInteraction = System.currentTimeMillis()   // returning to the frame counts as a wake
+        applyBrightness()
         // Returning to the frame: immersive — chrome hidden, bar condensed. (The "arrive fanned out"
         // continuity is for the gallery screens, where the bar is always visible; the Frame stays clean.)
-        topBarUp = false
-        b.chrome.visibility = View.INVISIBLE
         FrameTabsView.openOnNextArrival = false
-        b.frameTabs.collapse()
+        if (FrameTabsView.closeOnNextArrival) {
+            FrameTabsView.closeOnNextArrival = false
+            playFrameCloseIntro()
+        } else {
+            topBarUp = false
+            b.chrome.visibility = View.INVISIBLE
+            b.frameTabs.collapse()
+        }
         applyClockPosition()
         refreshClock()
         startSlideshow()
@@ -289,9 +330,26 @@ class SlideshowActivity : AppCompatActivity() {
 
     /** Show a play/pause control (left of the gear) only while a video is on screen; keep its icon
      *  in step with the player. */
+    private var tabProgress = 0f
+
+    /** Grow the gear + play/pause in lock-step with the tab group (bottom-anchored, matched height).
+     *  Re-appliable so play/pause, which is GONE until a video plays, picks up the current scale/pivot
+     *  when it appears — otherwise it shows at the open-state scale with a stale (width-0) pivot and
+     *  overlaps the gear. */
+    private fun applyChromeScale() {
+        val s = 1f + (66f / 48f - 1f) * tabProgress
+        for (w in listOf(b.settingsWrap, b.playPauseWrap)) {
+            if (w.width == 0) continue
+            w.pivotX = w.width / 2f
+            w.pivotY = w.height.toFloat()
+            w.scaleX = s; w.scaleY = s
+        }
+    }
+
     private fun updatePlayPauseChrome() {
         val onVideo = b.playerView.visibility == View.VISIBLE && player?.currentMediaItem != null
         b.playPauseWrap.visibility = if (onVideo) View.VISIBLE else View.GONE
+        if (onVideo) b.playPauseWrap.post { applyChromeScale() }
         if (onVideo) b.btnPlayPause.setImageResource(
             if (player?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play
         )
@@ -313,15 +371,47 @@ class SlideshowActivity : AppCompatActivity() {
         b.chrome.animate().alpha(1f).alpha(0f).setDuration(220).withEndAction { b.chrome.visibility = View.INVISIBLE }.start()
     }
 
-    /** Refract the blurred backdrop through the three chrome pills (Apple liquid glass). */
-    private fun applyChromeGlass() {
-        // Settings is a fixed 70dp circle (matches the tab bar height): half-height radius = full circle.
-        Glass.apply(b.settingsGlass, glassBackdrop, dp(35).toFloat())
-        if (b.playPauseWrap.visibility == View.VISIBLE) Glass.apply(b.playPauseGlass, glassBackdrop, dp(35).toFloat())
+    /** Arrive at the Frame from a gallery Frame-tap: show the still-fanned tab group over the frame,
+     *  hold a beat, play the close (collapse) animation, then fade the chrome out — a graceful return
+     *  to the immersive frame instead of a hard cut. */
+    private fun playFrameCloseIntro() {
+        topBarUp = true
+        updatePlayPauseChrome()
+        b.chrome.alpha = 1f
+        b.chrome.visibility = View.VISIBLE
+        b.frameTabs.setExpandedInstant(FrameTabsView.Tab.FRAME)   // arrive fanned, focused on Frame
+        applyChromeGlass()
+        barHideJob?.cancel()
+        // Hold the open bar briefly, then collapse (≈300ms), then fade the whole chrome away.
+        b.frameTabs.postDelayed({
+            b.frameTabs.collapse()
+            b.frameTabs.postDelayed({ hideTopBar() }, 360)
+        }, 300)
+    }
+
+    /** Refract the blurred backdrop through the three chrome pills (Apple liquid glass). When [fade]
+     *  (a slide swap while the chrome is up), the refraction dissolves to the new photo rather than
+     *  snapping, so the fills don't jump with each slide. */
+    private fun applyChromeGlass(fade: Boolean = false) {
+        // Settings is a 48dp circle (matches the condensed tab bar height): half-height radius = full circle.
+        Glass.apply(b.settingsGlass, glassBackdrop, dp(24).toFloat())
+        if (b.playPauseWrap.visibility == View.VISIBLE) Glass.apply(b.playPauseGlass, glassBackdrop, dp(24).toFloat())
         // The pills are wrap_content, so a match_parent glass layer measures to 0 there:
         // size each glass layer to its content and use a half-height radius for a TRUE pill.
         glassOverContent(b.quickGlass, b.quickBar)
         // The tab bar is now the self-contained FrameTabsView with its own capsule background.
+        if (fade) dissolveGlass(b.settingsGlass, b.playPauseGlass, b.quickGlass)
+    }
+
+    /** Soft dissolve for the glass layers when the backdrop changes: drop to partial opacity and ease
+     *  back to full, timed to the slide crossfade so the refraction changes gently, not in a jump. */
+    private fun dissolveGlass(vararg layers: android.widget.ImageView) {
+        for (g in layers) {
+            if (g.visibility != View.VISIBLE) continue
+            g.animate().cancel()
+            g.alpha = 0.3f
+            g.animate().alpha(1f).setDuration(520).start()
+        }
     }
 
     private fun glassOverContent(glass: android.widget.ImageView, content: View) {
@@ -422,6 +512,11 @@ class SlideshowActivity : AppCompatActivity() {
         b.frameTabs.setBadge(FrameTabsView.Tab.LIBRARY, 0)   // new-photo badge cleared once viewed
         startActivity(Intent(this, GalleryActivity::class.java).putExtra(GalleryActivity.EXTRA_ALBUMS, albums))
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)   // no screen-switch animation
+    }
+
+    private fun openWidgets() {
+        startActivity(Intent(this, WidgetsActivity::class.java))
+        @Suppress("DEPRECATION") overridePendingTransition(0, 0)
     }
 
     private fun navigate(dir: Int) {
@@ -527,12 +622,14 @@ class SlideshowActivity : AppCompatActivity() {
             b.hintBox.visibility = View.GONE
 
             var lastReload = System.currentTimeMillis()
-            // When we started from the cache, its URL tokens may already have expired. Kick off a
-            // refresh IMMEDIATELY and in parallel (not after the first slide) so fresh URLs arrive in
-            // a few seconds — this is what cut the cold-start "Can't reach your photos" window. The
-            // loop picks up the result via pendingRefresh; photos already cached by id keep showing
-            // meanwhile.
-            if (usedCache) lifecycleScope.launch(Dispatchers.IO) {
+            // Always kick a refresh IMMEDIATELY and in parallel (not after the first slide). Two
+            // reasons: (1) when we started from the cache, its URL tokens may already have expired,
+            // so this gets fresh URLs in a few seconds — what cut the cold-start "Can't reach your
+            // photos" window; (2) it runs detectNewPhotos promptly, so the new-photo banner appears
+            // soon after you add photos and whenever you return to the frame — not only on the
+            // 15-min reload cycle. The loop picks up the result via pendingRefresh (which also runs
+            // checkNewPhotos); photos already cached by id keep showing meanwhile.
+            lifecycleScope.launch(Dispatchers.IO) {
                 try {
                     val r = repo.reload()
                     if (r.isNotEmpty() && !repo.showingDefaults) pendingRefresh = r
@@ -680,8 +777,9 @@ class SlideshowActivity : AppCompatActivity() {
                     }.start()
             }
             applyInfo(items[0])   // caption comes from the primary photo
+            prefs.lastFrameId = items[0].id   // Widgets screen uses the last shown photo as its backdrop
             startActivityOverlay(items)
-            if (topBarUp) applyChromeGlass()
+            if (topBarUp) applyChromeGlass(fade = true)
         }
         return true
     }
@@ -756,11 +854,14 @@ class SlideshowActivity : AppCompatActivity() {
         val vh = b.root.height.coerceAtLeast(400)
         // Poster still: blurred fill behind the (letterboxed) video + the glass backdrop.
         val poster = loadBitmap(photo, vw, vh)
+        var videoGlass: Bitmap? = null
         if (poster != null) {
             val blurBg = withContext(Dispatchers.Default) { BlurUtil.blurredFill(poster, vw / 2, vh / 2) }
+            videoGlass = blurBg
             withContext(Dispatchers.Main) {
                 b.bgImage.setImageBitmap(blurBg); b.bgScrim.alpha = 1f
-                glassBackdrop = blurBg
+                // Don't touch glassBackdrop / the chrome yet: the video doesn't fade in until it has
+                // buffered (below), so updating the controls now makes them change a second too early.
             }
         }
         withContext(Dispatchers.Main) {
@@ -787,7 +888,6 @@ class SlideshowActivity : AppCompatActivity() {
 
             applyInfo(photo)
             startActivityOverlay(listOf(photo))
-            if (topBarUp) { updatePlayPauseChrome(); applyChromeGlass() }
         }
         // Hold the outgoing photo until the clip has actually buffered + drawn its first frame, then
         // dissolve the photo away to reveal the playing video. This avoids the blank/poster flash
@@ -797,6 +897,13 @@ class SlideshowActivity : AppCompatActivity() {
             if (player?.playbackState != Player.STATE_IDLE) {
                 b.stageFront.animate().alpha(0f).setDuration(500).start()
                 b.stageBack.animate().alpha(0f).setDuration(500).start()
+                // Change the chrome WITH the video reveal (not a second early, while it was buffering):
+                // now the glass refraction + the play/pause button match what is actually on screen.
+                if (topBarUp) {
+                    videoGlass?.let { glassBackdrop = it }
+                    updatePlayPauseChrome()
+                    applyChromeGlass(fade = true)
+                }
             }
         }
         // Wait for playback to finish; cap so one very long clip can't stall the slideshow.
@@ -1016,15 +1123,34 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
+    /** True when the clock is inside the user's configured night-dim window. */
+    private fun inNightWindow(): Boolean {
+        if (!prefs.nightDimEnabled) return false
+        val now = Calendar.getInstance()
+        val cur = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        val start = prefs.nightStartHour * 60 + prefs.nightStartMinute
+        val end = prefs.nightEndHour * 60 + prefs.nightEndMinute
+        return if (start == end) false else if (start < end) cur in start until end else cur >= start || cur < end
+    }
+
+    /**
+     * The single source of truth for how bright the frame is right now. Awake (daytime, dimming off,
+     * or within 3 min of a tap) uses the brightness the control panel set; otherwise it dims to a low
+     * fraction of that same value (so night brightness tracks the control panel) plus a soft overlay.
+     */
+    private fun applyBrightness() {
+        if (!::b.isInitialized) return
+        val tapAwake = System.currentTimeMillis() - lastInteraction < wakeMs
+        val dim = inNightWindow() && !tapAwake
+        val level = if (dim) (prefs.brightness * 0.15f) else prefs.brightness
+        Brightness.apply(this, level)
+        b.nightDim.animate().alpha(if (dim) 0.2f else 0f).setDuration(if (dim) 2000 else 350).start()
+    }
+
     private fun startNightDimLoop() {
         lifecycleScope.launch {
             while (isActive) {
-                val now = Calendar.getInstance()
-                val cur = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-                val start = prefs.nightStartHour * 60 + prefs.nightStartMinute
-                val end = prefs.nightEndHour * 60 + prefs.nightEndMinute
-                val night = if (start == end) false else if (start < end) cur in start until end else cur >= start || cur < end
-                b.nightDim.animate().alpha(if (night) 0.6f else 0f).setDuration(2000).start()
+                applyBrightness()
                 delay(60_000)
             }
         }

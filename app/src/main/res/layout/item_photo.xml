@@ -32,6 +32,16 @@
         android:contentDescription="@null" />
 
     <ImageView
+        android:id="@+id/videoBadge"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="9dp"
+        android:src="@drawable/ic_play_badge"
+        android:visibility="gone"
+        android:contentDescription="Video" />
+
+    <ImageView
         android:id="@+id/check"
         android:layout_width="26dp"
         android:layout_height="26dp"

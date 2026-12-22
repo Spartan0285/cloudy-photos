@@ -1,6 +1,7 @@
 package com.adam.photoframe
 
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Outline
@@ -8,6 +9,9 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.util.TypedValue
+import android.animation.AnimatorListenerAdapter
+import android.animation.Animator
+import android.animation.ValueAnimator
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -17,7 +21,14 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.TextView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -48,6 +59,7 @@ class GalleryActivity : AppCompatActivity() {
     private lateinit var photoAdapter: PhotoAdapter
     private lateinit var albumAdapter: AlbumAdapter
     private var showingAlbums = false
+    private var currentMode = ViewSwitcherBar.Mode.ALL
 
     private fun applyFilter() {
         val base = when (mediaFilter) {
@@ -61,6 +73,7 @@ class GalleryActivity : AppCompatActivity() {
                 .thenBy { it.id })
         photoAdapter.notifyDataSetChanged()
         viewerAdapter.notifyDataSetChanged()
+        if (currentMode != ViewSwitcherBar.Mode.ALL) rebuildGroupRows()
         updateLibraryHeader()
     }
 
@@ -133,9 +146,16 @@ class GalleryActivity : AppCompatActivity() {
         b.libraryGrid.addItemDecoration(SpacingDecoration(dp(3)))
         b.libraryGrid.adapter = photoAdapter
         b.libraryGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            private var userScroll = false
+            override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
+                if (state == RecyclerView.SCROLL_STATE_DRAGGING) userScroll = true
+                else if (state == RecyclerView.SCROLL_STATE_IDLE) userScroll = false
+            }
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                 updateLibraryHeader()
-                if (dx != 0 || dy != 0) b.frameTabs.collapseIfExpanded()
+                // Only collapse on a real user drag — a programmatic grid swap (switching tabs) must
+                // NOT collapse the bar, or it jumps closed then re-opens.
+                if (userScroll && (dx != 0 || dy != 0)) b.frameTabs.collapseIfExpanded()
             }
         })
 
@@ -144,26 +164,53 @@ class GalleryActivity : AppCompatActivity() {
         b.albumsGrid.addItemDecoration(SpacingDecoration(dp(10)))
         b.albumsGrid.adapter = albumAdapter
         b.albumsGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            private var userScroll = false
+            override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
+                if (state == RecyclerView.SCROLL_STATE_DRAGGING) userScroll = true
+                else if (state == RecyclerView.SCROLL_STATE_IDLE) userScroll = false
+            }
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                if (dx != 0 || dy != 0) b.frameTabs.collapseIfExpanded()
+                if (userScroll && (dx != 0 || dy != 0)) b.frameTabs.collapseIfExpanded()
             }
         })
 
         setupViewer()
+        b.filterChip.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)   // 50% glass edge glow
         b.filterChip.setOnClickListener { showFilterMenu() }
         selectTab(intent.getBooleanExtra(EXTRA_ALBUMS, false))
         // Shared condensed→fan-out tab bar: Frame returns to the slideshow; Library/Albums switch here.
         b.frameTabs.bind(if (showingAlbums) FrameTabsView.Tab.ALBUMS else FrameTabsView.Tab.LIBRARY) { tab ->
             when (tab) {
-                FrameTabsView.Tab.FRAME -> { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
-                // In-place grid switch: the bar stays fanned out (switching screens keeps it open).
-                FrameTabsView.Tab.LIBRARY -> { selectTab(false); b.frameTabs.setFocus(FrameTabsView.Tab.LIBRARY) }
-                FrameTabsView.Tab.ALBUMS -> { selectTab(true); b.frameTabs.setFocus(FrameTabsView.Tab.ALBUMS) }
+                FrameTabsView.Tab.FRAME -> {
+                    // Carry the open tab group back to the Frame, which plays the close animation + fade.
+                    FrameTabsView.closeOnNextArrival = true
+                    finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0)
+                }
+                // In-place grid switch: keep the bar at the fanned end state, differing only in focus
+                // (no collapse/re-open jump).
+                FrameTabsView.Tab.LIBRARY -> { selectTab(false); b.frameTabs.setExpandedInstant(FrameTabsView.Tab.LIBRARY) }
+                FrameTabsView.Tab.ALBUMS -> { selectTab(true); b.frameTabs.setExpandedInstant(FrameTabsView.Tab.ALBUMS) }
+                FrameTabsView.Tab.WIDGETS -> {
+                    startActivity(Intent(this@GalleryActivity, WidgetsActivity::class.java))
+                    @Suppress("DEPRECATION") overridePendingTransition(0, 0); finish()
+                }
             }
         }
-        // Switching to this screen from another tab? Arrive with the bar already fanned out; it then
-        // stays open until the user interacts elsewhere (scroll / tap outside).
-        if (FrameTabsView.openOnNextArrival) { FrameTabsView.openOnNextArrival = false; b.frameTabs.expand() }
+        // Years/Months/All switcher: centered on the Library, shown while the main bar is condensed.
+        setupGrouped()
+        b.viewSwitcher.bind(ViewSwitcherBar.Mode.ALL,
+            setOf(ViewSwitcherBar.Mode.ALL, ViewSwitcherBar.Mode.MONTHS, ViewSwitcherBar.Mode.YEARS)) { mode ->
+            setMode(mode)
+        }
+        b.frameTabs.onExpandChanged = { updateSwitcherVisibility() }
+        // Switching to this screen from another tab? Arrive at the fanned END STATE instantly (no
+        // open animation) — only the focused tab differs. It stays open until the user interacts
+        // elsewhere (scroll / tap outside).
+        if (FrameTabsView.openOnNextArrival) {
+            FrameTabsView.openOnNextArrival = false
+            b.frameTabs.setExpandedInstant(if (showingAlbums) FrameTabsView.Tab.ALBUMS else FrameTabsView.Tab.LIBRARY)
+        }
+        updateSwitcherVisibility()
         loadPhotos()
         refreshMeta()
     }
@@ -192,6 +239,14 @@ class GalleryActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         idle.cancel()
+        viewerPlayer?.pause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        seekHandler.removeCallbacks(seekTick)
+        viewerPlayer?.release()
+        viewerPlayer = null
     }
 
     override fun onBackPressed() {
@@ -202,10 +257,32 @@ class GalleryActivity : AppCompatActivity() {
     private fun selectTab(albums: Boolean) {
         showingAlbums = albums
         b.galleryTitle.text = if (albums) "Shared Albums" else "Library"
-        b.libraryGrid.visibility = if (albums) View.GONE else View.VISIBLE
         b.albumsGrid.visibility = if (albums) View.VISIBLE else View.GONE
         b.filterChip.visibility = if (albums) View.GONE else View.VISIBLE   // filter is Library-only
-        if (albums) b.galleryCount.visibility = View.GONE else updateLibraryHeader()
+        if (albums) {
+            b.libraryGrid.visibility = View.GONE
+            b.groupedGrid.visibility = View.GONE
+            b.galleryCount.visibility = View.GONE
+        } else {
+            applyModeVisibility()
+            updateLibraryHeader()
+        }
+        updateSwitcherVisibility()
+    }
+
+    /** Show the grid matching the current Years/Months/All mode (Library only). */
+    private fun applyModeVisibility() {
+        val grouped = currentMode != ViewSwitcherBar.Mode.ALL
+        b.libraryGrid.visibility = if (grouped) View.GONE else View.VISIBLE
+        b.groupedGrid.visibility = if (grouped) View.VISIBLE else View.GONE
+    }
+
+    /** The centered Years/Months/All switcher shows only on the Library, with the main bar condensed
+     *  and no photo open. */
+    private fun updateSwitcherVisibility() {
+        b.viewSwitcher.visibility =
+            if (!showingAlbums && !b.frameTabs.isExpanded() && b.viewer.visibility != View.VISIBLE)
+                View.VISIBLE else View.GONE
     }
 
     private fun showFilterMenu() {
@@ -242,6 +319,7 @@ class GalleryActivity : AppCompatActivity() {
             val thumb: ImageView = v.findViewById(R.id.thumb)
             val dim: View = v.findViewById(R.id.dim)
             val hiddenIcon: ImageView = v.findViewById(R.id.hiddenIcon)
+            val videoBadge: ImageView = v.findViewById(R.id.videoBadge)
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
             VH(LayoutInflater.from(parent.context).inflate(R.layout.item_photo, parent, false).apply { silenceTapSounds() })
@@ -252,13 +330,222 @@ class GalleryActivity : AppCompatActivity() {
             val hidden = prefs.isHidden(p.id)
             h.hiddenIcon.visibility = if (hidden) View.VISIBLE else View.GONE
             h.dim.visibility = if (hidden) View.VISIBLE else View.GONE
-            h.v.setOnClickListener { openViewer(position) }
+            h.videoBadge.visibility = if (p.isVideo) View.VISIBLE else View.GONE
+            h.v.setOnClickListener { openViewer(position, h.thumb) }
         }
     }
 
     private class SpacingDecoration(private val gap: Int) : RecyclerView.ItemDecoration() {
         override fun getItemOffsets(o: Rect, view: View, parent: RecyclerView, s: RecyclerView.State) =
             o.set(gap, gap, gap, gap)
+    }
+
+    // ---------------- Years / Months grouped views ----------------
+
+    private sealed class GRow {
+        class Header(val label: String) : GRow()
+        class Pic(val photo: Photo, val colSpan: Int, val rowSpan: Int, val allIndex: Int, val overlay: String? = null) : GRow()
+    }
+
+    private val bentoColumns = 4
+
+    private var groupRows: List<GRow> = emptyList()
+    private lateinit var groupedAdapter: GroupedAdapter
+    private val monthHdrFmt by lazy { java.text.SimpleDateFormat("LLL yyyy", java.util.Locale.getDefault()) }
+
+    private fun setupGrouped() {
+        groupedAdapter = GroupedAdapter()
+        // True bento mosaic: square base cells, each photo claiming a tile sized by its aspect, a
+        // section header spanning the full width (rowSpan 0). Gap is baked into the layout manager.
+        b.groupedGrid.layoutManager = bentoLayoutManager()
+        b.groupedGrid.adapter = groupedAdapter
+        b.groupedGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            private var userScroll = false
+            override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
+                if (state == RecyclerView.SCROLL_STATE_DRAGGING) userScroll = true
+                else if (state == RecyclerView.SCROLL_STATE_IDLE) userScroll = false
+            }
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                if (userScroll && (dx != 0 || dy != 0)) b.frameTabs.collapseIfExpanded()
+            }
+        })
+    }
+
+    /** Months use a tight gutter; Years use a larger one between the full-width year heroes. */
+    private fun bentoLayoutManager() = BentoLayoutManager(
+        bentoColumns,
+        if (currentMode == ViewSwitcherBar.Mode.YEARS) dp(16) else dp(8),
+        dp(54)
+    ) { pos ->
+        when (val r = groupRows.getOrNull(pos)) {
+            is GRow.Pic -> intArrayOf(r.colSpan, r.rowSpan)
+            else -> intArrayOf(bentoColumns, 0)
+        }
+    }
+
+    private fun setMode(mode: ViewSwitcherBar.Mode) {
+        currentMode = mode
+        if (showingAlbums) return
+        if (mode != ViewSwitcherBar.Mode.ALL) b.groupedGrid.layoutManager = bentoLayoutManager()
+        rebuildGroupRows()
+        applyModeVisibility()
+        if (mode != ViewSwitcherBar.Mode.ALL) b.groupedGrid.scrollToPosition(0)
+        updateLibraryHeader()
+    }
+
+    private fun rebuildGroupRows() {
+        groupRows = when (currentMode) {
+            ViewSwitcherBar.Mode.MONTHS -> buildMonthRows()
+            ViewSwitcherBar.Mode.YEARS -> buildYearRows()
+            else -> emptyList()
+        }
+        if (::groupedAdapter.isInitialized) groupedAdapter.notifyDataSetChanged()
+    }
+
+    /** A tile size (cols × rows) for a photo from its aspect: portrait → tall (1×2), wide → wide
+     *  (2×1), near-square → 1×1, with an occasional 2×2 feature for rhythm. */
+    private fun tileFor(p: Photo, nth: Int): IntArray {
+        val w = p.width.toFloat(); val h = p.height.toFloat()
+        val ratio = if (w > 0 && h > 0) w / h else 1f
+        return when {
+            ratio >= 1.5f -> intArrayOf(2, 1)          // wide landscape
+            ratio <= 0.72f -> intArrayOf(1, 2)         // portrait → two rows tall
+            nth % 9 == 0 -> intArrayOf(2, 2)           // periodic feature
+            else -> intArrayOf(1, 1)
+        }
+    }
+
+    /** One section per month: a header ("Dec 2026") then the month's photos as a bento mosaic. */
+    private fun buildMonthRows(): List<GRow> {
+        val rows = ArrayList<GRow>()
+        val cal = java.util.Calendar.getInstance()
+        var curKey = ""; var curLabel = ""
+        val group = ArrayList<Pair<Photo, Int>>()
+        fun flush() {
+            if (group.isEmpty()) return
+            rows.add(GRow.Header(curLabel))
+            emitBento(rows, group)
+            group.clear()
+        }
+        visiblePhotos.forEachIndexed { idx, p ->
+            val key: String; val label: String
+            if (p.dateTaken > 0L) {
+                cal.timeInMillis = p.dateTaken
+                key = "${cal.get(java.util.Calendar.YEAR)}-${cal.get(java.util.Calendar.MONTH)}"
+                label = monthHdrFmt.format(cal.time)
+            } else { key = "undated"; label = "Undated" }
+            if (key != curKey) { flush(); curKey = key; curLabel = label }
+            group.add(p to idx)
+        }
+        flush()
+        return rows
+    }
+
+    private fun aspect(p: Photo) = if (p.width > 0 && p.height > 0) p.width.toFloat() / p.height else 1f
+    private fun isLandscape(p: Photo) = aspect(p) >= 1.3f
+    private fun isPortrait(p: Photo) = aspect(p) <= 0.78f
+
+    /**
+     * Emit a month's photos as a stack of full-width (4-column) blocks that each tile their rectangle
+     * completely. Because every block fills the whole width and leaves all columns level, stacking
+     * them can never leave a gap — and the section always ends on a flush row. Blocks: a periodic 2×2
+     * feature + 4 singles, a band of 4 tall portraits, or an aspect-filled single row (2-wide for
+     * landscape, 1-wide otherwise) that always sums to exactly 4 columns.
+     */
+    private fun emitBento(rows: ArrayList<GRow>, items: List<Pair<Photo, Int>>) {
+        var i = 0; val n = items.size; var block = 0
+        fun pic(j: Int, w: Int, h: Int) = rows.add(GRow.Pic(items[j].first, w, h, items[j].second))
+        while (i < n) {
+            val rem = n - i
+            when {
+                // Tall-portrait band: four portraits side by side, each two rows tall.
+                rem >= 4 && (0..3).all { isPortrait(items[i + it].first) } -> {
+                    repeat(4) { pic(i, 1, 2); i++ }
+                }
+                // Periodic 2×2 feature, then four singles fill the right half (two rows).
+                rem >= 5 && block > 0 && block % 3 == 0 && !isLandscape(items[i].first) -> {
+                    pic(i, 2, 2); i++
+                    repeat(4) { pic(i, 1, 1); i++ }
+                }
+                // Default: a single row filling exactly 4 columns, sized by aspect.
+                else -> {
+                    var cols = 4
+                    while (cols > 0 && i < n) {
+                        val w = if (cols >= 2 && isLandscape(items[i].first)) 2 else 1
+                        pic(i, w, 1); cols -= w; i++
+                    }
+                }
+            }
+            block++
+        }
+    }
+
+    /** One section per year: a header ("2026") then a single large representative photo. */
+    private fun buildYearRows(): List<GRow> {
+        val rows = ArrayList<GRow>()
+        val cal = java.util.Calendar.getInstance()
+        var curYear = Int.MIN_VALUE
+        visiblePhotos.forEachIndexed { idx, p ->
+            if (p.dateTaken <= 0L) return@forEachIndexed
+            cal.timeInMillis = p.dateTaken
+            val y = cal.get(java.util.Calendar.YEAR)
+            if (y != curYear) {
+                rows.add(GRow.Pic(p, bentoColumns, 2, idx, y.toString()))   // full-width hero, year overlaid
+                curYear = y
+            }
+        }
+        return rows
+    }
+
+    private inner class GroupedAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemViewType(position: Int) = if (groupRows[position] is GRow.Header) 0 else 1
+        override fun getItemCount() = groupRows.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            if (viewType == 0) {
+                val tv = TextView(parent.context).apply {
+                    typeface = tfDispBold
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                    includeFontPadding = false
+                    setPadding(dp(4), dp(18), dp(4), dp(10))
+                    layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+                }
+                return object : RecyclerView.ViewHolder(tv) {}
+            }
+            val v = LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_grouped_photo, parent, false).apply { silenceTapSounds() }
+            return object : RecyclerView.ViewHolder(v) {}
+        }
+        override fun onBindViewHolder(h: RecyclerView.ViewHolder, position: Int) {
+            when (val r = groupRows[position]) {
+                is GRow.Header -> (h.itemView as TextView).text = r.label
+                is GRow.Pic -> {
+                    // Tile size is set by BentoLayoutManager; just bind content.
+                    bindThumb(h.itemView.findViewById(R.id.thumb), r.photo)
+                    val dl = h.itemView.findViewById<TextView>(R.id.dateLabel)
+                    if (r.overlay != null) {
+                        dl.visibility = View.VISIBLE
+                        dl.text = r.overlay
+                        dl.typeface = tfDispBold
+                        dl.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (currentMode == ViewSwitcherBar.Mode.YEARS) 30f else 15f)
+                    } else dl.visibility = View.GONE
+                    val hidden = prefs.isHidden(r.photo.id)
+                    h.itemView.findViewById<View>(R.id.hiddenIcon).visibility = if (hidden) View.VISIBLE else View.GONE
+                    h.itemView.findViewById<View>(R.id.dim).visibility = if (hidden) View.VISIBLE else View.GONE
+                    h.itemView.findViewById<View>(R.id.videoBadge).visibility = if (r.photo.isVideo) View.VISIBLE else View.GONE
+                    h.itemView.setOnClickListener {
+                        if (currentMode == ViewSwitcherBar.Mode.YEARS) {
+                            // Drill into the full All view at this year (zoom comes in Phase 3).
+                            b.viewSwitcher.select(ViewSwitcherBar.Mode.ALL, true)
+                            b.libraryGrid.post {
+                                (b.libraryGrid.layoutManager as? GridLayoutManager)
+                                    ?.scrollToPositionWithOffset(r.allIndex, 0)
+                            }
+                        } else openViewer(r.allIndex, h.itemView.findViewById(R.id.thumb))
+                    }
+                }
+            }
+        }
     }
 
     // ---------------- Shared Albums ----------------
@@ -354,9 +641,13 @@ class GalleryActivity : AppCompatActivity() {
             if (!meta?.initials.isNullOrBlank()) { badge.visibility = View.VISIBLE; badge.text = meta?.initials }
             else badge.visibility = View.GONE
             h.itemView.setOnClickListener {
+                val loc = IntArray(2); img.getLocationOnScreen(loc)
                 startActivity(Intent(this@GalleryActivity, AlbumDetailActivity::class.java).apply {
                     putExtra(AlbumDetailActivity.EXTRA_LINK, link)
                     putExtra(AlbumDetailActivity.EXTRA_NAME, meta?.name)
+                    // Zoom the album open from its cover (Apple-style): pass the cover's screen rect + file.
+                    putExtra(AlbumDetailActivity.EXTRA_ZOOM_RECT, intArrayOf(loc[0], loc[1], loc[0] + img.width, loc[1] + img.height))
+                    coverFile?.let { putExtra(AlbumDetailActivity.EXTRA_COVER, it.absolutePath) }
                 })
                 @Suppress("DEPRECATION") overridePendingTransition(0, 0)
             }
@@ -381,9 +672,106 @@ class GalleryActivity : AppCompatActivity() {
 
     private lateinit var viewerAdapter: ViewerAdapter
 
+    // ---- Video playback in the viewer (shared ExoPlayer attached to the current video page) ----
+    private var viewerPlayer: ExoPlayer? = null
+    private var currentVideoVH: ViewerAdapter.VH? = null
+    private var videoMuted = true
+    private var seekDragging = false
+    private val seekHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val seekTick = object : Runnable {
+        override fun run() {
+            updateVideoProgress()
+            seekHandler.postDelayed(this, 500)
+        }
+    }
+
+    private fun ensureViewerPlayer(): ExoPlayer =
+        viewerPlayer ?: ExoPlayer.Builder(this).build().also { pl ->
+            pl.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) { updatePlayPauseIcon() }
+                override fun onPlaybackStateChanged(state: Int) { updatePlayPauseIcon() }
+            })
+            viewerPlayer = pl
+        }
+
+    private fun setupVideoControls() {
+        b.btnVideoPlay.setOnClickListener {
+            val pl = viewerPlayer ?: return@setOnClickListener
+            if (pl.isPlaying) pl.pause()
+            else { if (pl.playbackState == Player.STATE_ENDED) pl.seekTo(0); pl.play() }
+            idle.reset()
+        }
+        b.btnVideoMute.setOnClickListener {
+            videoMuted = !videoMuted
+            viewerPlayer?.volume = if (videoMuted) 0f else 1f
+            updateMuteIcon()
+            idle.reset()
+        }
+        b.videoSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {}
+            override fun onStartTrackingTouch(sb: SeekBar) { seekDragging = true }
+            override fun onStopTrackingTouch(sb: SeekBar) {
+                seekDragging = false
+                viewerPlayer?.seekTo(sb.progress.toLong()); idle.reset()
+            }
+        })
+    }
+
+    private fun updatePlayPauseIcon() {
+        b.btnVideoPlay.setImageResource(
+            if (viewerPlayer?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play)
+    }
+
+    private fun updateMuteIcon() {
+        b.btnVideoMute.setImageResource(
+            if (videoMuted) R.drawable.ic_volume_off else R.drawable.ic_volume_high)
+    }
+
+    private fun updateVideoProgress() {
+        val pl = viewerPlayer ?: return
+        val dur = pl.duration
+        if (dur > 0 && dur != androidx.media3.common.C.TIME_UNSET) b.videoSeek.max = dur.toInt()
+        if (!seekDragging) b.videoSeek.progress = pl.currentPosition.toInt()
+    }
+
+    /** Attach the shared player to the current page if it's a video (autoplay, muted) and show the
+     *  control pill; otherwise detach and hide. Called on open and on every page change. */
+    private fun syncVideoForPage(position: Int) {
+        detachVideo()
+        val p = visiblePhotos.getOrNull(position) ?: return
+        if (!p.isVideo || p.videoUrl == null) return
+        val rv = b.pager.getChildAt(0) as? RecyclerView ?: return
+        val vh = rv.findViewHolderForAdapterPosition(position) as? ViewerAdapter.VH ?: return
+        val pl = ensureViewerPlayer()
+        vh.playerView.player = pl
+        vh.playerView.visibility = View.VISIBLE
+        currentVideoVH = vh
+        videoMuted = true
+        pl.volume = 0f
+        pl.repeatMode = Player.REPEAT_MODE_OFF
+        pl.setMediaItem(MediaItem.fromUri(p.videoUrl))
+        pl.prepare()
+        pl.playWhenReady = true
+        b.videoControls.visibility = View.VISIBLE
+        b.videoControls.alpha = 1f
+        b.videoSeek.progress = 0
+        updateMuteIcon(); updatePlayPauseIcon()
+        seekHandler.removeCallbacks(seekTick); seekHandler.post(seekTick)
+    }
+
+    private fun detachVideo() {
+        seekHandler.removeCallbacks(seekTick)
+        viewerPlayer?.let { it.playWhenReady = false; it.stop() }
+        currentVideoVH?.let { it.playerView.player = null; it.playerView.visibility = View.GONE }
+        currentVideoVH = null
+        b.videoControls.visibility = View.GONE
+    }
+
     private fun setupViewer() {
         viewerAdapter = ViewerAdapter()
         b.pager.adapter = viewerAdapter
+        b.pager.offscreenPageLimit = 1   // preload the neighbours so swiping is instant, not black
+        setupVideoControls()
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
@@ -392,17 +780,142 @@ class GalleryActivity : AppCompatActivity() {
             photoAdapter.notifyItemChanged(b.pager.currentItem)
         }
         b.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
-            override fun onPageSelected(position: Int) { updateViewerChrome() }
+            override fun onPageSelected(position: Int) {
+                updateViewerChrome(); idle.reset()
+                // Views may not be laid out yet right after setCurrentItem; post so the VH exists.
+                b.pager.post { syncVideoForPage(position) }
+            }
         })
     }
 
-    private fun openViewer(index: Int) {
+    // ---------------- Zoom transition (thumbnail ⇄ full-screen, Apple-style) ----------------
+
+    private var zoomDrawable: android.graphics.drawable.Drawable? = null
+    private val zoomEase = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
+    /** A view's bounds in b.root's coordinate space (so a hero added to b.root lines up with it). */
+    private fun rectInRoot(v: View): Rect {
+        val vl = IntArray(2); v.getLocationOnScreen(vl)
+        val rl = IntArray(2); b.root.getLocationOnScreen(rl)
+        val l = vl[0] - rl[0]; val t = vl[1] - rl[1]
+        return Rect(l, t, l + v.width, t + v.height)
+    }
+
+    /** The thumbnail currently on screen for [allIndex], in the active grid, or null if not visible. */
+    private fun findThumbRect(allIndex: Int): Rect? {
+        val rv: RecyclerView; val pos: Int
+        if (currentMode == ViewSwitcherBar.Mode.ALL) { rv = b.libraryGrid; pos = allIndex }
+        else {
+            rv = b.groupedGrid
+            pos = groupRows.indexOfFirst { it is GRow.Pic && it.allIndex == allIndex }
+            if (pos < 0) return null
+        }
+        val vh = rv.findViewHolderForAdapterPosition(pos) ?: return null
+        val thumb = vh.itemView.findViewById<View>(R.id.thumb) ?: return null
+        if (!thumb.isShown) return null
+        return rectInRoot(thumb)
+    }
+
+    /** The rect the full photo actually occupies on screen (FIT_CENTER, letter/pillar-boxed by its
+     *  aspect) — the zoom endpoint, so the hero lands exactly where the viewer shows the photo (no pop). */
+    private fun photoFitRect(index: Int): Rect {
+        val W = b.root.width; val H = b.root.height
+        val p = visiblePhotos.getOrNull(index)
+        val pw = p?.width ?: 0; val ph = p?.height ?: 0
+        if (pw <= 0 || ph <= 0) return Rect(0, 0, W, H)
+        val ar = pw.toFloat() / ph; val sar = W.toFloat() / H
+        return if (sar > ar) { val w = (H * ar).toInt(); val l = (W - w) / 2; Rect(l, 0, l + w, H) }
+        else { val h = (W / ar).toInt(); val t = (H - h) / 2; Rect(0, t, W, t + h) }
+    }
+
+    private fun currentViewerImage(): android.graphics.drawable.Drawable? {
+        val rv = b.pager.getChildAt(0) as? RecyclerView ?: return null
+        val vh = rv.findViewHolderForAdapterPosition(b.pager.currentItem) as? ViewerAdapter.VH ?: return null
+        return vh.img.drawable
+    }
+
+    /** Apple-style mask-reveal zoom between a square grid [thumb] and the photo's [fit] rect (both in
+     *  root coords). A clipping container is the animating MASK (square → photo-aspect); the photo
+     *  inside is shown at its true proportions the whole time (FIT_XY into an aspect-correct view) and
+     *  only uniformly scaled, so it never distorts. [opening] true grows thumb→fit, false shrinks
+     *  fit→thumb. The container returns to [onEnd] so the caller can remove it. */
+    private fun runClipZoom(dr: android.graphics.drawable.Drawable, thumb: Rect, fit: Rect, opening: Boolean, onEnd: (View) -> Unit) {
+        val hero = FrameLayout(this).apply { clipChildren = true }
+        val img = ImageView(this).apply {
+            // CENTER_CROP (not FIT_XY) so the image is never stretched to the rect's aspect; and use the
+            // BITMAP, never the live Drawable instance — sharing it rewrites the grid thumb's / viewer's
+            // drawable bounds, which broke the MATRIX-scaled viewer (2× on reopen) and the zoom-out.
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            val bmp = (dr as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            if (bmp != null) setImageBitmap(bmp) else setImageDrawable(dr.constantState?.newDrawable()?.mutate() ?: dr)
+        }
+        // The photo view is always full (fit) size and centred; the hero's smaller bounds mask it to a
+        // centred square at the start — exactly the grid thumbnail's centre-crop.
+        hero.addView(img, FrameLayout.LayoutParams(fit.width(), fit.height(), Gravity.CENTER))
+        b.root.addView(hero, FrameLayout.LayoutParams(fit.width(), fit.height()))
+        val lp = hero.layoutParams as FrameLayout.LayoutParams
+        // At the thumb end the photo's shorter side must span the square window → centre-crop match.
+        val imgScaleThumb = thumb.width().toFloat() / minOf(fit.width(), fit.height()).coerceAtLeast(1)
+        fun frame(p: Float) {  // p: 0 = thumb, 1 = fit
+            lp.width = lerpI(thumb.width(), fit.width(), p)
+            lp.height = lerpI(thumb.height(), fit.height(), p)
+            lp.leftMargin = lerpI(thumb.left, fit.left, p)
+            lp.topMargin = lerpI(thumb.top, fit.top, p)
+            hero.layoutParams = lp
+            val s = imgScaleThumb + (1f - imgScaleThumb) * p
+            img.scaleX = s; img.scaleY = s
+        }
+        val start = if (opening) 0f else 1f; val end = if (opening) 1f else 0f
+        frame(start)
+        ValueAnimator.ofFloat(start, end).apply {
+            duration = 300; interpolator = zoomEase
+            addUpdateListener { frame(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(a: Animator) { onEnd(hero) } })
+            start()
+        }
+    }
+
+    private fun lerpI(a: Int, b: Int, p: Float) = (a + (b - a) * p).toInt()
+
+    private fun openViewer(index: Int, source: ImageView? = null) {
         b.viewer.visibility = View.VISIBLE
         b.pager.setCurrentItem(index, false)
         updateViewerChrome()
+        updateSwitcherVisibility()
+        // setCurrentItem to the already-current page won't fire onPageSelected, so kick off video here.
+        b.pager.post { syncVideoForPage(index) }
+        val dr = source?.drawable
+        val from = source?.let { rectInRoot(it) }
+        zoomDrawable = dr
+        if (dr != null && from != null && b.root.width > 0) {
+            // Grid lifts off into full-screen: hide the real viewer, grow a hero from the thumbnail,
+            // then crossfade the viewer in over the hero at the end.
+            b.viewer.alpha = 0f
+            runClipZoom(dr, from, photoFitRect(index), opening = true) { hero ->
+                b.viewer.animate().alpha(1f).setDuration(120).withEndAction { b.root.removeView(hero) }.start()
+            }
+        } else {
+            b.viewer.alpha = 1f
+        }
     }
 
-    private fun closeViewer() { b.viewer.visibility = View.GONE }
+    private fun closeViewer() {
+        detachVideo()
+        val cur = b.pager.currentItem
+        val dr = currentViewerImage() ?: zoomDrawable
+        val target = findThumbRect(cur)
+        if (dr != null && target != null && b.root.width > 0) {
+            runClipZoom(dr, target, photoFitRect(cur), opening = false) { hero ->
+                b.viewer.visibility = View.GONE
+                b.viewer.alpha = 1f
+                b.root.removeView(hero)
+                updateSwitcherVisibility()
+            }
+            b.viewer.alpha = 0f   // hero (added above) now covers the frame; hide the real viewer under it
+        } else {
+            b.viewer.visibility = View.GONE; b.viewer.alpha = 1f; updateSwitcherVisibility()
+        }
+    }
 
     private fun updateViewerChrome() {
         b.viewerCount.text = "${b.pager.currentItem + 1} of ${visiblePhotos.size}"
@@ -412,23 +925,79 @@ class GalleryActivity : AppCompatActivity() {
 
     private fun updateViewerHideLabel() {
         val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return
-        b.viewerHide.text = if (prefs.isHidden(p.id)) "Show" else "Hide"
+        // Hidden → eye (tap to show); visible → eye-slash (tap to hide).
+        b.viewerHide.setImageResource(if (prefs.isHidden(p.id)) R.drawable.ic_eye else R.drawable.ic_eye_slash)
     }
 
     private inner class ViewerAdapter : RecyclerView.Adapter<ViewerAdapter.VH>() {
-        inner class VH(val img: ImageView) : RecyclerView.ViewHolder(img)
+        inner class VH(val root: FrameLayout, val img: ZoomableImageView, val spinner: SpinnerView,
+                       val playerView: PlayerView) : RecyclerView.ViewHolder(root)
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val img = ImageView(parent.context).apply {
-                layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
-                scaleType = ImageView.ScaleType.FIT_CENTER
+            val ctx = parent.context
+            val img = ZoomableImageView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
                 setOnClickListener { toggleViewerBars() }
             }
-            return VH(img)
+            // Video surface, overlaid on the poster image; attached to the shared player only while
+            // this page is the current one. No built-in controls — we use our own glass pill.
+            val playerView = PlayerView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setBackgroundColor(Color.BLACK)
+                setShutterBackgroundColor(Color.TRANSPARENT)   // let the poster show until first frame
+                visibility = View.GONE
+                setOnClickListener { toggleViewerBars() }
+            }
+            // iOS-style loading wheel shown until the full photo arrives (so it's never a black screen).
+            val spinner = SpinnerView(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
+            }
+            val root = FrameLayout(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
+                addView(img); addView(playerView); addView(spinner)
+            }
+            return VH(root, img, spinner, playerView)
         }
         override fun getItemCount() = visiblePhotos.size
         override fun onBindViewHolder(h: VH, position: Int) {
             val p = visiblePhotos[position]
-            h.img.load(p.uri) { crossfade(true); memoryCacheKey("${p.id}:full"); diskCacheKey("${p.id}:full") }
+            h.img.resetZoom()
+            // Recycled holder: detach any video surface; the image below shows the poster/photo.
+            h.playerView.player = null
+            h.playerView.visibility = View.GONE
+            idle.reset()   // viewing/loading a photo keeps the frame from drifting back to the slideshow
+            val tf = ThumbStore.file(this@GalleryActivity, p.id)
+            // The loading wheel stays up over the (blurry) thumb until the sharp image arrives.
+            h.spinner.visibility = View.VISIBLE
+            if (tf.exists() && tf.length() > 0) {
+                // Never a black screen: show the local grid thumbnail INSTANTLY, then sharpen on top.
+                h.img.load(tf) {
+                    crossfade(false); memoryCacheKey(p.id)
+                    listener(onSuccess = { _, _ -> loadFull(h, p) }, onError = { _, _ -> loadFull(h, p) })
+                }
+            } else {
+                loadFull(h, p)
+            }
+        }
+        private fun loadFull(h: VH, p: Photo) {
+            // Display the MEDIUM derivative, not the full original: it's screen-resolution (so it
+            // arrives in well under a second and stays cached), and it's a standard oriented JPEG —
+            // which also avoids the full original's occasional wrong rotation (portrait as landscape)
+            // on photos whose original carries EXIF the decoder mis-applies.
+            val url = p.fallbackUri ?: p.uri
+            h.img.load(url) {
+                // NO crossfade: Coil's CrossfadeDrawable reports a UNION of placeholder+result intrinsic
+                // sizes, so a differently-oriented thumb placeholder would give the matrix a wrong aspect
+                // that sticks (portrait photo displayed landscape). A clean drawable keeps orientation right.
+                crossfade(false)
+                memoryCacheKey("${p.id}:disp"); diskCacheKey("${p.id}:disp")
+                placeholderMemoryCacheKey(p.id)   // keep the thumb on screen while the sharp one loads
+                listener(
+                    onSuccess = { _, _ -> h.spinner.visibility = View.GONE; idle.reset() },
+                    onError = { _, _ -> h.spinner.visibility = View.GONE }
+                )
+            }
         }
     }
 
@@ -440,6 +1009,13 @@ class GalleryActivity : AppCompatActivity() {
             if (!show) { b.viewerBar.visibility = View.INVISIBLE; b.viewerScrim.visibility = View.INVISIBLE }
         }.start()
         b.viewerScrim.animate().alpha(a).setDuration(180).start()
+        // Keep the video pill in step with the chrome (only when a video is actually showing).
+        if (currentVideoVH != null) {
+            if (show) b.videoControls.visibility = View.VISIBLE
+            b.videoControls.animate().alpha(a).setDuration(180).withEndAction {
+                if (!show) b.videoControls.visibility = View.INVISIBLE
+            }.start()
+        }
     }
 
     private fun goImmersive() {

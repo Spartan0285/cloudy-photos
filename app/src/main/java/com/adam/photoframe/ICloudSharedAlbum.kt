@@ -375,12 +375,14 @@ object ICloudSharedAlbum {
         // Lower-res fallback if the full-res original fails to load.
         val fallback = if (origStill != null) (medUrl ?: thumbUrl) else thumbUrl
 
-        val usingOrig = origStill != null
-        val w = (if (usingOrig) f.optJSONObject("resOriginalWidth")?.optInt("value") else null)
-            ?: f.optJSONObject("resJPEGMedWidth")?.optInt("value")
+        // Use the MEDIUM derivative's dimensions, NOT the original's. resOriginalWidth/Height is the RAW
+        // sensor size, which for an EXIF-rotated photo carries the un-rotated orientation (landscape
+        // numbers for a portrait shot). The decoded pixels are fine, but those wrong metadata dims were
+        // flipping the zoom-mask crop and the bento tile aspect. The medium derivative is already
+        // EXIF-oriented and is what we display (fallbackUri), so its dims match the pixels.
+        val w = f.optJSONObject("resJPEGMedWidth")?.optInt("value")
             ?: f.optJSONObject("resOriginalWidth")?.optInt("value") ?: 0
-        val h = (if (usingOrig) f.optJSONObject("resOriginalHeight")?.optInt("value") else null)
-            ?: f.optJSONObject("resJPEGMedHeight")?.optInt("value")
+        val h = f.optJSONObject("resJPEGMedHeight")?.optInt("value")
             ?: f.optJSONObject("resOriginalHeight")?.optInt("value") ?: 0
         val date = f.optJSONObject("originalCreationDate")?.optLong("value")
             ?: f.optJSONObject("importDate")?.optLong("value") ?: 0L
