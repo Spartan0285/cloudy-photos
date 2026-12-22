@@ -328,6 +328,13 @@ class SettingsActivity : AppCompatActivity() {
             catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
         })
 
+        // AIRPLAY (beta) — cast the current slide to an Apple TV. Opens an isolated picker screen;
+        // does not touch the shipping slideshow.
+        c.addView(header("AirPlay"))
+        groupOf(c).let { g -> airplayRow(g) }
+        c.addView(footnote("Beta. Shows the frame\u2019s current photo on an Apple TV or other AirPlay " +
+            "receiver on your Wi\u2011Fi. Newer Apple TVs that require pairing aren\u2019t supported yet."))
+
         // DEVICE — reset, restart, power off (restart/power off need root on the frame).
         c.addView(header("Device"))
         c.addView(ghostButton("Restart Frame") { confirmRestart() })
@@ -606,6 +613,28 @@ class SettingsActivity : AppCompatActivity() {
     /** Opens the iOS-style Software Update screen (version, auto-update controls, update card). */
     private fun onUpdateRowTap() {
         startActivity(Intent(this, SoftwareUpdateActivity::class.java))
+    }
+
+    /** "Cast to Apple TV" with a BETA chip; opens the isolated AirPlay picker. */
+    private fun airplayRow(group: LinearLayout) {
+        val row = rowBase()
+        row.addView(labelView("Cast to Apple TV"), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        })
+        row.addView(TextView(this).apply {
+            text = "BETA"; setTextColor(Color.WHITE); typeface = tfSemi
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); includeFontPadding = false
+            letterSpacing = 0.04f; setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = GradientDrawable().apply { setColor(0xFFFF9500.toInt()); cornerRadius = dp(7).toFloat() }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            marginStart = dp(10); gravity = Gravity.CENTER_VERTICAL
+        })
+        row.addView(View(this), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row.addView(ImageView(this).apply { setImageResource(R.drawable.ic_chevron) },
+            LinearLayout.LayoutParams(dp(13), dp(13)).apply { gravity = Gravity.CENTER_VERTICAL })
+        row.isClickable = true
+        row.setOnClickListener { startActivity(Intent(this, AirPlayActivity::class.java)) }
+        addRow(group, row)
     }
 
     /** "Photo cache — N used · M free" with a blue Clear action. */

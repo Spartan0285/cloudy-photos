@@ -211,6 +211,42 @@ Only if/when needed:
 
 ---
 
+## 7b. What shipped first: the photo sender (beta)
+
+The **photo sender** from §6 step 2 is now built and wired (the first concrete AirPlay feature):
+
+- `airplay/AirPlaySender.kt` — `HttpAirPlaySender`, a real legacy-HTTP-API sender over
+  `HttpURLConnection` (no new dependency). `start()` probes `GET /server-info`; `sendPhoto()` does
+  `PUT /photo` with the JPEG bytes and headers `Content-Type: image/jpeg`, `X-Apple-Session-ID`,
+  `X-Apple-Transition`, `X-Apple-AssetKey`; `stop()` does `POST /stop`. 4 s connect / 8 s read
+  timeouts. Returns a `CastResult` (OK / UNREACHABLE / NEEDS_PAIRING / FAILED).
+- `airplay/AirPlayDiscovery.kt` — now also acquires a `WifiManager.MulticastLock` while browsing
+  (released on `stop()`), because mDNS multicast is otherwise dropped on this frame's Wi‑Fi stack.
+- `AndroidManifest.xml` — added `CHANGE_WIFI_MULTICAST_STATE` (for the MulticastLock) and registered
+  the beta `AirPlayActivity`. `targetSdk` is 30, so `NEARBY_WIFI_DEVICES` is **not** needed. The
+  sender needs no foreground service.
+- `AirPlayActivity.kt` + a **Settings → AirPlay (beta)** row — an isolated device picker: live
+  `NsdManager` discovery lists receivers; tapping one casts the current slide
+  (`prefs.lastFrameId`'s cached JPEG, or a generated "Cloudy Photos" test card if the frame hasn't
+  shown a photo yet). The shipping slideshow/library view code is untouched. The picker screen shows
+  only device names + a status line, never the photo, so it is safe to view.
+
+### The AirPlay‑2 pairing limitation (the known wall)
+Modern Apple TVs / HomePods require an **AirPlay‑2 pairing handshake** (SRP‑6a / X25519 / HKDF /
+ChaCha20‑Poly1305 — the HomeKit crypto family, §1.3) before they will accept `/photo`. A pairing‑
+gated receiver rejects the unpaired `PUT /photo` (or even `GET /server-info`) with **HTTP 401/403**.
+The sender detects that status and returns `CastResult.NEEDS_PAIRING`, and the UI surfaces a clear
+"this receiver needs pairing, not supported yet" message (an iOS‑style alert) instead of failing
+silently. Casting therefore works today only against **legacy Apple TVs** or receivers set to
+**AirPlay → Allow Access → Anyone on the Same Network / Everyone**. Implementing pairing itself
+(crib from the MIT `java-airplay-lib`) is the documented next step (§6 step 3) and is **not** done.
+
+### Still the documented next step: the receiver
+The **receiver** (iPhone → frame) remains the larger, later task: `airplay/AirPlayReceiver.kt` is
+still the untouched `StubAirPlayReceiver`. It needs the NDK port of the UxPlay/RPiPlay C core with a
+`MediaCodec` sink plus the FairPlay/AirPlay‑2 handshake (§2/§5) — a build‑system change, not a
+Gradle artifact. Scheduled last, as before.
+
 ## 8. Sources
 
 - RPiPlay — https://github.com/FD-/RPiPlay

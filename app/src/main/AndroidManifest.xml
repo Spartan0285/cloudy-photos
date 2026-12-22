@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- AirPlay (beta): hold a WifiManager.MulticastLock so mDNS/Bonjour discovery of AirPlay
+         receivers is delivered reliably on this frame's Wi-Fi stack. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Frame is single-purpose; read photos from any folder the user drops them in. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
@@ -22,6 +25,7 @@
         android:supportsRtl="true"
         android:hardwareAccelerated="true"
         android:largeHeap="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.PhotoFrame">
 
         <activity
@@ -66,6 +70,15 @@
             android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.PhotoFrame.Fullscreen" />
+
+        <!-- AirPlay (beta) device picker — cast the current slide to an Apple TV. Isolated from the
+             shipping slideshow; reached only from Settings. -->
+        <activity
+            android:name=".AirPlayActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.PhotoFrame" />
 
         <activity
             android:name=".SoftwareUpdateActivity"

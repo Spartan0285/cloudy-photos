@@ -3,6 +3,7 @@ package com.adam.photoframe.airplay
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 
@@ -30,12 +31,16 @@ class AirPlayDiscovery(context: Context) {
         fun onError(message: String) {}
     }
 
-    private val nsd = context.applicationContext
-        .getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val appContext = context.applicationContext
+    private val nsd = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
     private val found = ConcurrentHashMap<String, AirPlayDevice>()
     private var listener: Listener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    /** Held while discovering so the OS keeps delivering mDNS multicast to this app (needed on this
+     *  frame's Wi-Fi stack — see `docs/airplay-research.md` §4). Released in [stop]. */
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     @Volatile private var running = false
 
@@ -54,14 +59,27 @@ class AirPlayDiscovery(context: Context) {
         this.listener = listener
         running = true
 
+        // mDNS arrives over multicast; some OEM Wi-Fi stacks (this frame included) drop it unless a
+        // MulticastLock is held. Acquire before browsing; released in stop(). Needs the manifest's
+        // CHANGE_WIFI_MULTICAST_STATE permission.
+        try {
+            multicastLock = wifi?.createMulticastLock("cloudy-airplay")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "MulticastLock acquire failed: ${t.message}")
+        }
+
         val dl = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {
                 Log.d(TAG, "discovery started: $serviceType")
             }
 
             override fun onServiceFound(info: NsdServiceInfo) {
-                // Resolve to get host/port/TXT. NsdManager wants resolutions serialized on old APIs.
-                resolve(info)
+                // Resolve to get host/port/TXT. NsdManager allows only ONE resolveService in flight at
+                // a time (a second overlapping call fails with FAILURE_ALREADY_ACTIVE=3), so queue them.
+                enqueueResolve(info)
             }
 
             override fun onServiceLost(info: NsdServiceInfo) {
@@ -103,6 +121,15 @@ class AirPlayDiscovery(context: Context) {
             }
         }
         discoveryListener = null
+        try { multicastLock?.takeIf { it.isHeld }?.release() } catch (t: Throwable) {
+            Log.w(TAG, "MulticastLock release failed: ${t.message}")
+        }
+        multicastLock = null
+        synchronized(resolveLock) {
+            resolveQueue.clear()
+            resolveInFlight = false
+            retryCounts.clear()
+        }
         listener = null
         found.clear()
         running = false
@@ -111,29 +138,83 @@ class AirPlayDiscovery(context: Context) {
     /** Snapshot of currently-known devices. */
     fun devices(): List<AirPlayDevice> = found.values.toList()
 
+    // ---------------- Serialized resolution ----------------
+    // NsdManager.resolveService accepts only one request at a time; overlapping calls fail with
+    // FAILURE_ALREADY_ACTIVE (3). We therefore pump a single resolution at a time through a queue,
+    // starting the next from each listener callback, with a bounded retry for the ALREADY_ACTIVE race.
+
+    private val resolveLock = Any()
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolveInFlight = false
+    private val retryCounts = HashMap<String, Int>()
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun enqueueResolve(info: NsdServiceInfo) {
+        synchronized(resolveLock) {
+            // De-dupe: if it's already queued for this service name, skip.
+            if (resolveQueue.any { it.serviceName == info.serviceName }) return
+            resolveQueue.addLast(info)
+        }
+        pumpResolve()
+    }
+
+    private fun pumpResolve() {
+        val next: NsdServiceInfo
+        synchronized(resolveLock) {
+            if (!running || resolveInFlight) return
+            next = resolveQueue.removeFirstOrNull() ?: return
+            resolveInFlight = true
+        }
+        resolve(next)
+    }
+
+    /** Mark the current resolution finished and start the next queued one. */
+    private fun finishResolve() {
+        synchronized(resolveLock) { resolveInFlight = false }
+        pumpResolve()
+    }
+
     private fun resolve(info: NsdServiceInfo) {
         val resolveListener = object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                // ALREADY_ACTIVE (3) is common when resolutions overlap; a real impl would retry
-                // behind a serial queue. TODO(v-next): serialize + backoff retry.
-                Log.w(TAG, "resolve failed ${serviceInfo.serviceName} ($errorCode)")
+                val name = serviceInfo.serviceName ?: ""
+                // ALREADY_ACTIVE (3) means we raced the platform's single-resolver limit: re-queue
+                // with a short backoff (bounded) and move on to the next in the meantime.
+                if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && running) {
+                    val tries = synchronized(resolveLock) {
+                        val n = (retryCounts[name] ?: 0) + 1; retryCounts[name] = n; n
+                    }
+                    if (tries <= MAX_RESOLVE_RETRIES) {
+                        handler.postDelayed({ enqueueResolve(serviceInfo) }, RESOLVE_RETRY_MS)
+                    } else {
+                        Log.w(TAG, "resolve gave up for $name after $tries tries")
+                    }
+                } else {
+                    Log.w(TAG, "resolve failed $name ($errorCode)")
+                }
+                finishResolve()
             }
 
             override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                synchronized(resolveLock) { retryCounts.remove(serviceInfo.serviceName) }
                 val device = serviceInfo.toAirPlayDevice()
                 found[serviceInfo.serviceName] = device
                 listener?.onDeviceFound(device)
+                finishResolve()
             }
         }
         try {
             nsd.resolveService(info, resolveListener)
         } catch (t: Throwable) {
             Log.w(TAG, "resolveService threw: ${t.message}")
+            finishResolve()
         }
     }
 
     companion object {
         private const val TAG = "AirPlayDiscovery"
+        private const val MAX_RESOLVE_RETRIES = 4
+        private const val RESOLVE_RETRY_MS = 250L
     }
 }
 
