@@ -3,7 +3,9 @@ package com.adam.photoframe
 import android.graphics.Bitmap
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.widget.ImageView
 import androidx.annotation.RequiresApi
@@ -106,6 +108,28 @@ object Glass {
             setColor(0x59101014)                 // translucent dark
             cornerRadius = radiusPx
             setStroke((radiusPx * 0.06f).coerceAtLeast(1f).toInt(), 0x33FFFFFF)
+        }
+    }
+
+    /**
+     * A synthesized liquid-glass background for chrome that has NO photo backdrop to refract
+     * (e.g. the Settings screen, or a solid-colour surface): a frosted dark fill, a bright edge
+     * rim, and a soft top sheen, so it reads like the app's real glass even without live content
+     * behind it. [radiusPx] is the corner radius (use half the height for a capsule). Keeps a dark
+     * fill so white text/icons stay legible over both light and dark backgrounds.
+     */
+    fun glow(radiusPx: Float): Drawable {
+        val fill = GradientDrawable().apply {
+            setColor(0x8C000000.toInt())                       // frosted dark
+            cornerRadius = radiusPx
+            setStroke(2, 0x4DFFFFFF)                            // bright glass rim
+        }
+        val sheen = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0x3DFFFFFF, 0x0FFFFFFF, 0x00FFFFFF)      // specular highlight fading down
+        ).apply { cornerRadius = radiusPx }
+        return LayerDrawable(arrayOf(fill, sheen)).apply {
+            setLayerInset(1, 2, 2, 2, 2)                        // keep the rim crisp under the sheen
         }
     }
 }

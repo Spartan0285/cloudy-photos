@@ -38,6 +38,15 @@ import java.io.File
 
 class SettingsActivity : AppCompatActivity() {
 
+    companion object {
+        /** When true, open scrolled to the Slideshow section (from the duration/transition dropdowns). */
+        const val EXTRA_SCROLL_SLIDESHOW = "scroll_slideshow"
+    }
+
+    private var slideshowHeader: View? = null
+    private lateinit var settingsBar: LinearLayout   // large-title bar (fades out on scroll)
+    private var headerFadeDist = 1                    // scroll distance over which title collapses
+
     private lateinit var b: ActivitySettingsBinding
     private lateinit var prefs: Prefs
 
@@ -112,7 +121,15 @@ class SettingsActivity : AppCompatActivity() {
         tfDispSemi = ResourcesCompat.getFont(this, R.font.sf_pro_display_semibold)!!
         tfBold = ResourcesCompat.getFont(this, R.font.sf_pro_display_bold)!!
         buildUi()
+        buildTopHeader()
         b.root.silenceTapSounds()
+        b.scroll.setOnScrollChangeListener { _, _, y, _, _ -> onSettingsScroll(y) }
+        val scrollToSlideshow = intent.getBooleanExtra(EXTRA_SCROLL_SLIDESHOW, false)
+        b.scroll.post {
+            headerFadeDist = settingsBar.height.coerceAtLeast(dp(40))
+            if (scrollToSlideshow) slideshowHeader?.let { b.scroll.scrollTo(0, (it.top - dp(16)).coerceAtLeast(0)) }
+            onSettingsScroll(b.scroll.scrollY)   // set initial crossfade state
+        }
         autoCheckForUpdate()
     }
 
@@ -133,29 +150,72 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------- iOS large-title collapse ----------------
+
+    /** A liquid-glass "Close" pill (the app's translucent-tint glass fallback, which Settings uses
+     *  since there's no photo backdrop to refract): frosted dark fill, hairline rim, white text. */
+    private fun closePill() = TextView(this).apply {
+        text = "Close"; setTextColor(Color.WHITE); typeface = tfSemi
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
+        gravity = Gravity.CENTER
+        setPadding(dp(18), dp(8), dp(18), dp(8))
+        background = Glass.glow(dp(19).toFloat())   // frosted fill + rim + sheen (no photo to refract)
+        isClickable = true; isSoundEffectsEnabled = false
+        setOnClickListener { save() }
+    }
+
+    /** Builds the fixed compact header: translucent bar (rows show through), centered "Settings" at
+     *  row-text size, and a Close pill — all starting hidden, faded in by [onSettingsScroll]. */
+    private fun buildTopHeader() {
+        val h = b.topHeader
+        h.setBackgroundColor(if (light) 0xCCF2F2F7.toInt() else 0xCC000000.toInt())
+        // Fixed-height bar with NO vertical padding: the title and pill are centered within the
+        // full height by gravity, and the bottom hairline sits at the true bottom edge. (Using
+        // bottom padding instead would push the Gravity.BOTTOM hairline up into the padding, so the
+        // visible divider would land above the pill and the pill would look jammed at the bottom.)
+        val barHeight = dp(68)               // comfortably tall; pill (36px) gets even room each side
+        h.layoutParams = h.layoutParams.apply { height = barHeight }
+        h.setPadding(0, 0, 0, 0)
+        h.addView(TextView(this).apply {
+            text = "Settings"; setTextColor(LABEL); typeface = tfSemi
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
+            gravity = Gravity.CENTER
+        }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+        h.addView(closePill(), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT,
+            Gravity.CENTER_VERTICAL or Gravity.END).apply { marginEnd = dp(16) })
+        // Hairline separator along the true bottom edge, like an iOS nav bar when scrolled.
+        h.addView(View(this).apply { setBackgroundColor(if (light) 0x1A000000 else 0x24FFFFFF) },
+            FrameLayout.LayoutParams(MATCH_PARENT, Math.max(1, dp(1)), Gravity.BOTTOM))
+        h.alpha = 0f
+        h.visibility = View.GONE
+    }
+
+    /** Crossfade the large-title bar out and the compact header in as the list scrolls. */
+    private fun onSettingsScroll(y: Int) {
+        val f = (y.toFloat() / headerFadeDist).coerceIn(0f, 1f)
+        settingsBar.alpha = 1f - f
+        b.topHeader.alpha = f
+        b.topHeader.visibility = if (f <= 0.001f) View.GONE else View.VISIBLE
+    }
+
     // ---------------- UI construction ----------------
 
     private fun buildUi() {
         val c = b.content
         b.root.setBackgroundColor(BG)
 
-        // Top bar: title + Done
-        val bar = LinearLayout(this).apply {
+        // Top bar: large title + Close (both fade out as the compact header fades in).
+        settingsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), 0, dp(16), dp(6))
         }
-        bar.addView(TextView(this).apply {
+        settingsBar.addView(TextView(this).apply {
             text = "Settings"; setTextColor(LABEL); typeface = tfBold
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f); letterSpacing = -0.02f
             includeFontPadding = false
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        bar.addView(TextView(this).apply {
-            text = "Done"; setTextColor(BLUE); typeface = tfSemi
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            setPadding(dp(12), dp(10), dp(4), dp(10)); isClickable = true
-            setOnClickListener { save() }
-        })
-        c.addView(bar)
+        settingsBar.addView(closePill(), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        c.addView(settingsBar)
 
         // (Albums live in the tap-to-open Gallery now, not here.)
 
@@ -172,7 +232,7 @@ class SettingsActivity : AppCompatActivity() {
         c.addView(footnote("Light mode themes the Settings screen. The slideshow and Library stay dark so photos pop."))
 
         // SLIDESHOW
-        c.addView(header("Slideshow"))
+        slideshowHeader = header("Slideshow").also { c.addView(it) }
         groupOf(c).let { g ->
             slideDur = spinnerRow(g, "Duration", slideLabels, nearestDurationIndex())
             transitionSp = spinnerRow(g, "Transition", transitionLabels, prefs.transition)
