@@ -166,7 +166,7 @@ class GalleryActivity : AppCompatActivity() {
         b.root.setBackgroundColor(Theme.bg(light))
         b.galleryTitle.setTextColor(Theme.label(light))
         b.galleryCount.setTextColor(Theme.label(light))
-        b.viewer.setBackgroundColor(Theme.bg(light))
+        b.viewer.setBackgroundColor(Color.BLACK)   // full-screen letterbox stays black in both themes
         if (light) {
             // A dark top scrim would fight the now-black title; use a light one so the title stays
             // legible as photos scroll beneath it.

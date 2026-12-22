@@ -107,7 +107,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.root.setBackgroundColor(Theme.bg(light))
         b.albumTitle.setTextColor(Theme.label(light))
         b.albumCount.setTextColor(Theme.label(light))
-        b.viewer.setBackgroundColor(Theme.bg(light))
+        b.viewer.setBackgroundColor(android.graphics.Color.BLACK)   // full-screen letterbox stays black in both themes
 
         link = intent.getStringExtra(EXTRA_LINK) ?: ""
         b.albumTitle.text = intent.getStringExtra(EXTRA_NAME) ?: "Album"
