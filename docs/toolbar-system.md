@@ -39,11 +39,19 @@ tab-fan scaling (`applyChromeScale`). Its dropdowns use `openMorph`/`showChoiceM
 live-refracting sibling of `MenuCard`. This is deliberate: only the Frame sits over a moving backdrop.
 It stays bespoke in `SlideshowActivity`, and it is the behavior the other pieces were built to match.
 
+## Settings-as-data
+
+`SettingsActivity` is declared, not hand-built: `buildSections()` returns a `List<SettingsSection>`
+of `Setting` objects (`Toggle`, `Choice`, `Slider`, `TimePick`, `Action`, `Custom`), and
+`renderSettings()` draws them with the shared row helpers (see `SettingsModel.kt`). **Adding a setting
+is a new entry in `buildSections()`** — no new view code. Common rows persist **live** through their
+`set` lambda the moment they change (iOS-style); only the two free-text fields (weather location,
+local folders) defer to `save()` on Close/idle. `Custom` is the escape hatch for composite/async rows
+(text fields, Storage, Updates, AirPlay).
+
 ## Deferred (next steps)
 
 1. **Unify the two morphs** — give `MenuCard` an optional live-glass backing so `openMorph` /
    `showChoiceMorph` collapse into it; the Frame then uses the same menu with refraction turned on.
 2. **Live mode for `GlassToolbar`** — an opt-in `applyLiveGlass(backdrop, radius)` so the Frame's
    toolbar can adopt the component too.
-3. **Settings-as-data** — define each setting (icon, label, choices, value, onPick) as a data object
-   and render it, so a new setting is a data entry rather than hand-built UI in `SettingsActivity`.

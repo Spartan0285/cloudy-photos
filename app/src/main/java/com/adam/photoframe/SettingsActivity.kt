@@ -70,25 +70,8 @@ class SettingsActivity : AppCompatActivity() {
     private val transitionLabels = listOf("Ken Burns + Fade", "Crossfade", "Dissolve", "Slide", "None")
     private val clockPosLabels = listOf("Top center", "Top left", "Top right", "Center", "Bottom left", "Bottom right")
 
-    private lateinit var slideDur: PickerRow
-    private lateinit var transitionSp: PickerRow
-    private lateinit var clockPosSp: PickerRow
-    private lateinit var lightSw: IosSwitch
-    private lateinit var nightDimSw: IosSwitch
-    private lateinit var shuffleSw: IosSwitch
-    private lateinit var blurSw: IosSwitch
-    private lateinit var playVideosSw: IosSwitch
-    private lateinit var activitySw: IosSwitch
-    private lateinit var faceKbSw: IosSwitch
-    private lateinit var newBannerSw: IosSwitch
-    private lateinit var clockSw: IosSwitch
-    private lateinit var hideClockSw: IosSwitch
-    private lateinit var weatherSw: IosSwitch
-    private lateinit var fahrenheitSw: IosSwitch
+    // The only deferred writes: free-text fields committed in save() (everything else persists live).
     private lateinit var placeEt: EditText
-    private var nightStartH = 22; private var nightStartM = 0
-    private var nightEndH = 7; private var nightEndM = 0
-    private lateinit var tzSpinner: PickerRow
     // Curated US zones (the frame is a US gift: weather is a US zip, units are °F). "" = follow device.
     private val tzIds = listOf("", "America/New_York", "America/Chicago", "America/Denver",
         "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu")
@@ -216,129 +199,152 @@ class SettingsActivity : AppCompatActivity() {
 
         // (Albums live in the tap-to-open Gallery now, not here.)
 
-        // APPEARANCE — first header sits close under the title (not the full inter-section gap).
-        c.addView(header("Appearance").apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(6)
-        })
-        groupOf(c).let { g ->
-            lightSw = switchRow(g, "Light mode", prefs.lightMode)
-            lightSw.setOnCheckedChangeListener { _, on ->
-                if (on != prefs.lightMode) { prefs.lightMode = on; recreate() }
+        // Settings-as-data: the whole screen is declared in buildSections() and drawn by
+        // renderSettings(). Adding a setting is a new entry there, not a new block of view code.
+        renderSettings(c, buildSections())
+    }
+
+    /** The entire Settings screen, as data. Common rows persist LIVE through their set lambda the
+     *  moment they change; the two free-text fields stay deferred (committed in save()). */
+    private fun buildSections(): List<SettingsSection> {
+        val am = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        val musicStream = android.media.AudioManager.STREAM_MUSIC
+        return listOf(
+            SettingsSection("Appearance",
+                "Light mode themes Settings and the Library. The slideshow stays dark so photos pop.",
+                listOf(Setting.Toggle("Light mode", { prefs.lightMode }) {
+                    if (it != prefs.lightMode) { prefs.lightMode = it; recreate() }
+                })),
+            SettingsSection("Slideshow",
+                "A photo\u2019s reactions from your shared albums drift in over it when the slide duration is over 10 seconds.",
+                listOf(
+                    Setting.Choice("Duration", slideLabels, { nearestDurationIndex() }) { prefs.slideSeconds = slideSecs.getOrElse(it) { 8 } },
+                    Setting.Choice("Transition", transitionLabels, { prefs.transition }) { prefs.transition = it },
+                    Setting.Toggle("Shuffle order", { prefs.shuffle }) { prefs.shuffle = it },
+                    Setting.Toggle("Blurred fill behind photos", { prefs.blurredFill }) { prefs.blurredFill = it },
+                    Setting.Toggle("Play videos", { prefs.playVideos }) { prefs.playVideos = it },
+                    Setting.Toggle("Show reactions", { prefs.showActivity }) { prefs.showActivity = it },
+                    Setting.Toggle("Focus Ken Burns on faces", { prefs.faceKenBurns }) { prefs.faceKenBurns = it },
+                    Setting.Toggle("New-photo banner", { prefs.newPhotoBanner }) { prefs.newPhotoBanner = it },
+                )),
+            SettingsSection("Clock & date", null, listOf(
+                Setting.Choice("Position", clockPosLabels, { prefs.clockPosition }) { prefs.clockPosition = it },
+                Setting.Toggle("Show clock & date", { prefs.showClock }) { prefs.showClock = it },
+                Setting.Toggle("Hide until I tap", { prefs.clockHideUntilTap }) { prefs.clockHideUntilTap = it },
+            )),
+            SettingsSection("Weather",
+                "Enter a ZIP code (e.g. 10001) or a city (e.g. Austin, TX).",
+                listOf(
+                    Setting.Toggle("Show weather", { prefs.showWeather }) { prefs.showWeather = it },
+                    Setting.Toggle("Fahrenheit", { prefs.useFahrenheit }) { prefs.useFahrenheit = it },
+                    Setting.Custom { g ->
+                        placeEt = inlineEditRow(g, "Location", "ZIP or city",
+                            prefs.weatherPlace, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+                    },
+                )),
+            SettingsSection("Night dimming",
+                "Dims the screen overnight between these times. A tap wakes it to full brightness for a few minutes. Set the time zone if the clock or dimming is off by hours \u2014 the frame\u2019s own clock may be wrong.",
+                listOf(
+                    Setting.Toggle("Night dimming", { prefs.nightDimEnabled }) { prefs.nightDimEnabled = it },
+                    Setting.TimePick("Dim from", { prefs.nightStartHour to prefs.nightStartMinute }) { h, m ->
+                        prefs.nightStartHour = h; prefs.nightStartMinute = m
+                    },
+                    Setting.TimePick("Until", { prefs.nightEndHour to prefs.nightEndMinute }) { h, m ->
+                        prefs.nightEndHour = h; prefs.nightEndMinute = m
+                    },
+                    Setting.Choice("Time zone", tzLabels,
+                        { tzIds.indexOf(prefs.frameTimeZoneId).let { if (it < 0) 0 else it } }) {
+                        prefs.frameTimeZoneId = tzIds.getOrElse(it) { "" }
+                    },
+                )),
+            SettingsSection("Sound",
+                "Playback volume for videos in your albums. The slideshow keeps videos muted.",
+                listOf(Setting.Slider("Volume", { am.getStreamVolume(musicStream) },
+                    am.getStreamMaxVolume(musicStream)) { am.setStreamVolume(musicStream, it, 0) })),
+            SettingsSection("Local photo folders",
+                "One folder per line. Photos you copy to the frame appear here.",
+                listOf(Setting.Custom { g ->
+                    localEt = EditText(this).apply {
+                        setText(prefs.localFolders.joinToString("\n"))
+                        hint = "/sdcard/PhotoFrame"; setHintTextColor(VALUE); setTextColor(LABEL)
+                        typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                        background = null; gravity = Gravity.TOP or Gravity.START
+                        minLines = 1; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        setPadding(dp(16), dp(12), dp(16), dp(12))
+                        setAutofillHints()
+                    }
+                    g.addView(localEt)
+                })),
+            SettingsSection("Storage",
+                "Photos you\u2019ve opened are kept on the frame so they load instantly and work offline. " +
+                    "If the frame runs low on space, Cloudy stops caching and streams photos instead. An " +
+                    "installed SD card is used for the cache automatically. Rebuild re-downloads everything " +
+                    "from your albums if a photo ever shows wrong.",
+                listOf(Setting.Custom { g -> storageRow(g) })),
+            SettingsSection("Updates",
+                "Version ${UpdateManager.currentVersion(this)}. Updates install automatically overnight; " +
+                    "some frames finish with a single on-screen tap.",
+                listOf(Setting.Custom { g -> updateRow(g) })),
+            // Headerless footer buttons.
+            SettingsSection(items = listOf(
+                Setting.Action("Open Android Settings") {
+                    try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
+                },
+                Setting.Action("Developer options (ADB)") {
+                    try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                    catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
+                },
+            )),
+            SettingsSection("AirPlay",
+                "Beta. Shows the frame\u2019s current photo on an Apple TV or other AirPlay receiver on your " +
+                    "Wi\u2011Fi. Newer Apple TVs that require pairing aren\u2019t supported yet.",
+                listOf(Setting.Custom { g -> airplayRow(g) })),
+            SettingsSection("Device",
+                "Restart and Power Off control the frame itself. Reset erases everything and returns Cloudy to a fresh setup.",
+                listOf(
+                    Setting.Action("Restart Frame") { confirmRestart() },
+                    Setting.Action("Power Off") { confirmPowerOff() },
+                    Setting.Action("Reset Cloudy Photos", RED) { confirmReset() },
+                )),
+        )
+    }
+
+    /** Draws [sections] into [c] as iOS-style grouped rows. The first header hugs the title; the
+     *  "Slideshow" header is kept for the scroll-to-slideshow jump. */
+    private fun renderSettings(c: LinearLayout, sections: List<SettingsSection>) {
+        var firstHeaderDone = false
+        for (sec in sections) {
+            sec.header?.let { title ->
+                val hv = header(title)
+                if (!firstHeaderDone) {
+                    (hv.layoutParams as LinearLayout.LayoutParams).topMargin = dp(6); firstHeaderDone = true
+                }
+                c.addView(hv)
+                if (title == "Slideshow") slideshowHeader = hv
             }
-        }
-        c.addView(footnote("Light mode themes Settings and the Library. The slideshow stays dark so photos pop."))
-
-        // SLIDESHOW
-        slideshowHeader = header("Slideshow").also { c.addView(it) }
-        groupOf(c).let { g ->
-            slideDur = spinnerRow(g, "Duration", slideLabels, nearestDurationIndex())
-            transitionSp = spinnerRow(g, "Transition", transitionLabels, prefs.transition)
-            shuffleSw = switchRow(g, "Shuffle order", prefs.shuffle)
-            blurSw = switchRow(g, "Blurred fill behind photos", prefs.blurredFill)
-            playVideosSw = switchRow(g, "Play videos", prefs.playVideos)
-            activitySw = switchRow(g, "Show reactions", prefs.showActivity)
-            faceKbSw = switchRow(g, "Focus Ken Burns on faces", prefs.faceKenBurns)
-            newBannerSw = switchRow(g, "New-photo banner", prefs.newPhotoBanner)
-        }
-        c.addView(footnote("A photo\u2019s reactions from your shared albums drift in over it when the slide duration is over 10 seconds."))
-
-        // CLOCK
-        c.addView(header("Clock & date"))
-        groupOf(c).let { g ->
-            clockPosSp = spinnerRow(g, "Position", clockPosLabels, prefs.clockPosition)
-            clockSw = switchRow(g, "Show clock & date", prefs.showClock)
-            hideClockSw = switchRow(g, "Hide until I tap", prefs.clockHideUntilTap)
-        }
-
-        // WEATHER
-        c.addView(header("Weather"))
-        groupOf(c).let { g ->
-            weatherSw = switchRow(g, "Show weather", prefs.showWeather)
-            fahrenheitSw = switchRow(g, "Fahrenheit", prefs.useFahrenheit)
-            placeEt = inlineEditRow(g, "Location", "ZIP or city",
-                prefs.weatherPlace, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
-        }
-        c.addView(footnote("Enter a ZIP code (e.g. 10001) or a city (e.g. Austin, TX)."))
-
-        // NIGHT
-        c.addView(header("Night dimming"))
-        nightStartH = prefs.nightStartHour; nightStartM = prefs.nightStartMinute
-        nightEndH = prefs.nightEndHour; nightEndM = prefs.nightEndMinute
-        groupOf(c).let { g ->
-            nightDimSw = switchRow(g, "Night dimming", prefs.nightDimEnabled)
-            timeRow(g, "Dim from", { nightStartH to nightStartM }) { h, m -> nightStartH = h; nightStartM = m }
-            timeRow(g, "Until", { nightEndH to nightEndM }) { h, m -> nightEndH = h; nightEndM = m }
-            val tzSel = tzIds.indexOf(prefs.frameTimeZoneId).let { if (it < 0) 0 else it }
-            tzSpinner = spinnerRow(g, "Time zone", tzLabels, tzSel)
-        }
-        c.addView(footnote("Dims the screen overnight between these times. A tap wakes it to full brightness for a few minutes. Set the time zone if the clock or dimming is off by hours \u2014 the frame\u2019s own clock may be wrong."))
-
-        // SOUND
-        c.addView(header("Sound"))
-        groupOf(c).let { g ->
-            val am = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
-            val maxv = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
-            sliderRow(g, "Volume", am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC), maxv) { v ->
-                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, 0)
+            val groupItems = sec.items.filterNot { it is Setting.Action }
+            if (groupItems.isNotEmpty()) {
+                val g = groupOf(c)
+                for (item in groupItems) renderInGroup(g, item)
             }
-        }
-        c.addView(footnote("Playback volume for videos in your albums. The slideshow keeps videos muted."))
-
-        // LOCAL PHOTOS
-        c.addView(header("Local photo folders"))
-        groupOf(c).let { g ->
-            localEt = EditText(this).apply {
-                setText(prefs.localFolders.joinToString("\n"))
-                hint = "/sdcard/PhotoFrame"; setHintTextColor(VALUE); setTextColor(LABEL)
-                typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                background = null; gravity = Gravity.TOP or Gravity.START
-                minLines = 1; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                setAutofillHints()
+            for (item in sec.items) if (item is Setting.Action) {
+                c.addView(ghostButton(item.label, item.tint ?: BLUE) { item.onClick() })
             }
-            g.addView(localEt)
+            sec.footnote?.let { c.addView(footnote(it)) }
         }
-        c.addView(footnote("One folder per line. Photos you copy to the frame appear here."))
+    }
 
-        // STORAGE — cache size + free space, with a Clear action.
-        c.addView(header("Storage"))
-        groupOf(c).let { g -> storageRow(g) }
-        c.addView(footnote("Photos you\u2019ve opened are kept on the frame so they load instantly and " +
-            "work offline. If the frame runs low on space, Cloudy stops caching and streams photos " +
-            "instead. An installed SD card is used for the cache automatically. Rebuild re-downloads " +
-            "everything from your albums if a photo ever shows wrong."))
-
-        // UPDATES — a single row that opens the iOS-style Software Update screen.
-        c.addView(header("Updates"))
-        groupOf(c).let { g ->
-            updateRow(g)
+    /** Renders one group-row setting using the shared row helpers; wires live persistence. */
+    private fun renderInGroup(g: LinearLayout, item: Setting) {
+        when (item) {
+            is Setting.Toggle -> switchRow(g, item.label, item.get())
+                .setOnCheckedChangeListener { _, on -> item.set(on) }
+            is Setting.Choice -> spinnerRow(g, item.label, item.options, item.get()) { item.set(it) }
+            is Setting.Slider -> sliderRow(g, item.label, item.get(), item.max) { item.set(it) }
+            is Setting.TimePick -> timeRow(g, item.label, item.get) { h, m -> item.set(h, m) }
+            is Setting.Custom -> item.build(g)
+            is Setting.Action -> {} // standalone buttons are rendered outside the group
         }
-        c.addView(footnote("Version ${UpdateManager.currentVersion(this)}. Updates install automatically " +
-            "overnight; some frames finish with a single on-screen tap."))
-
-        // Footer buttons
-        c.addView(ghostButton("Open Android Settings") {
-            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
-        })
-        c.addView(ghostButton("Developer options (ADB)") {
-            try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-            catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
-        })
-
-        // AIRPLAY (beta) — cast the current slide to an Apple TV. Opens an isolated picker screen;
-        // does not touch the shipping slideshow.
-        c.addView(header("AirPlay"))
-        groupOf(c).let { g -> airplayRow(g) }
-        c.addView(footnote("Beta. Shows the frame\u2019s current photo on an Apple TV or other AirPlay " +
-            "receiver on your Wi\u2011Fi. Newer Apple TVs that require pairing aren\u2019t supported yet."))
-
-        // DEVICE — reset, restart, power off (restart/power off need root on the frame).
-        c.addView(header("Device"))
-        c.addView(ghostButton("Restart Frame") { confirmRestart() })
-        c.addView(ghostButton("Power Off") { confirmPowerOff() })
-        c.addView(ghostButton("Reset Cloudy Photos", RED) { confirmReset() })
-        c.addView(footnote("Restart and Power Off control the frame itself. Reset erases everything and " +
-            "returns Cloudy to a fresh setup."))
     }
 
     // ---------------- Device actions ----------------
@@ -493,7 +499,8 @@ class SettingsActivity : AppCompatActivity() {
      * dropdowns — never a stock Android Spinner, so every dropdown in the app looks and animates
      * alike. Shows the current value (gray, iOS-style) + chevron; the frosted card grows out of it.
      */
-    private fun spinnerRow(group: LinearLayout, label: String, items: List<String>, sel: Int): PickerRow {
+    private fun spinnerRow(group: LinearLayout, label: String, items: List<String>, sel: Int,
+                           onPick: (Int) -> Unit = {}): PickerRow {
         val picker = PickerRow(items, sel)
         val row = rowBase()
         row.addView(labelView(label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -514,6 +521,7 @@ class SettingsActivity : AppCompatActivity() {
             MenuCard.show(valWrap, items, picker.selectedItemPosition, widthDp = 230, title = label) { i ->
                 picker.selectedItemPosition = i
                 value.text = items.getOrElse(i) { "" }
+                onPick(i)
             }
         }
         addRow(group, row)
@@ -909,24 +917,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun save() {
         idleJob?.cancel()
+        // Everything else persists live as it is changed; only the two free-text fields commit here.
         prefs.localFolders = localEt.text.toString().split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        prefs.slideSeconds = slideSecs.getOrElse(slideDur.selectedItemPosition) { 8 }
-        prefs.transition = transitionSp.selectedItemPosition
-        prefs.clockPosition = clockPosSp.selectedItemPosition
-        prefs.shuffle = shuffleSw.isChecked
-        prefs.blurredFill = blurSw.isChecked
-        prefs.playVideos = playVideosSw.isChecked
-        prefs.showActivity = activitySw.isChecked
-        prefs.faceKenBurns = faceKbSw.isChecked
-        prefs.newPhotoBanner = newBannerSw.isChecked
-        prefs.showClock = clockSw.isChecked
-        prefs.clockHideUntilTap = hideClockSw.isChecked
-        prefs.showWeather = weatherSw.isChecked
-        prefs.useFahrenheit = fahrenheitSw.isChecked
-        prefs.nightDimEnabled = nightDimSw.isChecked
-        prefs.nightStartHour = nightStartH; prefs.nightStartMinute = nightStartM
-        prefs.nightEndHour = nightEndH; prefs.nightEndMinute = nightEndM
-        prefs.frameTimeZoneId = tzIds.getOrElse(tzSpinner.selectedItemPosition) { "" }
 
         val place = placeEt.text.toString().trim()
         if (place.isNotEmpty() && place != prefs.weatherPlace) {
