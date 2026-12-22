@@ -67,10 +67,68 @@ object WidgetData {
     private const val NEWS_FEED = "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"
     private const val NEWS_SOURCE = "The New York Times"
 
-    /** News topics the user can pick, each → an NYT RSS feed with embedded lead images. */
+    /** News topics the user can pick; each maps to a per-section feed on several outlets. */
     val NEWS_TOPICS = listOf("HomePage", "World", "Business", "Technology", "Science", "Sports", "Arts")
     private fun feedFor(topic: String) =
         "https://rss.nytimes.com/services/xml/rss/nyt/${topic.ifBlank { "HomePage" }}.xml"
+
+    data class NewsSource(val name: String, val url: String)
+
+    /** Image-bearing RSS feeds per topic, across a mix of outlets. A source that returns nothing
+     *  (blocked, empty, no image) is simply skipped, so the card still fills from the others. */
+    private fun sourcesFor(topic: String): List<NewsSource> {
+        val t = topic.ifBlank { "HomePage" }
+        val nyt = NewsSource("The New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/$t.xml")
+        val bbcPath = when (t) {
+            "World" -> "news/world"; "Business" -> "news/business"; "Technology" -> "news/technology"
+            "Science" -> "news/science_and_environment"; "Sports" -> "sport"; "Arts" -> "news/entertainment_and_arts"
+            else -> "news"
+        }
+        val bbc = NewsSource("BBC News", "https://feeds.bbci.co.uk/$bbcPath/rss.xml")
+        val gPath = when (t) {
+            "World" -> "world"; "Business" -> "business"; "Technology" -> "technology"
+            "Science" -> "science"; "Sports" -> "sport"; "Arts" -> "culture"; else -> "international"
+        }
+        val guardian = NewsSource("The Guardian", "https://www.theguardian.com/$gPath/rss")
+        return listOf(nyt, bbc, guardian)
+    }
+
+    /** BBC's RSS images are tiny thumbnails (e.g. .../standard/240/...); bump the width token so the
+     *  full-card background is sharp. No-op for other hosts. */
+    private fun upscale(url: String): String =
+        if (url.contains("ichef.bbci.co.uk")) url.replace(Regex("/(\\d{2,4})/"), "/1024/") else url
+
+    /** Top image-bearing stories for a topic, blended across sources and interleaved so the card
+     *  fades between outlets. Each story is guaranteed to have an image. */
+    fun topHeadlines(topic: String, perSource: Int = 3, max: Int = 9): List<Headline> {
+        val bySource = LinkedHashMap<String, MutableList<Headline>>()
+        val seen = HashSet<String>()
+        for (src in sourcesFor(topic)) {
+            val xml = get(src.url, "application/rss+xml, application/xml, text/xml") ?: continue
+            val bucket = bySource.getOrPut(src.name) { ArrayList() }
+            try {
+                for (m in Regex("<item>(.*?)</item>", RegexOption.DOT_MATCHES_ALL).findAll(xml)) {
+                    val block = m.groupValues[1]
+                    val title = Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
+                        .find(block)?.groupValues?.get(1)?.let { unescape(it).trim() } ?: continue
+                    if (title.isBlank()) continue
+                    val img = largestMedia(block)?.let { upscale(it) } ?: continue   // need a photo for the card
+                    if (!seen.add(title.lowercase())) continue
+                    bucket.add(Headline(title, src.name, img, ""))
+                    if (bucket.size >= perSource) break
+                }
+            } catch (e: Exception) { Log.w(TAG, "topHeadlines ${src.name}", e) }
+        }
+        // Round-robin across sources so consecutive cards come from different outlets.
+        val out = ArrayList<Headline>()
+        val iters = bySource.values.map { it.iterator() }
+        var added = true
+        while (added && out.size < max) {
+            added = false
+            for (it in iters) if (it.hasNext() && out.size < max) { out.add(it.next()); added = true }
+        }
+        return out
+    }
 
     /** The single top story with a high-res lead image, for the News widget background. */
     fun topHeadline(topic: String = ""): Headline? {

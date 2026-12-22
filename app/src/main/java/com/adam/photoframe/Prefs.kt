@@ -236,10 +236,14 @@ class Prefs(context: Context) {
     var widgetNewsTopic: String
         get() = sp.getString(KEY_W_NEWSTOPIC, "HomePage")!!
         set(v) = sp.edit().putString(KEY_W_NEWSTOPIC, v).apply()
-    /** News widget: auto-refresh interval in minutes. */
+    /** News widget: auto-refresh interval in minutes (how often the story list is re-fetched). */
     var widgetNewsIntervalMin: Int
         get() = sp.getInt(KEY_W_NEWSINT, 30)
         set(v) = sp.edit().putInt(KEY_W_NEWSINT, v).apply()
+    /** News widget: how often the card fades to the next story, in seconds. */
+    var widgetNewsRotateSec: Int
+        get() = sp.getInt(KEY_W_NEWSROT, 12)
+        set(v) = sp.edit().putInt(KEY_W_NEWSROT, v).apply()
     /** Bumped when the thumbnail format/orientation handling changes, to force a one-time cache reset
      *  so stale (e.g. wrong-oriented) local thumbnails are regenerated. */
     var thumbCacheVersion: Int
@@ -293,6 +297,7 @@ class Prefs(context: Context) {
         private const val KEY_W_WEEKMON = "widget_week_monday"
         private const val KEY_W_NEWSTOPIC = "widget_news_topic"
         private const val KEY_W_NEWSINT = "widget_news_interval_min"
+        private const val KEY_W_NEWSROT = "widget_news_rotate_sec"
         private const val KEY_THUMB_CACHE_VER = "thumb_cache_version"
         /** Current thumbnail-cache generation; bump to force a one-time regeneration. */
         const val THUMB_CACHE_VERSION = 2

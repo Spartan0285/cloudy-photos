@@ -9,7 +9,6 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
@@ -60,8 +59,14 @@ class WidgetsActivity : AppCompatActivity() {
     private val regular by lazy { ResourcesCompat.getFont(this, R.font.sf_pro_display_regular) }
     private val medium by lazy { ResourcesCompat.getFont(this, R.font.sf_pro_text_medium) }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun dpf(v: Float) = v * resources.displayMetrics.density
+    /** Design units. The whole dashboard was tuned on the 800 px-wide test frame, so every size is
+     *  scaled by the panel's actual width rather than by display density. That keeps the layout in the
+     *  same proportions on any screen (identical on the 800 px frame, where scale == 1) instead of
+     *  mixing density-based text/padding with the pixel-based card sizes — the mismatch that made the
+     *  calendar type overflow its cells on smaller panels. */
+    private val scale by lazy { resources.displayMetrics.widthPixels / DESIGN_WIDTH }
+    private fun dp(v: Int) = (v * scale).toInt()
+    private fun dpf(v: Float) = v * scale
 
     private var squarePx = 0
     private var gapPx = 0
@@ -70,11 +75,23 @@ class WidgetsActivity : AppCompatActivity() {
     private val mlbRefresh = Runnable { loadMlb() }
     private val newsHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val newsRefresh = Runnable { loadNews() }
+    private var newsHeadlines: List<WidgetData.Headline> = emptyList()
+    private var newsIndex = 0
+    private val newsRotate = Runnable { rotateNews() }
 
     // ---- edit mode (jiggle + flip-to-settings) ----
     private var editMode = false
     private lateinit var editButton: TextView
     private lateinit var editGlass: ImageView
+    private lateinit var editCapsule: FrameLayout   // morphs: Edit pill <-> blue check circle
+    private lateinit var editSlot: FrameLayout       // fixed pill-width slot the capsule collapses within
+    private lateinit var checkView: ImageView        // SF-style check, fades in for Done
+    private lateinit var blueFill: View              // blue glass fill, fades in for Done
+    private var editAnim: android.animation.ValueAnimator? = null
+    private var editProgress = 0f                    // 0 = Edit pill, 1 = Done circle
+    private var pillW = 0
+    private var pillH = 0
+    private val editEase = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private var glassBackdrop: Bitmap? = null
     private val cardJiggle = HashMap<FrameLayout, android.animation.Animator>()
     private val cardBacks = HashMap<FrameLayout, View>()
@@ -90,8 +107,12 @@ class WidgetsActivity : AppCompatActivity() {
         prefs = Prefs(this)
         goImmersive()
 
+        // Side padding is set here (not left to the XML's density-dp) so it tracks `scale`; the two
+        // square cards split whatever width is left after the padding and the inter-column gap.
+        val sidePad = dp(28)
+        b.cards.setPadding(sidePad, dp(30), sidePad, 0)
         gapPx = dp(22)
-        squarePx = (resources.displayMetrics.widthPixels - dp(56) - gapPx) / 2
+        squarePx = (resources.displayMetrics.widthPixels - 2 * sidePad - gapPx) / 2
 
         b.frameTabs.bind(FrameTabsView.Tab.WIDGETS) { tab ->
             when (tab) {
@@ -113,10 +134,10 @@ class WidgetsActivity : AppCompatActivity() {
 
     private val idle by lazy { IdleReturn(this) }
     override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
-    override fun onResume() { super.onResume(); idle.reset(); loadMlb(); scheduleNews() }
+    override fun onResume() { super.onResume(); idle.reset(); loadMlb(); scheduleNews(); scheduleNewsRotation() }
     override fun onPause() {
         super.onPause(); idle.cancel()
-        mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh)
+        mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
     }
 
     // ---------------- backdrop (last frame photo, blurred + dimmed) ----------------
@@ -158,24 +179,46 @@ class WidgetsActivity : AppCompatActivity() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), 0, 0, dp(18)) }
         header.addView(TextView(this).apply {
             text = "Widgets"; setTextColor(Color.WHITE); typeface = bold
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f); includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 40f * scale); includeFontPadding = false
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        // Liquid-glass Edit/Done pill: a frosted glass fill + edge glow behind the label,
-        // matching the slideshow chrome. (Solid white when active.)
+        // Liquid-glass Edit control: a frosted-glass pill with an edge glow, matching the slideshow
+        // chrome. It morphs into a blue check circle in edit mode (see animateEdit).
         editGlass = ImageView(this)
+        blueFill = View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xF00A84FF.toInt()) }
+            alpha = 0f
+        }
         editButton = TextView(this).apply {
             text = "Edit"; setTextColor(Color.WHITE); typeface = semi
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 17f * scale); includeFontPadding = false
             setPadding(dp(20), dp(10), dp(20), dp(10)); gravity = Gravity.CENTER
         }
-        val editWrap = FrameLayout(this).apply {
+        checkView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_check)
+            imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            alpha = 0f; scaleX = 0.6f; scaleY = 0.6f
+        }
+        // One capsule holds the frosted-glass fill, the blue fill, the "Edit" label and the check.
+        // A tap morphs it (see animateEdit): the pill collapses rightward into a blue circle as the
+        // label fades out and the check fades in; tapping again expands it back to the pill.
+        editCapsule = FrameLayout(this).apply {
             isClickable = true
             addView(editGlass, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(blueFill, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(editButton, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-            foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)   // auto pill edge glow
+            addView(checkView, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)   // auto pill/circle edge glow
             setOnClickListener { toggleEditMode() }
         }
-        header.addView(editWrap)
+        // Measure the resting pill so the morph can lerp between pill width and a circle (= pill height).
+        val uns = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        editButton.measure(uns, uns)
+        pillW = editButton.measuredWidth
+        pillH = editButton.measuredHeight
+        editSlot = FrameLayout(this).apply {
+            addView(editCapsule, FrameLayout.LayoutParams(pillW, pillH, Gravity.END or Gravity.CENTER_VERTICAL))
+        }
+        header.addView(editSlot, LinearLayout.LayoutParams(pillW, pillH))
         applyEditGlass()
         cards.addView(header)
 
@@ -242,7 +285,7 @@ class WidgetsActivity : AppCompatActivity() {
     private val TEXT_SCALE = 1.42f
 
     private fun tv(size: Float, color: Int, tf: Typeface?, text: String = ""): TextView = TextView(this).apply {
-        setTextColor(color); typeface = tf; setTextSize(TypedValue.COMPLEX_UNIT_SP, size * TEXT_SCALE)
+        setTextColor(color); typeface = tf; setTextSize(TypedValue.COMPLEX_UNIT_PX, size * TEXT_SCALE * scale)
         includeFontPadding = false; this.text = text
     }
 
@@ -394,7 +437,7 @@ class WidgetsActivity : AppCompatActivity() {
         val wrap = FrameLayout(this)
         wrap.addView(View(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFFF453A.toInt()) }
-        }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+        }, FrameLayout.LayoutParams(dp(35), dp(35), Gravity.CENTER))
         wrap.addView(t, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         return wrap
     }
@@ -402,35 +445,66 @@ class WidgetsActivity : AppCompatActivity() {
     // ---------------- News (square: image behind one headline) ----------------
 
     private fun loadNews() {
-        placeholder(newsCard, "News\u2026")
+        if (newsHeadlines.isEmpty()) placeholder(newsCard, "News\u2026")
         lifecycleScope.launch {
-            val h = withContext(Dispatchers.IO) { WidgetData.topHeadline(prefs.widgetNewsTopic) } ?: run { placeholder(newsCard, "News unavailable"); return@launch }
-            newsCard.removeAllViews()
-            if (h.image != null) {
-                newsCard.addView(ImageView(this@WidgetsActivity).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    load(h.image) { crossfade(true) }
-                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            val list = withContext(Dispatchers.IO) { WidgetData.topHeadlines(prefs.widgetNewsTopic) }
+            if (list.isEmpty()) {
+                // Fall back to the single-headline path so the card still shows something.
+                val h = withContext(Dispatchers.IO) { WidgetData.topHeadline(prefs.widgetNewsTopic) }
+                if (h == null) { if (newsHeadlines.isEmpty()) placeholder(newsCard, "News unavailable") }
+                else { newsHeadlines = listOf(h); newsIndex = 0; renderHeadline(h) }
             } else {
-                newsCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(0xFF3A3F4A.toInt(), 0xFF1A1C22.toInt())).apply { cornerRadius = cardRadius }
+                newsHeadlines = list; newsIndex = 0; renderHeadline(list[0])
             }
-            // Black→transparent gradient so the text is always legible over the photo.
-            newsCard.addView(View(this@WidgetsActivity).apply {
-                background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                    intArrayOf(0xF2000000.toInt(), 0x66000000, 0x00000000))
-            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(220), Gravity.BOTTOM))
-
-            val pad = dp(34)
-            val col = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
-            if (h.source.isNotBlank()) col.addView(tv(12f, 0xFFD0D3DA.toInt(), bold, h.source.uppercase(Locale.US)).apply { maxLines = 1 })
-            col.addView(tv(17f, Color.WHITE, bold, h.title).apply {
-                maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END; setLineSpacing(0f, 1.02f); setPadding(0, dp(5), 0, 0)
-            })
-            newsCard.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-            applyGlass(newsCard)
-            scheduleNews()   // keep the headline fresh at the chosen interval
+            scheduleNews()           // re-fetch the story list at the refresh interval
+            scheduleNewsRotation()   // fade through the stories at the rotation interval
         }
+    }
+
+    /** Draw one story into the news card (image + legibility gradient + source/headline). */
+    private fun renderHeadline(h: WidgetData.Headline) {
+        newsCard.removeAllViews()
+        newsCard.background = null
+        if (h.image != null) {
+            newsCard.addView(ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                load(h.image) { crossfade(true) }
+            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        } else {
+            newsCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF3A3F4A.toInt(), 0xFF1A1C22.toInt())).apply { cornerRadius = cardRadius }
+        }
+        newsCard.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(0xF2000000.toInt(), 0x66000000, 0x00000000))
+        }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(220), Gravity.BOTTOM))
+        val pad = dp(34)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
+        if (h.source.isNotBlank()) col.addView(tv(12f, 0xFFD0D3DA.toInt(), bold, h.source.uppercase(Locale.US)).apply { maxLines = 1 })
+        col.addView(tv(17f, Color.WHITE, bold, h.title).apply {
+            maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END; setLineSpacing(0f, 1.02f); setPadding(0, dp(5), 0, 0)
+        })
+        newsCard.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        applyGlass(newsCard)
+    }
+
+    private fun scheduleNewsRotation() {
+        newsHandler.removeCallbacks(newsRotate)
+        if (newsHeadlines.size < 2) return
+        newsHandler.postDelayed(newsRotate, prefs.widgetNewsRotateSec.coerceAtLeast(5) * 1000L)
+    }
+
+    /** Crossfade the news card to the next story in the blended list. */
+    private fun rotateNews() {
+        if (newsHeadlines.size < 2 || (editMode && flippedCard == newsCard)) { scheduleNewsRotation(); return }
+        newsIndex = (newsIndex + 1) % newsHeadlines.size
+        val next = newsHeadlines[newsIndex]
+        newsCard.animate().alpha(0f).setDuration(260).withEndAction {
+            renderHeadline(next)
+            newsCard.alpha = 0f
+            newsCard.animate().alpha(1f).setDuration(260).start()
+        }.start()
+        scheduleNewsRotation()
     }
 
     // ---------------- MLB (double-wide, square height) ----------------
@@ -751,35 +825,50 @@ class WidgetsActivity : AppCompatActivity() {
 
     // ---------------- edit mode: jiggle + flip-to-settings ----------------
 
+    /** The resting Edit state: frost the glass fill over the backdrop, white label. The blue circle
+     *  and check are driven separately by the morph, so this is safe to re-call at any progress. */
     private fun applyEditGlass() {
-        val r = dpf(22f)
-        if (editMode) {
-            // Active: a solid white pill (put the fill on the label so it can't be lost to a
-            // MATCH_PARENT-in-WRAP measure quirk), glass layer cleared.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) editGlass.setRenderEffect(null)
-            editGlass.setImageDrawable(null); editGlass.background = null
-            editButton.background = GradientDrawable().apply { cornerRadius = r; setColor(0xFFF2F2F5.toInt()) }
-            editButton.setTextColor(0xFF101114.toInt())
-        } else {
-            editButton.background = null
-            editButton.setTextColor(Color.WHITE)
-            Glass.apply(editGlass, glassBackdrop, r, tint = 0.34f, light = 0.16f, opacity = 0.86f)
-        }
+        editButton.background = null
+        editButton.setTextColor(Color.WHITE)
+        Glass.apply(editGlass, glassBackdrop, dpf(22f), tint = 0.34f, light = 0.16f, opacity = 0.86f)
     }
 
     private fun toggleEditMode() {
         editMode = !editMode
-        editButton.text = if (editMode) "Done" else "Edit"
-        applyEditGlass()
         if (editMode) {
             // Pause the live refreshers so nothing rebuilds a card's front (wiping a flipped back) mid-edit.
-            mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh)
+            mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
             startJiggle()
         } else {
             flippedCard?.let { unflip(it) }
             stopJiggle()
-            loadMlb(); scheduleNews()   // resume live updates
+            loadMlb(); scheduleNews(); scheduleNewsRotation()   // resume live updates
         }
+        animateEdit(editMode)
+    }
+
+    /** Morph the Edit control: the pill collapses left into a blue glass circle (label fades out,
+     *  check fades/scales in) for Done, and expands back for Edit. One ValueAnimator lerps width +
+     *  the cross-fades, with the same iOS ease-out the tab bar uses. */
+    private fun animateEdit(toDone: Boolean) {
+        applyEditGlass()
+        editAnim?.cancel()
+        editAnim = android.animation.ValueAnimator.ofFloat(editProgress, if (toDone) 1f else 0f).apply {
+            duration = 300
+            interpolator = editEase
+            addUpdateListener { setEditProgress(it.animatedValue as Float) }
+            start()
+        }
+    }
+
+    private fun setEditProgress(p: Float) {
+        editProgress = p
+        editCapsule.layoutParams = editCapsule.layoutParams.apply { width = (pillW + (pillH - pillW) * p).toInt() }
+        editButton.alpha = 1f - p
+        blueFill.alpha = p
+        checkView.alpha = p
+        val s = 0.6f + 0.4f * p
+        checkView.scaleX = s; checkView.scaleY = s
     }
 
     /** Apply a setting that changes a card's FRONT: if that card is flipped open, defer the rebuild
@@ -875,8 +964,15 @@ class WidgetsActivity : AppCompatActivity() {
         newsCard -> backPanel("News") { col ->
             col.addView(settingRow("Topic", prefs.widgetNewsTopic) { pickNewsTopic() })
             col.addView(divider())
-            col.addView(tv(14f, gray, regular, "Refresh every").apply { setPadding(0, dp(10), 0, dp(6)) })
-            col.addView(intervalChips())
+            col.addView(tv(14f, gray, regular, "Rotate stories every").apply { setPadding(0, dp(10), 0, dp(6)) })
+            col.addView(chipRow(listOf("8s" to 8, "12s" to 12, "20s" to 20, "30s" to 30), prefs.widgetNewsRotateSec) {
+                prefs.widgetNewsRotateSec = it; scheduleNewsRotation(); refreshBack(newsCard)
+            })
+            col.addView(divider())
+            col.addView(tv(14f, gray, regular, "Refresh headlines every").apply { setPadding(0, dp(10), 0, dp(6)) })
+            col.addView(chipRow(listOf("15m" to 15, "30m" to 30, "60m" to 60), prefs.widgetNewsIntervalMin) {
+                prefs.widgetNewsIntervalMin = it; scheduleNews(); refreshBack(newsCard)
+            })
         }
         mlbCard -> backPanel("Sports") { col ->
             col.addView(settingRow("Team", prefs.widgetTeamName) { pickTeam(); })
@@ -937,18 +1033,17 @@ class WidgetsActivity : AppCompatActivity() {
         setBackgroundColor(0x1AFFFFFF); layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
     }
 
-    /** 15 / 30 / 60-minute refresh chips for the News widget. */
-    private fun intervalChips(): View {
-        val opts = listOf(15, 30, 60)
+    /** A row of rounded pill chips; the chip whose value == [selected] is filled white. */
+    private fun chipRow(options: List<Pair<String, Int>>, selected: Int, onPick: (Int) -> Unit): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        opts.forEachIndexed { i, mins ->
-            val sel = prefs.widgetNewsIntervalMin == mins
+        options.forEachIndexed { i, (label, value) ->
+            val sel = selected == value
             row.addView(TextView(this).apply {
-                text = "${mins}m"; setTextColor(if (sel) 0xFF101114.toInt() else Color.WHITE); typeface = semi
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); gravity = Gravity.CENTER; includeFontPadding = false
+                text = label; setTextColor(if (sel) 0xFF101114.toInt() else Color.WHITE); typeface = semi
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, 15f * scale); gravity = Gravity.CENTER; includeFontPadding = false
                 setPadding(dp(14), dp(9), dp(14), dp(9)); isClickable = true
                 background = GradientDrawable().apply { cornerRadius = dpf(18f); setColor(if (sel) 0xFFFFFFFF.toInt() else 0x22FFFFFF) }
-                setOnClickListener { prefs.widgetNewsIntervalMin = mins; scheduleNews(); refreshBack(newsCard) }
+                setOnClickListener { onPick(value) }
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { if (i > 0) marginStart = dp(10) })
         }
         return row
@@ -975,5 +1070,10 @@ class WidgetsActivity : AppCompatActivity() {
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+    }
+
+    private companion object {
+        /** Reference panel width (px) the dashboard proportions were designed against. */
+        const val DESIGN_WIDTH = 800f
     }
 }
