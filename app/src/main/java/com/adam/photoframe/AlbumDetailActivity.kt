@@ -3,7 +3,6 @@ package com.adam.photoframe
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.Bundle
 import android.view.Gravity
@@ -64,7 +63,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         MenuCard.show(b.filterChip, filters.map { it.label }, filters.indexOf(mediaFilter)) { i ->
             mediaFilter = filters[i]
             b.filterChip.setColorFilter(
-                if (mediaFilter == MediaFilter.ALL) android.graphics.Color.WHITE
+                if (mediaFilter == MediaFilter.ALL) Theme.icon(prefs.lightMode)
                 else android.graphics.Color.parseColor("#0A84FF"))
             selected.clear(); if (selectMode) toggleSelectMode()
             applyFilter()
@@ -118,8 +117,11 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.root.silenceTapSounds()
         // Same 50% glass edge glow as the widget cards, on the round toolbar buttons.
         val glow = { GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f) }
-        b.back.foreground = glow(); b.moreBtn.foreground = glow()
-        b.filterChip.foreground = glow()
+        b.back.foreground = glow()
+        // Filter + More live in one glass capsule (unified toolbar) — the capsule carries the fill and
+        // the rim glow, not the individual icons; themes with light/dark like the round buttons.
+        b.filterMoreBar.background = Glass.capsule(dp(22).toFloat(), light)
+        if (!light) b.filterMoreBar.foreground = glow()
         // "Select"/"Done" is a wider-than-tall TEXT button → a PILL (not circle_glass, which is an oval
         // and stretches). One helper sets the pill fill + matching pill glow (dark) / light pill (light).
         Glass.glassPill(b.selectBtn, light)
@@ -133,9 +135,11 @@ class AlbumDetailActivity : AppCompatActivity() {
         // Light mode: swap the dark glass chrome for light glass + near-black glyphs (slideshow stays dark).
         if (light) {
             val tint = android.content.res.ColorStateList.valueOf(Theme.icon(true))
-            listOf(b.back, b.moreBtn, b.filterChip).forEach {
-                it.background = Glass.circle(true); it.foreground = null; it.imageTintList = tint
-            }
+            // Back is its own circle; Filter/More sit in the capsule (themed above) so they only need
+            // their glyphs tinted dark.
+            b.back.background = Glass.circle(true); b.back.foreground = null; b.back.imageTintList = tint
+            b.filterChip.imageTintList = tint; b.moreBtn.imageTintList = tint
+            b.filterMoreBar.foreground = null
             // selectBtn already themed by Glass.glassPill above (pill in both modes).
         }
 
@@ -154,7 +158,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         canZoom = zr != null && cover != null && File(cover).exists()
         if (canZoom) {
             for (i in 0 until b.root.childCount) b.root.getChildAt(i).alpha = 0f
-            b.root.doOnLayout { playCoverZoomIn(zr!!, cover!!) }
+            b.root.doOnLayout { playFadeIn() }
         }
     }
 
@@ -165,45 +169,16 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun finishNoAnim() { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
 
-    private fun coverBitmap(path: String) = try { BitmapFactory.decodeFile(path) } catch (_: Exception) { null }
-
-    /** Grow a hero cover from [r] (screen coords) to full screen, then reveal the album content. */
-    private fun playCoverZoomIn(r: IntArray, coverPath: String) {
-        val w = b.root.width; val h = b.root.height
-        val bmp = coverBitmap(coverPath)
-        if (w == 0 || h == 0 || bmp == null) { for (i in 0 until b.root.childCount) b.root.getChildAt(i).alpha = 1f; return }
-        val rl = IntArray(2); b.root.getLocationOnScreen(rl)
-        val from = Rect(r[0] - rl[0], r[1] - rl[1], r[2] - rl[0], r[3] - rl[1])
-        val hero = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(bmp) }
-        b.root.addView(hero, FrameLayout.LayoutParams(w, h))
-        hero.pivotX = 0f; hero.pivotY = 0f
-        hero.scaleX = from.width().toFloat() / w; hero.scaleY = from.height().toFloat() / h
-        hero.translationX = from.left.toFloat(); hero.translationY = from.top.toFloat()
-        hero.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
-            .setDuration(320).setInterpolator(zoomEase)
-            .withEndAction {
-                for (i in 0 until b.root.childCount) { val c = b.root.getChildAt(i); if (c !== hero) c.animate().alpha(1f).setDuration(150).start() }
-                hero.animate().alpha(0f).setStartDelay(60).setDuration(150).withEndAction { b.root.removeView(hero) }.start()
-            }.start()
+    /** Crossfade the whole album interface in — the Library thumbnail behind dissolves into the full
+     *  screen (no cover zoom), matching how the Library opens. */
+    private fun playFadeIn() {
+        for (i in 0 until b.root.childCount) b.root.getChildAt(i).animate().alpha(1f).setDuration(220).start()
     }
 
-    /** Reverse: shrink a hero cover back to the gallery's cover rect, then finish without a cut. */
-    private fun playCoverZoomOutThenFinish() {
-        val r = intent.getIntArrayExtra(EXTRA_ZOOM_RECT); val coverPath = intent.getStringExtra(EXTRA_COVER)
-        val w = b.root.width; val h = b.root.height
-        val bmp = coverPath?.let { coverBitmap(it) }
-        if (r == null || bmp == null || w == 0 || h == 0) { finishNoAnim(); return }
-        val rl = IntArray(2); b.root.getLocationOnScreen(rl)
-        val to = Rect(r[0] - rl[0], r[1] - rl[1], r[2] - rl[0], r[3] - rl[1])
-        val hero = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(bmp) }
-        b.root.addView(hero, FrameLayout.LayoutParams(to.width(), to.height()).apply { leftMargin = to.left; topMargin = to.top })
-        hero.pivotX = 0f; hero.pivotY = 0f
-        hero.scaleX = w.toFloat() / to.width().coerceAtLeast(1); hero.scaleY = h.toFloat() / to.height().coerceAtLeast(1)
-        hero.translationX = (-to.left).toFloat(); hero.translationY = (-to.top).toFloat()
-        for (i in 0 until b.root.childCount) { val c = b.root.getChildAt(i); if (c !== hero) c.animate().alpha(0f).setDuration(140).start() }
-        hero.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
-            .setDuration(300).setInterpolator(zoomEase)
-            .withEndAction { finishNoAnim() }.start()
+    /** Reverse: fade the album interface back out, then finish without a cut. */
+    private fun playFadeOutThenFinish() {
+        for (i in 0 until b.root.childCount) b.root.getChildAt(i).animate().alpha(0f).setDuration(170).start()
+        b.root.postDelayed({ finishNoAnim() }, 170)
     }
 
     private val idle by lazy { IdleReturn(this) }
@@ -215,7 +190,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         when {
             b.viewer.visibility == View.VISIBLE -> closeViewer()
             selectMode -> toggleSelectMode()
-            canZoom -> playCoverZoomOutThenFinish()
+            canZoom -> playFadeOutThenFinish()
             else -> { @Suppress("DEPRECATION") super.onBackPressed(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
         }
     }
@@ -491,20 +466,18 @@ class AlbumDetailActivity : AppCompatActivity() {
     // ---------------- More menu ----------------
 
     private fun showMore() {
-        val items = ArrayList<String>()
-        if (comments.isNotEmpty()) items.add("View Comments (${comments.size})")
-        items.add("Remove Album from Frame")
+        val items = listOf("View Comments", "Remove Album")
         MenuCard.show(b.moreBtn, items) { which ->
-            when (items[which]) {
-                "Remove Album from Frame" -> confirmRemoveAlbum()
-                else -> showComments()
+            when (which) {
+                0 -> showComments()
+                else -> confirmRemoveAlbum()
             }
         }
     }
 
     private fun showComments() {
         val fmt = java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
-        val text = comments.joinToString("\n\n") { c ->
+        val text = if (comments.isEmpty()) "No comments yet." else comments.joinToString("\n\n") { c ->
             val d = if (c.time > 0) fmt.format(java.util.Date(c.time)) + "\n" else ""
             "$d${c.text}"
         }
