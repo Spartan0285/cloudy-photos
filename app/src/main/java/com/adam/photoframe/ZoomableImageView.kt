@@ -96,7 +96,10 @@ class ZoomableImageView(context: Context) : AppCompatImageView(context) {
         m.postTranslate(dx, dy)
     }
 
+    private var zoomAnim: android.animation.ValueAnimator? = null
+
     private fun animateScaleTo(relTarget: Float, px: Float, py: Float) {
+        zoomAnim?.cancel()   // don't stack animators (which overshoot maxScale) or animate a rebound page
         val start = relativeScale()
         val anim = android.animation.ValueAnimator.ofFloat(start, relTarget)
         anim.duration = 240
@@ -107,8 +110,11 @@ class ZoomableImageView(context: Context) : AppCompatImageView(context) {
             val f = v / prev; prev = v
             m.postScale(f, f, px, py); clamp(); imageMatrix = m
         }
+        zoomAnim = anim
         anim.start()
     }
+
+    override fun onDetachedFromWindow() { zoomAnim?.cancel(); zoomAnim = null; super.onDetachedFromWindow() }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
@@ -127,5 +133,5 @@ class ZoomableImageView(context: Context) : AppCompatImageView(context) {
     }
 
     /** Reset to fit when the page is (re)bound to a new photo. */
-    fun resetZoom() { if (ready) { m.set(base); imageMatrix = m } }
+    fun resetZoom() { zoomAnim?.cancel(); if (ready) { m.set(base); imageMatrix = m } }
 }

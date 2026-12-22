@@ -119,8 +119,11 @@ class GalleryActivity : AppCompatActivity() {
             img.load(p.fallbackUri ?: p.uri) {
                 crossfade(true); memoryCacheKey(p.id); diskCacheKey(p.id)
                 listener(onSuccess = { _, result ->
+                    // onSuccess fires on the main thread; the scale+encode+disk write must not run there
+                    // (it stutters grid scrolling). Coil 2.x doesn't recycle the bitmap, so it's safe to
+                    // hand off to IO.
                     (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { bmp ->
-                        ThumbStore.write(applicationContext, p.id, bmp)
+                        lifecycleScope.launch(Dispatchers.IO) { ThumbStore.write(applicationContext, p.id, bmp) }
                     }
                 })
             }
@@ -234,12 +237,14 @@ class GalleryActivity : AppCompatActivity() {
         albumAdapter.notifyDataSetChanged()
         refreshMeta()
         idle.reset()
+        if (currentVideoVH != null) { seekHandler.removeCallbacks(seekTick); seekHandler.post(seekTick) }
     }
 
     override fun onPause() {
         super.onPause()
         idle.cancel()
         viewerPlayer?.pause()
+        seekHandler.removeCallbacks(seekTick)   // don't keep polling a paused player in the background
     }
 
     override fun onDestroy() {
@@ -839,7 +844,18 @@ class GalleryActivity : AppCompatActivity() {
      *  inside is shown at its true proportions the whole time (FIT_XY into an aspect-correct view) and
      *  only uniformly scaled, so it never distorts. [opening] true grows thumb→fit, false shrinks
      *  fit→thumb. The container returns to [onEnd] so the caller can remove it. */
+    private var clipZoomAnim: ValueAnimator? = null
+    private var clipZoomHero: View? = null
+
+    /** Tear down any in-flight open/close zoom (cancel its animator without firing onEnd, drop its
+     *  hero) so an immediate opposite transition can't leave a leftover hero or the viewer stuck. */
+    private fun cancelClipZoom() {
+        clipZoomAnim?.let { it.removeAllListeners(); it.cancel() }; clipZoomAnim = null
+        clipZoomHero?.let { b.root.removeView(it) }; clipZoomHero = null
+    }
+
     private fun runClipZoom(dr: android.graphics.drawable.Drawable, thumb: Rect, fit: Rect, opening: Boolean, onEnd: (View) -> Unit) {
+        cancelClipZoom()
         val hero = FrameLayout(this).apply { clipChildren = true }
         val img = ImageView(this).apply {
             // CENTER_CROP (not FIT_XY) so the image is never stretched to the rect's aspect; and use the
@@ -853,6 +869,7 @@ class GalleryActivity : AppCompatActivity() {
         // centred square at the start — exactly the grid thumbnail's centre-crop.
         hero.addView(img, FrameLayout.LayoutParams(fit.width(), fit.height(), Gravity.CENTER))
         b.root.addView(hero, FrameLayout.LayoutParams(fit.width(), fit.height()))
+        clipZoomHero = hero
         val lp = hero.layoutParams as FrameLayout.LayoutParams
         // At the thumb end the photo's shorter side must span the square window → centre-crop match.
         val imgScaleThumb = thumb.width().toFloat() / minOf(fit.width(), fit.height()).coerceAtLeast(1)
@@ -867,10 +884,16 @@ class GalleryActivity : AppCompatActivity() {
         }
         val start = if (opening) 0f else 1f; val end = if (opening) 1f else 0f
         frame(start)
-        ValueAnimator.ofFloat(start, end).apply {
+        clipZoomAnim = ValueAnimator.ofFloat(start, end).apply {
             duration = 300; interpolator = zoomEase
             addUpdateListener { frame(it.animatedValue as Float) }
-            addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(a: Animator) { onEnd(hero) } })
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: Animator) {
+                    if (clipZoomHero === hero) clipZoomHero = null   // onEnd owns the hero from here
+                    clipZoomAnim = null
+                    onEnd(hero)
+                }
+            })
             start()
         }
     }

@@ -912,6 +912,7 @@ class WidgetsActivity : AppCompatActivity() {
 
     /** Flip a card between its live face and its settings panel (back). One open at a time. */
     private fun flipCard(card: FrameLayout) {
+        if (flipping.isNotEmpty()) return   // ignore taps while any card is mid-flip (prevents edge-on stalls)
         if (flippedCard == card) { unflip(card); return }
         flippedCard?.let { unflip(it) }
         cardJiggle[card]?.cancel(); card.rotation = 0f   // steady while its settings show
@@ -936,8 +937,13 @@ class WidgetsActivity : AppCompatActivity() {
         }, 320)
     }
 
-    /** Two-stage 3D flip of the whole card; swap which children show at the 90° midpoint. */
+    private val flipping = HashSet<FrameLayout>()
+
+    /** Two-stage 3D flip of the whole card; swap which children show at the 90° midpoint. [flipping]
+     *  tracks the in-flight animation so a second flip can't start mid-way and leave the card stuck
+     *  edge-on (see the guard in flipCard). */
     private fun flip(card: FrameLayout, back: View, showBack: Boolean) {
+        flipping.add(card)
         card.cameraDistance = 9000 * resources.displayMetrics.density
         val fronts = (0 until card.childCount).map { card.getChildAt(it) }.filter { it !== back }
         card.animate().rotationY(90f).setDuration(140)
@@ -947,7 +953,8 @@ class WidgetsActivity : AppCompatActivity() {
                 back.visibility = if (showBack) View.VISIBLE else View.GONE
                 card.rotationY = -90f
                 card.animate().rotationY(0f).setDuration(140)
-                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                    .setInterpolator(android.view.animation.DecelerateInterpolator())
+                    .withEndAction { flipping.remove(card) }.start()
             }.start()
     }
 

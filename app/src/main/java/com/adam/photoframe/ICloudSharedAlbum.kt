@@ -482,20 +482,36 @@ object ICloudSharedAlbum {
     // Apple's webasseturls expects photo GUIDs and returns URLs keyed by derivative checksum.
     private fun resolveWebstreamUrls(host: String, token: String, photoGuids: List<String>): Map<String, String> {
         val result = HashMap<String, String>()
+        // The asset partition can differ from the stream partition, so webasseturls may answer 330
+        // just like webstream does. Follow it (and reuse the discovered host for later batches) instead
+        // of skipping the batch — otherwise every photo on a redirected host is silently dropped.
+        var assetHost = host
         photoGuids.chunked(WS_ASSET_BATCH).forEach { batch ->
-            val guids = batch.joinToString(",") { "\"$it\"" }
-            val conn = openPost(URL("https://$host/$token/sharedstreams/webasseturls"), """{"photoGuids":[$guids]}""")
-            if (conn.responseCode in 200..299) {
-                val items = JSONObject(readBody(conn)).optJSONObject("items") ?: JSONObject()
-                val it = items.keys()
-                while (it.hasNext()) {
-                    val checksum = it.next()
-                    val item = items.optJSONObject(checksum) ?: continue
-                    val loc = item.optString("url_location"); val path = item.optString("url_path")
-                    if (loc.isNotEmpty() && path.isNotEmpty()) result[checksum] = "https://$loc$path"
+            val body = """{"photoGuids":[${batch.joinToString(",") { "\"$it\"" }}]}"""
+            var tries = 0
+            while (tries < 4) {
+                tries++
+                val conn = openPost(URL("https://$assetHost/$token/sharedstreams/webasseturls"), body)
+                val code = conn.responseCode
+                if (code == 330) {
+                    val newHost = JSONObject(readBody(conn)).optString("X-Apple-MMe-Host", "")
+                    conn.disconnect()
+                    if (newHost.isNotEmpty() && newHost != assetHost) { assetHost = newHost; continue }
+                    break   // 330 without a usable host — give up on this batch
                 }
+                if (code in 200..299) {
+                    val items = JSONObject(readBody(conn)).optJSONObject("items") ?: JSONObject()
+                    val it = items.keys()
+                    while (it.hasNext()) {
+                        val checksum = it.next()
+                        val item = items.optJSONObject(checksum) ?: continue
+                        val loc = item.optString("url_location"); val path = item.optString("url_path")
+                        if (loc.isNotEmpty() && path.isNotEmpty()) result[checksum] = "https://$loc$path"
+                    }
+                }
+                conn.disconnect()
+                break   // success or a non-330 error: done with this batch
             }
-            conn.disconnect()
         }
         return result
     }
@@ -507,6 +523,10 @@ object ICloudSharedAlbum {
         return try {
             if (conn.responseCode in 200..299) JSONObject(readBody(conn))
             else { Log.w(TAG, "POST ${url.host} -> ${conn.responseCode}"); null }
+        } catch (e: Exception) {
+            // A malformed page must not throw out of the pagination loop and discard the pages already
+            // collected — return null so the caller stops cleanly and keeps what it has.
+            Log.w(TAG, "POST ${url.host} parse failed", e); null
         } finally { conn.disconnect() }
     }
 

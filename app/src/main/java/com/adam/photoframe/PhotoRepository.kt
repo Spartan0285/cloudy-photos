@@ -2,6 +2,8 @@ package com.adam.photoframe
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,36 +22,41 @@ class PhotoRepository(private val appContext: Context) {
     /** True when [photos] is the bundled stock set (all real sources were empty/unreachable). */
     @Volatile var showingDefaults: Boolean = false; private set
 
-    /** Reload everything from all sources. Safe to call on a background dispatcher. */
+    // Serializes reloads so two can't race on [photos]/[showingDefaults] or interleave cache writes.
+    private val reloadMutex = Mutex()
+
+    /** Reload everything from all sources. Safe to call on a background dispatcher. Single-flighted. */
     suspend fun reload(): List<Photo> = withContext(Dispatchers.IO) {
-        LocalFolderSource.requestScan(appContext, prefs.localFolders)
-        // give the scanner a moment to index freshly-dropped files
-        kotlinx.coroutines.delay(800)
-        val all = ArrayList<Photo>()
-        all.addAll(LocalFolderSource.scan(appContext, prefs.localFolders))
-        for (link in prefs.icloudAlbums) {
-            // Photos carry their own reactions (attached per-photo); comments are album-wide and
-            // aren't shown on the frame, so one activity pass for reactions is all we need.
-            all.addAll(try { ICloudSharedAlbum.fetch(link) } catch (_: Exception) { emptyList() })
-        }
-        // de-dup by id, then drop any the user hid from the frame
-        val seen = HashSet<String>()
-        val hidden = prefs.hiddenPhotos
-        val unique = all.filter { seen.add(it.id) && !hidden.contains(it.id) }
-        val ordered = if (prefs.shuffle) unique.shuffled()
-        else unique.sortedByDescending { it.dateTaken }
-        if (ordered.isEmpty()) {
-            // Everything was empty/unreachable. If we already have REAL photos loaded, keep them
-            // (a brief Wi-Fi blip must never swap the family photos for stock images). Only fall
-            // back to the bundled defaults on a true cold start with nothing yet.
-            if (photos.isNotEmpty() && !showingDefaults) return@withContext photos
-            showingDefaults = true
-            defaultPhotos().also { photos = it }
-        } else {
-            showingDefaults = false
-            photos = ordered
-            saveCache(ordered)
-            ordered
+        reloadMutex.withLock {
+            LocalFolderSource.requestScan(appContext, prefs.localFolders)
+            // give the scanner a moment to index freshly-dropped files
+            kotlinx.coroutines.delay(800)
+            val all = ArrayList<Photo>()
+            all.addAll(LocalFolderSource.scan(appContext, prefs.localFolders))
+            for (link in prefs.icloudAlbums) {
+                // Photos carry their own reactions (attached per-photo); comments are album-wide and
+                // aren't shown on the frame, so one activity pass for reactions is all we need.
+                all.addAll(try { ICloudSharedAlbum.fetch(link) } catch (_: Exception) { emptyList() })
+            }
+            // de-dup by id, then drop any the user hid from the frame
+            val seen = HashSet<String>()
+            val hidden = prefs.hiddenPhotos
+            val unique = all.filter { seen.add(it.id) && !hidden.contains(it.id) }
+            val ordered = if (prefs.shuffle) unique.shuffled()
+            else unique.sortedByDescending { it.dateTaken }
+            if (ordered.isEmpty()) {
+                // Everything was empty/unreachable. If we already have REAL photos loaded, keep them
+                // (a brief Wi-Fi blip must never swap the family photos for stock images). Only fall
+                // back to the bundled defaults on a true cold start with nothing yet.
+                if (photos.isNotEmpty() && !showingDefaults) return@withLock photos
+                showingDefaults = true
+                defaultPhotos().also { photos = it }
+            } else {
+                showingDefaults = false
+                photos = ordered
+                saveCache(ordered)
+                ordered
+            }
         }
     }
 
@@ -99,7 +106,12 @@ class PhotoRepository(private val appContext: Context) {
                     p.videoUrl?.let { put("videoUrl", it) }
                 })
             }
-            cacheFile.writeText(arr.toString())
+            // Atomic write: a crash/concurrent write mid-writeText would leave truncated JSON. Write a
+            // temp file, then rename into place.
+            val f = cacheFile
+            val tmp = File(f.parentFile, "${f.name}.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() }
         } catch (_: Exception) { /* cache is best-effort */ }
     }
 

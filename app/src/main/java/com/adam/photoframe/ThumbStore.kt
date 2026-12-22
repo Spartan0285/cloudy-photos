@@ -43,9 +43,14 @@ object ThumbStore {
                     (bmp.width * s).toInt().coerceAtLeast(1),
                     (bmp.height * s).toInt().coerceAtLeast(1), true)
             } else bmp
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 82, it) }
-            if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() }
+            // Unique temp per writer: two threads writing the same id must not share one .tmp and
+            // interleave bytes (which would leave a corrupt JPEG that has()/the length guard then
+            // trusts forever). Each writes its own temp, then atomically renames into place.
+            val tmp = File(f.parentFile, "${f.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+            try {
+                tmp.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+                if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true) }
+            } finally { tmp.delete() }
             if (scaled !== bmp && !scaled.isRecycled) scaled.recycle()
         } catch (_: Throwable) { /* best-effort cache; a miss just means one network load */ }
     }

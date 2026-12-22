@@ -83,8 +83,10 @@ class AlbumDetailActivity : AppCompatActivity() {
             img.load(p.fallbackUri ?: p.uri) {
                 crossfade(true); memoryCacheKey(p.id); diskCacheKey(p.id)
                 listener(onSuccess = { _, result ->
+                    // Move the scale+encode+disk write off the main thread (onSuccess runs there) so it
+                    // can't stutter grid scrolling. Coil 2.x doesn't recycle the bitmap.
                     (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { bmp ->
-                        ThumbStore.write(applicationContext, p.id, bmp)
+                        lifecycleScope.launch(Dispatchers.IO) { ThumbStore.write(applicationContext, p.id, bmp) }
                     }
                 })
             }
