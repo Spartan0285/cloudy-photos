@@ -126,6 +126,15 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.selectBtn.setOnClickListener { toggleSelectMode() }
         b.hideSelected.setOnClickListener { applyHidden(true) }
         b.showSelected.setOnClickListener { applyHidden(false) }
+        // Light mode: swap the dark glass chrome for light glass + near-black glyphs (slideshow stays dark).
+        if (light) {
+            val tint = android.content.res.ColorStateList.valueOf(Theme.icon(true))
+            listOf(b.back, b.moreBtn, b.filterChip).forEach {
+                it.background = Glass.circle(true); it.foreground = null; it.imageTintList = tint
+            }
+            b.selectBtn.background = Glass.circle(true); b.selectBtn.foreground = null
+            b.selectBtn.setTextColor(Theme.icon(true))
+        }
 
         gridAdapter = GridAdapter()
         b.grid.layoutManager = GridLayoutManager(this, 3)
@@ -324,6 +333,13 @@ class AlbumDetailActivity : AppCompatActivity() {
         // Match the Library viewer: round glass buttons carry the same rim glow as the toolbar.
         b.viewerBack.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
         b.viewerHide.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
+        if (prefs.lightMode) {   // viewer chrome over photos: light glass + near-black glyphs, no top scrim
+            val tint = android.content.res.ColorStateList.valueOf(Theme.icon(true))
+            b.viewerBack.background = Glass.circle(true); b.viewerBack.foreground = null; b.viewerBack.imageTintList = tint
+            b.viewerHide.background = Glass.circle(true); b.viewerHide.foreground = null; b.viewerHide.setTextColor(Theme.icon(true))
+            b.viewerCount.setTextColor(Theme.icon(true))
+            b.viewerScrim.visibility = View.GONE
+        }
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener

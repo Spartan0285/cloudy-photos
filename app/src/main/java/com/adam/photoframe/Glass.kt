@@ -118,7 +118,21 @@ object Glass {
      * behind it. [radiusPx] is the corner radius (use half the height for a capsule). Keeps a dark
      * fill so white text/icons stay legible over both light and dark backgrounds.
      */
-    fun glow(radiusPx: Float): Drawable {
+    fun glow(radiusPx: Float, light: Boolean = false): Drawable {
+        if (light) {
+            // Frosted LIGHT material for light mode: near-white fill, subtle dark rim, soft top sheen,
+            // so dark icons/text stay legible and it reads as light liquid glass.
+            val fill = GradientDrawable().apply {
+                setColor(0xECFFFFFF.toInt())                   // frosted light
+                cornerRadius = radiusPx
+                setStroke(2, 0x1F000000)                       // subtle dark rim
+            }
+            val sheen = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x66FFFFFF, 0x1AFFFFFF, 0x00FFFFFF)
+            ).apply { cornerRadius = radiusPx }
+            return LayerDrawable(arrayOf(fill, sheen)).apply { setLayerInset(1, 2, 2, 2, 2) }
+        }
         val fill = GradientDrawable().apply {
             setColor(0x8C000000.toInt())                       // frosted dark
             cornerRadius = radiusPx
@@ -131,5 +145,24 @@ object Glass {
         return LayerDrawable(arrayOf(fill, sheen)).apply {
             setLayerInset(1, 2, 2, 2, 2)                        // keep the rim crisp under the sheen
         }
+    }
+
+    /**
+     * A round glass background for a chrome button sitting over a photo (no live refraction): a
+     * frosted dark (or, in light mode, frosted light) circle with a thin rim. Pair with a white (dark
+     * mode) or near-black (light mode) icon tint. Mirrors drawable/circle_glass but theme-aware.
+     */
+    fun circle(light: Boolean): Drawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        if (light) { setColor(0xCCFFFFFF.toInt()); setStroke(1, 0x1F000000) }
+        else { setColor(0x73000000); setStroke(1, 0x26FFFFFF) }
+    }
+
+    /** A capsule (pill) glass background for a multi-button chrome toolbar over a photo. */
+    fun capsule(radiusPx: Float, light: Boolean): Drawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = radiusPx
+        if (light) { setColor(0xCCFFFFFF.toInt()); setStroke(1, 0x1F000000) }
+        else { setColor(0x80191B20.toInt()); setStroke(1, 0x33FFFFFF) }
     }
 }

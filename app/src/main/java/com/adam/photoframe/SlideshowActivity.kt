@@ -364,7 +364,11 @@ class SlideshowActivity : AppCompatActivity() {
      *  when it appears — otherwise it shows at the open-state scale with a stale (width-0) pivot and
      *  overlaps the gear. */
     private fun applyChromeScale() {
-        val s = 1f + (66f / 48f - 1f) * tabProgress
+        // The wraps are laid out at the MAX (open-state) 66dp so the vector + glass rasterize at full
+        // resolution; we scale DOWN to the 48dp resting size and back toward 1.0 as the tabs open.
+        // Down-scaling a raster stays crisp (the old code scaled a 48dp raster UP to 66dp → blurry).
+        val rest = 48f / 66f
+        val s = rest + (1f - rest) * tabProgress
         for (w in listOf(b.settingsWrap, b.playPauseWrap, b.muteWrap)) {
             if (w.width == 0) continue
             w.pivotX = w.width / 2f
@@ -438,10 +442,12 @@ class SlideshowActivity : AppCompatActivity() {
      *  (a slide swap while the chrome is up), the refraction dissolves to the new photo rather than
      *  snapping, so the fills don't jump with each slide. */
     private fun applyChromeGlass(fade: Boolean = false) {
-        // Settings is a 48dp circle (matches the condensed tab bar height): half-height radius = full circle.
-        Glass.apply(b.settingsGlass, glassBackdrop, dp(24).toFloat())
-        if (b.playPauseWrap.visibility == View.VISIBLE) Glass.apply(b.playPauseGlass, glassBackdrop, dp(24).toFloat())
-        if (b.muteWrap.visibility == View.VISIBLE) Glass.apply(b.muteGlass, glassBackdrop, dp(24).toFloat())
+        // Each chrome button is laid out at the 66dp open-state size (then scaled down to rest), so a
+        // full-circle glass uses a half-size radius of 33dp. applyChromeScale() shrinks it to the 48dp
+        // resting circle (radius 24 visual) without softening — the glass is rendered at 66dp and scaled down.
+        Glass.apply(b.settingsGlass, glassBackdrop, dp(33).toFloat())
+        if (b.playPauseWrap.visibility == View.VISIBLE) Glass.apply(b.playPauseGlass, glassBackdrop, dp(33).toFloat())
+        if (b.muteWrap.visibility == View.VISIBLE) Glass.apply(b.muteGlass, glassBackdrop, dp(33).toFloat())
         // The pills are wrap_content, so a match_parent glass layer measures to 0 there:
         // size each glass layer to its content and use a half-height radius for a TRUE pill.
         glassOverContent(b.quickGlass, b.quickBar)

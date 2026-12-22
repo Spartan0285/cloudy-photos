@@ -61,6 +61,7 @@ class GalleryActivity : AppCompatActivity() {
     private var showingAlbums = false
     private var currentMode = ViewSwitcherBar.Mode.ALL
     private var pendingOpenPhotoId: String? = null   // deep-link: open this photo full-screen once loaded
+    private var directToViewer = false               // launched straight into the viewer (from a Frame double-tap)
 
     private fun applyFilter() {
         val base = when (mediaFilter) {
@@ -208,7 +209,19 @@ class GalleryActivity : AppCompatActivity() {
         setupViewer()
         b.filterChip.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)   // 50% glass edge glow
         b.filterChip.setOnClickListener { showFilterMenu() }
+        // Light/dark for the browse chrome (filter chip, tab bar, Years/Months/All switcher).
+        if (prefs.lightMode) {
+            b.filterChip.background = Glass.circle(true)
+            b.filterChip.foreground = null
+            b.filterChip.imageTintList = android.content.res.ColorStateList.valueOf(Theme.icon(true))
+        }
+        b.frameTabs.setLight(prefs.lightMode)
+        b.viewSwitcher.setLight(prefs.lightMode)
         pendingOpenPhotoId = intent.getStringExtra(EXTRA_OPEN_PHOTO_ID)
+        directToViewer = pendingOpenPhotoId != null
+        // Jump straight to full-screen (from a Frame double-tap): show the viewer immediately so the
+        // Library grid never flashes. It fills in as soon as the photo is found (instant from cache).
+        if (directToViewer) { b.viewer.visibility = View.VISIBLE; b.viewer.alpha = 1f }
         selectTab(intent.getBooleanExtra(EXTRA_ALBUMS, false) && pendingOpenPhotoId == null)
         // Shared condensed→fan-out tab bar: Frame returns to the slideshow; Library/Albums switch here.
         b.frameTabs.bind(if (showingAlbums) FrameTabsView.Tab.ALBUMS else FrameTabsView.Tab.LIBRARY) { tab ->
@@ -806,11 +819,24 @@ class GalleryActivity : AppCompatActivity() {
         b.pager.adapter = viewerAdapter
         b.pager.offscreenPageLimit = 1   // preload the neighbours so swiping is instant, not black
         setupVideoControls()
-        // Round glass buttons with the same rim glow as the main toolbar (each view needs its own instance).
+        // Theme the viewer chrome. Controls sit over photos: dark mode = dark glass + white glyphs,
+        // light mode = light glass + near-black glyphs. Back is its own circle; info + hide share one
+        // glass capsule (the "unified toolbar") that morphs into the info card.
+        val light = prefs.lightMode
         val d = resources.displayMetrics.density
-        b.viewerBack.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
-        b.viewerHide.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
-        b.viewerInfo.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        b.viewerBack.background = Glass.circle(light)
+        b.viewerActions.background = Glass.capsule(dp(22).toFloat(), light)
+        val iconTint = android.content.res.ColorStateList.valueOf(Theme.icon(light))
+        b.viewerBack.imageTintList = iconTint
+        b.viewerInfo.imageTintList = iconTint
+        b.viewerHide.imageTintList = iconTint
+        b.viewerCount.setTextColor(Theme.icon(light))
+        if (!light) {   // the bright rim reads on dark glass; light glass has its own dark rim
+            b.viewerBack.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+            b.viewerActions.foreground = GlassEdgeDrawable(d, -1f, 0.5f)
+        }
+        // The dark top scrim exists for white-on-photo legibility; not wanted in light mode.
+        b.viewerScrim.visibility = if (light) View.GONE else View.VISIBLE
         b.viewerBack.setOnClickListener { closeViewer() }
         b.viewerHide.setOnClickListener {
             val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return@setOnClickListener
@@ -843,13 +869,18 @@ class GalleryActivity : AppCompatActivity() {
         buildInfoCard(p)
         b.viewerInfoScrim.visibility = View.VISIBLE
         val card = b.viewerInfoCard
+        val cap = b.viewerActions
         card.visibility = View.VISIBLE
-        card.scaleX = 0.7f; card.scaleY = 0.7f; card.alpha = 0f
-        // Grow from the top-right corner, toward the i button, once we know the measured width.
+        card.alpha = 0f
+        // Grow out of the unified toolbar: scale up from the capsule's footprint, pivoting top-right so
+        // it unfolds from under the i/hide buttons — the same motion as the Frame's Wi-Fi dropdown.
         card.post {
             card.pivotX = card.width.toFloat(); card.pivotY = 0f
-            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200)
-                .setInterpolator(zoomEase).start()
+            card.scaleX = cap.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1)
+            card.scaleY = cap.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1)
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(280).setInterpolator(android.view.animation.DecelerateInterpolator(1.4f)).start()
+            cap.animate().alpha(0f).setDuration(160).start()
         }
     }
 
@@ -857,35 +888,48 @@ class GalleryActivity : AppCompatActivity() {
         val card = b.viewerInfoCard
         if (card.visibility != View.VISIBLE) return
         b.viewerInfoScrim.visibility = View.GONE
-        card.animate().scaleX(0.7f).scaleY(0.7f).alpha(0f).setDuration(140)
+        val cap = b.viewerActions
+        card.pivotX = card.width.toFloat(); card.pivotY = 0f
+        card.animate()
+            .scaleX(cap.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1))
+            .scaleY(cap.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1))
+            .alpha(0f).setDuration(180).setInterpolator(zoomEase)
             .withEndAction { card.visibility = View.GONE }.start()
+        cap.animate().alpha(1f).setDuration(200).start()
     }
 
     private fun buildInfoCard(p: Photo) {
+        val light = prefs.lightMode
         val card = b.viewerInfoCard
         card.removeAllViews()
-        card.background = Glass.glow(dp(18).toFloat())
+        card.background = Glass.glow(dp(20).toFloat(), light)
+        // Heading, matching the Wi-Fi / duration dropdown's title treatment.
+        card.addView(TextView(this).apply {
+            text = "Info"; setTextColor(Theme.icon(light)); typeface = tfSemi
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setPadding(0, 0, 0, dp(10))
+        })
         var any = false
-        if (p.dateTaken > 0L) { addInfoRow(card, "DATE TAKEN", infoDateFmt.format(java.util.Date(p.dateTaken))); any = true }
-        tryExifModel(p)?.let { addInfoRow(card, "CAMERA", it); any = true }
+        if (p.dateTaken > 0L) { addInfoRow(card, "Date Taken", infoDateFmt.format(java.util.Date(p.dateTaken)), light); any = true }
+        tryExifModel(p)?.let { addInfoRow(card, "Camera", it, light); any = true }
         p.source.takeIf { it.isNotBlank() && !it.equals("Default", true) }
-            ?.let { addInfoRow(card, "SHARED ALBUM", it); any = true }
-        if (!any) addInfoRow(card, "", "No details available")
+            ?.let { addInfoRow(card, "Shared Album", it, light); any = true }
+        if (!any) addInfoRow(card, "", "No details available", light)
     }
 
-    private fun addInfoRow(card: ViewGroup, label: String, value: String) {
+    private fun addInfoRow(card: ViewGroup, label: String, value: String, light: Boolean) {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) }
         }
         if (label.isNotEmpty()) col.addView(TextView(this).apply {
-            text = label; setTextColor(0xFF9A9AA0.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = tfSemi; letterSpacing = 0.06f; includeFontPadding = false
+            text = label; setTextColor(Theme.subtle(light)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = tfSemi; includeFontPadding = false
         })
         col.addView(TextView(this).apply {
-            text = value; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            text = value; setTextColor(Theme.icon(light)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             typeface = tfReg; includeFontPadding = false
-            setPadding(0, if (label.isEmpty()) 0 else dp(2), 0, 0)
+            setPadding(0, if (label.isEmpty()) 0 else dp(1), 0, 0)
         })
         card.addView(col)
     }
@@ -1042,6 +1086,9 @@ class GalleryActivity : AppCompatActivity() {
     private fun closeViewer() {
         hideInfoCard()
         detachVideo()
+        // Launched straight into the viewer from a Frame double-tap: closing returns to the slideshow
+        // (the quick "see it → hide it → back to the frame" loop), rather than revealing the Library.
+        if (directToViewer) { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0); return }
         val cur = b.pager.currentItem
         val dr = currentViewerImage() ?: zoomDrawable
         val target = findThumbRect(cur)

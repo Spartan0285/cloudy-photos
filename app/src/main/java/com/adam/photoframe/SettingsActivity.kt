@@ -342,38 +342,51 @@ class SettingsActivity : AppCompatActivity() {
     /** Clears every stored preference and relaunches the app at its entry screen (SlideshowActivity),
      *  clearing the back stack so Cloudy reloads from first-run defaults. */
     private fun confirmReset() {
-        AlertDialog.Builder(this)
-            .setTitle("Reset Cloudy Photos?")
-            .setMessage("This removes ALL albums, settings and hidden-photo choices and returns the frame " +
-                "to a fresh setup. This can\u2019t be undone.")
-            .setPositiveButton("Reset") { _, _ ->
-                prefs.clearAll()
-                val i = Intent(this, SlideshowActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                startActivity(i)
-                finishAffinity()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        iosAlert(
+            title = "Reset Cloudy Photos?",
+            message = "This removes ALL albums, settings and hidden-photo choices and returns the frame " +
+                "to a fresh setup. This can\u2019t be undone.",
+            destructiveLabel = "Reset"
+        ) {
+            prefs.clearAll()
+            val i = Intent(this, SlideshowActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            startActivity(i)
+            finishAffinity()
+        }
     }
 
     private fun confirmRestart() {
-        AlertDialog.Builder(this)
-            .setTitle("Restart the frame?")
-            .setMessage("The frame will turn off and come back on in a moment.")
-            .setPositiveButton("Restart") { _, _ -> rootExec("reboot") }
-            .setNegativeButton("Cancel", null)
-            .show()
+        iosAlert(
+            title = "Restart the frame?",
+            message = "The frame will turn off and come back on in a moment.",
+            destructiveLabel = "Restart"
+        ) { rootExec("reboot") }
     }
 
     private fun confirmPowerOff() {
-        AlertDialog.Builder(this)
-            .setTitle("Power off the frame?")
-            .setMessage("The frame will turn off. You\u2019ll need to unplug and replug it, or use the power " +
-                "button, to turn it back on.")
-            .setPositiveButton("Power Off") { _, _ -> rootExec("reboot", "-p") }
-            .setNegativeButton("Cancel", null)
-            .show()
+        iosAlert(
+            title = "Power off the frame?",
+            message = "The frame will turn off. You\u2019ll need to unplug and replug it, or use the power " +
+                "button, to turn it back on.",
+            destructiveLabel = "Power Off"
+        ) { rootExec("reboot", "-p") }
+    }
+
+    /** One reusable iOS 26/27-style liquid-glass confirmation alert for the Device section. */
+    private fun iosAlert(title: String, message: String, destructiveLabel: String, onConfirm: () -> Unit) {
+        IosAlert.show(
+            context = this,
+            light = light,
+            tfTitle = tfSemi,
+            tfBody = tfReg,
+            tfButton = tfSemi,
+            title = title,
+            message = message,
+            destructiveLabel = destructiveLabel,
+            destructiveColor = RED,
+            onConfirm = onConfirm
+        )
     }
 
     /** Runs a root command on the frame off the main thread, AOSP `su 0 <cmd>` form (same approach as

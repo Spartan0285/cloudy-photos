@@ -19,4 +19,6 @@ object Theme {
     fun subtle(light: Boolean) = 0xFF8E8E93.toInt()
     /** Hairline separators. */
     fun separator(light: Boolean) = if (light) 0x1A000000 else 0x1AFFFFFF
+    /** Icon / glyph tint for chrome that sits on themed glass (near-black in light, white in dark). */
+    fun icon(light: Boolean) = if (light) 0xFF1C1C1E.toInt() else Color.WHITE
 }

@@ -315,12 +315,16 @@
 
         <!-- bottom-right play/pause (liquid glass) — only shown while a video is playing.
              Order from the right edge: settings (24dp), mute (96dp), play/pause (168dp). -->
+        <!-- Box is laid out at the MAX (open-state) 66dp so the vector + glass rasterize at full
+             size; applyChromeScale() scales it DOWN to the 48dp resting look (down-scaling a raster
+             stays crisp) and toward 1.0 as the tab group opens. Pivot is bottom-centre, so marginEnd
+             is reduced by (66-48)/2 = 9dp to keep the resting centre where the old 48dp box sat. -->
         <FrameLayout
             android:id="@+id/playPauseWrap"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="66dp"
+            android:layout_height="66dp"
             android:layout_gravity="bottom|end"
-            android:layout_marginEnd="168dp"
+            android:layout_marginEnd="159dp"
             android:layout_marginBottom="26dp"
             android:visibility="gone">
 
@@ -334,7 +338,7 @@
                 android:id="@+id/btnPlayPause"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:padding="14dp"
+                android:padding="19dp"
                 android:src="@drawable/ic_pause"
                 android:contentDescription="Play or pause the video" />
         </FrameLayout>
@@ -343,10 +347,10 @@
              to the RIGHT of play/pause and to the LEFT of settings. Default muted. -->
         <FrameLayout
             android:id="@+id/muteWrap"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="66dp"
+            android:layout_height="66dp"
             android:layout_gravity="bottom|end"
-            android:layout_marginEnd="96dp"
+            android:layout_marginEnd="87dp"
             android:layout_marginBottom="26dp"
             android:visibility="gone">
 
@@ -360,7 +364,7 @@
                 android:id="@+id/btnMute"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:padding="14dp"
+                android:padding="19dp"
                 android:src="@drawable/ic_volume_off"
                 android:contentDescription="Mute or unmute the video" />
         </FrameLayout>
@@ -368,10 +372,10 @@
         <!-- bottom-right settings (liquid glass) -->
         <FrameLayout
             android:id="@+id/settingsWrap"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="66dp"
+            android:layout_height="66dp"
             android:layout_gravity="bottom|end"
-            android:layout_marginEnd="24dp"
+            android:layout_marginEnd="15dp"
             android:layout_marginBottom="26dp">
 
             <ImageView
@@ -384,7 +388,7 @@
                 android:id="@+id/btnSettings"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:padding="12dp"
+                android:padding="17dp"
                 android:src="@drawable/ic_gear"
                 android:contentDescription="@string/settings" />
 

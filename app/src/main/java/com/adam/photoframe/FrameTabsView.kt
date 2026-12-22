@@ -62,6 +62,7 @@ class FrameTabsView @JvmOverloads constructor(
 
     private var focused = Tab.FRAME
     private var expanded = false
+    private var light = false   // Library/Albums set this; the Frame (slideshow) stays dark.
     private var onSelect: (Tab) -> Unit = {}
     /** Notified whenever the bar fans out (true) or condenses (false), so a host can show/hide a
      *  sibling (e.g. the Library's Years/Months/All switcher that shares the condensed bar's row). */
@@ -86,8 +87,7 @@ class FrameTabsView @JvmOverloads constructor(
     init {
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
-        bar.background = ResourcesCompat.getDrawable(resources, R.drawable.tabbar_capsule, null)
-        bar.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)  // pill edge glow @ 50%
+        applyCapsule()
         bar.setPadding(dp(5), dp(5), dp(5), dp(5))
         bar.clipChildren = false
         // Fixed box at the fanned height, bar pinned to the bottom (grows upward, parent never reflows).
@@ -142,6 +142,25 @@ class FrameTabsView @JvmOverloads constructor(
     /** Condensed (resting) height. Other bottom chrome (settings gear, the switcher) matches this. */
     fun barHeight() = restingH()
 
+    /** Light/dark: the Library and Albums screens are themeable; the Frame (slideshow) stays dark. */
+    fun setLight(on: Boolean) {
+        if (light == on) return
+        light = on
+        applyCapsule(); applyAppearance()
+        if (anim?.isRunning != true) applyProgress(animP)
+    }
+
+    /** The capsule background + edge glow, swapped for light mode (light frosted pill, no bright rim). */
+    private fun applyCapsule() {
+        if (light) {
+            bar.background = Glass.capsule(dp(44).toFloat(), true)
+            bar.foreground = null
+        } else {
+            bar.background = ResourcesCompat.getDrawable(resources, R.drawable.tabbar_capsule, null)
+            bar.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)  // pill edge glow @ 50%
+        }
+    }
+
     // ---- unified open/close animation ----
 
     /** Measure each tab's natural fanned width once, so the open/close animation can lerp to it. */
@@ -180,6 +199,8 @@ class FrameTabsView @JvmOverloads constructor(
             col.layoutParams = lp
             col.setPadding(pad, dp(3), pad, dp(3))
             col.alpha = if (isFocus) 1f else p
+            // Focus pill fades in only as the bar fans out, so the CONDENSED circle shows no darkening.
+            if (isFocus) col.background?.alpha = (255 * p).toInt()
             col.visibility = if (!isFocus && p <= 0.001f) View.GONE else View.VISIBLE
             val label = col.getChildAt(1) as TextView
             label.alpha = p
@@ -191,13 +212,18 @@ class FrameTabsView @JvmOverloads constructor(
     /** Colours only (focus pill + blue tint) — independent of the open/close progress, so changing
      *  the focused tab while fanned just moves the pill, with no size change. */
     private fun applyAppearance() {
+        val fg = if (light) 0xFF1C1C1E.toInt() else Color.WHITE   // non-focused icon/label tint
         tabViews.forEach { (tab, col) ->
             val isFocus = tab == focused
-            col.background = if (isFocus) ResourcesCompat.getDrawable(resources, R.drawable.tab_focus_pill, null) else null
+            // .mutate() so applyProgress can fade just this pill's alpha with the fan-out progress.
+            col.background = if (isFocus) ResourcesCompat.getDrawable(resources, R.drawable.tab_focus_pill, null)?.mutate() else null
             val iconWrap = col.getChildAt(0) as FrameLayout
-            (iconWrap.getChildAt(0) as ImageView).colorFilter =
-                if (isFocus) PorterDuffColorFilter(blue, PorterDuff.Mode.SRC_IN) else null
-            (col.getChildAt(1) as TextView).setTextColor(if (isFocus) blue else Color.WHITE)
+            (iconWrap.getChildAt(0) as ImageView).colorFilter = when {
+                isFocus -> PorterDuffColorFilter(blue, PorterDuff.Mode.SRC_IN)
+                light -> PorterDuffColorFilter(fg, PorterDuff.Mode.SRC_IN)
+                else -> null
+            }
+            (col.getChildAt(1) as TextView).setTextColor(if (isFocus) blue else fg)
         }
     }
 

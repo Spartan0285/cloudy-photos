@@ -30,6 +30,7 @@ class ViewSwitcherBar @JvmOverloads constructor(
     private var onSelect: (Mode) -> Unit = {}
     /** Modes not yet implemented render dimmed and don't respond (Phase 1: only All is wired). */
     private var enabledModes = setOf(Mode.ALL)
+    private var light = false
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -69,6 +70,27 @@ class ViewSwitcherBar @JvmOverloads constructor(
         select(initial, false)
     }
 
+    /** Light/dark: in light mode use an iOS segmented-control look (gray track, white selected pill). */
+    fun setLight(on: Boolean) {
+        if (light == on) return
+        light = on
+        if (light) {
+            bar.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xFFE3E3E8.toInt()); cornerRadius = dp(44).toFloat()
+            }
+            bar.foreground = null
+        } else {
+            bar.background = ResourcesCompat.getDrawable(resources, R.drawable.tabbar_capsule, null)
+            bar.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
+        }
+        render()
+    }
+
+    private fun selectedPill(): android.graphics.drawable.Drawable =
+        if (light) android.graphics.drawable.GradientDrawable().apply {
+            setColor(0xFFFFFFFF.toInt()); cornerRadius = dp(40).toFloat()
+        } else ResourcesCompat.getDrawable(resources, R.drawable.tab_focus_pill, null)!!
+
     fun select(mode: Mode, notify: Boolean) {
         selected = mode
         render()
@@ -76,10 +98,11 @@ class ViewSwitcherBar @JvmOverloads constructor(
     }
 
     private fun render() {
+        val textColor = if (light) 0xFF1C1C1E.toInt() else Color.WHITE
         segs.forEach { (m, t) ->
-            // Only the pill marks selection; the label colour never changes (per the iOS reference).
-            t.background = if (m == selected)
-                ResourcesCompat.getDrawable(resources, R.drawable.tab_focus_pill, null) else null
+            t.setTextColor(textColor)
+            // Only the pill marks selection; the label colour is constant within a theme (iOS reference).
+            t.background = if (m == selected) selectedPill() else null
             t.alpha = if (m in enabledModes) 1f else 0.35f
         }
     }
