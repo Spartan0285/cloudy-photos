@@ -16,13 +16,11 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewOutlineProvider
-import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -72,9 +70,9 @@ class SettingsActivity : AppCompatActivity() {
     private val transitionLabels = listOf("Ken Burns + Fade", "Crossfade", "Dissolve", "Slide", "None")
     private val clockPosLabels = listOf("Top center", "Top left", "Top right", "Center", "Bottom left", "Bottom right")
 
-    private lateinit var slideDur: Spinner
-    private lateinit var transitionSp: Spinner
-    private lateinit var clockPosSp: Spinner
+    private lateinit var slideDur: PickerRow
+    private lateinit var transitionSp: PickerRow
+    private lateinit var clockPosSp: PickerRow
     private lateinit var lightSw: IosSwitch
     private lateinit var nightDimSw: IosSwitch
     private lateinit var shuffleSw: IosSwitch
@@ -90,7 +88,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var placeEt: EditText
     private var nightStartH = 22; private var nightStartM = 0
     private var nightEndH = 7; private var nightEndM = 0
-    private lateinit var tzSpinner: Spinner
+    private lateinit var tzSpinner: PickerRow
     // Curated US zones (the frame is a US gift: weather is a US zip, units are °F). "" = follow device.
     private val tzIds = listOf("", "America/New_York", "America/Chicago", "America/Denver",
         "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu")
@@ -485,27 +483,41 @@ class SettingsActivity : AppCompatActivity() {
         return sw
     }
 
-    private fun spinnerRow(group: LinearLayout, label: String, items: List<String>, sel: Int): Spinner {
+    /** Holds a picker row's current selection (replaces the stock Spinner's state). */
+    inner class PickerRow(val items: List<String>, sel: Int) {
+        var selectedItemPosition: Int = sel.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    }
+
+    /**
+     * A value-picker row that opens the SAME glass [MenuCard] morph as the Frame and Library
+     * dropdowns — never a stock Android Spinner, so every dropdown in the app looks and animates
+     * alike. Shows the current value (gray, iOS-style) + chevron; the frosted card grows out of it.
+     */
+    private fun spinnerRow(group: LinearLayout, label: String, items: List<String>, sel: Int): PickerRow {
+        val picker = PickerRow(items, sel)
         val row = rowBase()
         row.addView(labelView(label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        val sp = Spinner(this, Spinner.MODE_DROPDOWN)
-        val a = ArrayAdapter(this, R.layout.spinner_item_value, items)
-        a.setDropDownViewResource(R.layout.spinner_dropdown_item)
-        sp.adapter = a
-        sp.setSelection(sel.coerceIn(0, items.size - 1))
-        sp.setBackgroundColor(Color.TRANSPARENT)
-        sp.setPadding(0, 0, 0, 0)
-        sp.setPopupBackgroundResource(R.drawable.spinner_popup_bg)
-        sp.dropDownWidth = dp(230)
-        sp.dropDownVerticalOffset = dp(6)
-        row.addView(sp, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        val chev = ImageView(this).apply { setImageResource(R.drawable.ic_chevron) }
-        val clp = LinearLayout.LayoutParams(dp(13), dp(13)); clp.marginStart = dp(5); chev.layoutParams = clp
-        row.addView(chev)
+        val valWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        val value = TextView(this).apply {
+            text = items.getOrElse(picker.selectedItemPosition) { "" }
+            setTextColor(VALUE); typeface = tfReg
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); maxLines = 1
+        }
+        valWrap.addView(value)
+        valWrap.addView(ImageView(this).apply { setImageResource(R.drawable.ic_chevron) },
+            LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginStart = dp(5) })
+        row.addView(valWrap, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         row.isClickable = true
-        row.setOnClickListener { sp.performClick() }
+        row.setOnClickListener {
+            MenuCard.show(valWrap, items, picker.selectedItemPosition, widthDp = 230, title = label) { i ->
+                picker.selectedItemPosition = i
+                value.text = items.getOrElse(i) { "" }
+            }
+        }
         addRow(group, row)
-        return sp
+        return picker
     }
 
     /** A row with a label and a slider (0..max). onChange fires live as the user drags. */
