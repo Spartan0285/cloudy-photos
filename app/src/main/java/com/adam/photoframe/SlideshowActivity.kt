@@ -76,7 +76,7 @@ class SlideshowActivity : AppCompatActivity() {
 
     // AirPlay (beta): one cast session, kept fed with the current slide; a discovery that runs only
     // while the receiver card is open; the receiver tentatively picked in that card.
-    private val caster by lazy { AirPlayCaster(this, lifecycleScope) }
+    private val caster by lazy { AirPlay2Caster(this, lifecycleScope) }
     private var apDiscovery: AirPlayDiscovery? = null
     private val apDevices = LinkedHashMap<String, AirPlayDevice>()
     private var apSelected: AirPlayDevice? = null
@@ -970,13 +970,13 @@ class SlideshowActivity : AppCompatActivity() {
         caster.start(device, currentCastJpeg()) { result ->
             updateAirplayFooter(footer)
             val msg = when (result) {
-                AirPlaySender.CastResult.OK -> "Showing on ${device.name}"
-                AirPlaySender.CastResult.NEEDS_PAIRING -> "${device.name} needs pairing \u2014 not supported yet"
-                AirPlaySender.CastResult.UNREACHABLE -> "Couldn\u2019t reach ${device.name} \u2014 make sure it\u2019s awake on this Wi\u2011Fi"
-                AirPlaySender.CastResult.FAILED -> "${device.name} didn\u2019t accept the photo"
+                AirPlay2Caster.Result.OK -> "Showing on ${device.name}"
+                AirPlay2Caster.Result.NEEDS_PAIRING -> "${device.name} needs pairing \u2014 tap it to pair first"
+                AirPlay2Caster.Result.UNREACHABLE -> "Couldn\u2019t reach ${device.name} \u2014 make sure it\u2019s awake on this Wi\u2011Fi"
+                AirPlay2Caster.Result.FAILED -> "${device.name} didn\u2019t accept the photo (HTTP) \u2014 see logcat"
             }
             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
-            if (result == AirPlaySender.CastResult.OK) dismissMorph()
+            if (result == AirPlay2Caster.Result.OK) dismissMorph()
         }
     }
 

@@ -3,6 +3,8 @@ package com.adam.photoframe.airplay
 import android.util.Log
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Random
+import java.util.UUID
 
 /**
  * A raw-socket AirPlay 2 connection to a receiver. Speaks HTTP/1.1 over the socket; once a handshake
@@ -26,6 +28,17 @@ class AirPlay2Link(private val host: String, private val port: Int) {
     /** The pair-verify X25519 shared secret, kept after a successful [pairVerify] for the media channel. */
     var verifyShared: ByteArray? = null
         private set
+
+    // Per-session RTSP identity (random, stable for this connection).
+    private var cseq = 0
+    private val rnd = Random()
+    private val dacpId = "%016X".format(rnd.nextLong())
+    private val activeRemote = rnd.nextInt().toLong() and 0xFFFFFFFFL
+    private val mac = (0 until 6).joinToString(":") { "%02X".format(rnd.nextInt(256)) }
+    private val xAppleSessionId = UUID.randomUUID().toString().lowercase()
+    val sessionId: Long = rnd.nextLong() and 0xFFFFFFFFL
+    val localIp: String? get() = socket?.localAddress?.hostAddress
+    private fun uri() = "rtsp://$localIp/$sessionId"
 
     fun connect() {
         val s = Socket()
@@ -135,9 +148,133 @@ class AirPlay2Link(private val host: String, private val port: Int) {
         Log.i(TAG, "pair-verify M4: http=${r3.status} tlv=${tags(t4)}")
         t4[Tlv.ERROR]?.let { Log.w(TAG, "pair-verify M4 ERROR=${hex(it)}"); return false }
         verifyShared = shared
-        Log.i(TAG, "pair-verify OK — identity confirmed (shared=${shared.size}B)")
+        // The connection now switches to the encrypted control channel: every subsequent request/response
+        // is ChaCha20-Poly1305 framed, keyed from the pair-verify shared secret.
+        val writeKey = Hkdf.sha512("Control-Salt", "Control-Write-Encryption-Key", shared)
+        val readKey = Hkdf.sha512("Control-Salt", "Control-Read-Encryption-Key", shared)
+        cipher = AirPlayCipher(writeKey, readKey)
+        Log.i(TAG, "pair-verify OK — identity confirmed, control channel encrypted (shared=${shared.size}B)")
         return true
     }
+
+    /** Show a still on the receiver over this (already pair-verified) connection. Returns the HTTP status. */
+    fun putPhoto(jpeg: ByteArray): Int {
+        val r = http("PUT", "/photo", jpeg, contentType = "image/jpeg",
+            extra = mapOf("X-Apple-Transition" to "None"))
+        Log.i(TAG, "PUT /photo: http=${r.status} len=${jpeg.size}")
+        return r.status
+    }
+
+    /** This socket's local address — the frame's IP on the interface that reaches the receiver. */
+    fun localAddress(): String? = socket?.localAddress?.hostAddress
+
+    /** An RTSP/1.0 request on the control socket (SETUP, RECORD, /feedback, /rate, /setProperty). */
+    fun rtsp(method: String, target: String, body: ByteArray? = null): Response {
+        val head = StringBuilder()
+        head.append("$method $target RTSP/1.0\r\n")
+        head.append("User-Agent: AirPlay/550.10\r\n")
+        head.append("CSeq: ${cseq++}\r\n")
+        head.append("DACP-ID: $dacpId\r\n")
+        head.append("Active-Remote: $activeRemote\r\n")
+        head.append("Client-Instance: $dacpId\r\n")
+        if (body != null) {
+            head.append("Content-Type: application/x-apple-binary-plist\r\n")
+            head.append("Content-Length: ${body.size}\r\n")
+        }
+        head.append("\r\n")
+        writeAll(head.toString().toByteArray(Charsets.ISO_8859_1) + (body ?: ByteArray(0)))
+        return readResponse()
+    }
+
+    /** Set by [setupSession] from the receiver's SETUP response: when true, do NOT send RECORD. */
+    var skipRecord = false
+        private set
+
+    /** RTSP SETUP (session level). Returns the receiver's event-channel port, or null on failure. */
+    fun setupSession(timingPort: Int): Int? {
+        val body = BPlist.encode(linkedMapOf<String, Any?>(
+            "deviceID" to mac,
+            "sessionUUID" to UUID.randomUUID().toString().uppercase(),
+            "timingPort" to timingPort,
+            "timingProtocol" to "NTP",
+            "isMultiSelectAirPlay" to true,
+            "groupContainsGroupLeader" to false,
+            "macAddress" to mac,
+            "model" to "iPhone14,3",
+            "name" to "Cloudy Photos",
+            "osBuildVersion" to "20F66",
+            "osName" to "iPhone OS",
+            "osVersion" to "16.5",
+            "senderSupportsRelay" to false,
+            "sourceVersion" to "690.7.1",
+            "statsCollectionEnabled" to false,
+        ))
+        val r = rtsp("SETUP", uri(), body)
+        Log.i(TAG, "SETUP: http=${r.status}")
+        if (r.status !in 200..299) return null
+        val resp = BPlist.decode(r.body) as? Map<*, *>
+        Log.i(TAG, "SETUP resp=$resp")
+        skipRecord = resp?.get("skipRecord") == true
+        val ep = resp?.get("eventPort")
+        val port = (ep as? Long)?.toInt() ?: (ep as? Int)
+        Log.i(TAG, "SETUP eventPort=$port")
+        return port
+    }
+
+    fun record(): Int = rtsp("RECORD", uri()).status.also { Log.i(TAG, "RECORD: http=$it") }
+    fun feedback(): Int = try { rtsp("POST", "/feedback").status } catch (t: Throwable) { Log.w(TAG, "feedback: ${t.message}"); 0 }
+    fun rate(v: Double): Int = rtsp("POST", "/rate?value=%.6f".format(v)).status.also { Log.i(TAG, "/rate: http=$it") }
+    fun setProperty(query: String, value: Any?): Int =
+        rtsp("PUT", "/setProperty?$query", BPlist.encode(linkedMapOf<String, Any?>("value" to value))).status
+
+    /** POST /play the media URL with the full AirPlay-2 video body + headers. Returns the HTTP status. */
+    fun playVideo(url: String): Int {
+        val body = BPlist.encode(linkedMapOf<String, Any?>(
+            "Content-Location" to url,
+            "Start-Position-Seconds" to 0.0,
+            "uuid" to UUID.randomUUID().toString(),
+            "streamType" to 1,
+            "mediaType" to "file",
+            "mightSupportStorePastisKeyRequests" to true,
+            "playbackRestrictions" to 0,
+            "referenceRestrictions" to 3,
+            "volume" to 1.0,
+            "rate" to 1.0,
+            "SenderMACAddress" to mac,
+            "model" to "iPhone14,3",
+            "clientBundleID" to "com.adam.photoframe",
+            "clientProcName" to "CloudyPhotos",
+            "osBuildVersion" to "20G1116",
+        ))
+        val r = http("POST", "/play", body, contentType = "application/x-apple-binary-plist", extra = mapOf(
+            "X-Apple-ProtocolVersion" to "1",
+            "X-Apple-Session-ID" to xAppleSessionId,
+            "X-Apple-Stream-ID" to "1",
+        ))
+        Log.i(TAG, "/play: http=${r.status} url=$url resp=${asText(r.body, 300)}")
+        return r.status
+    }
+
+    /** GET /playback-info — polled to keep the session alive; returns the decoded body (or null). */
+    fun playbackInfo(): Map<*, *>? = try {
+        val r = http("GET", "/playback-info", null, extra = mapOf(
+            "X-Apple-Session-ID" to xAppleSessionId, "X-Apple-ProtocolVersion" to "1"))
+        Log.i(TAG, "playback-info http=${r.status} ${r.body.size}B ${asText(r.body, 240)}")
+        BPlist.decode(r.body) as? Map<*, *>
+    } catch (t: Throwable) { Log.w(TAG, "playback-info failed: ${t.message}"); null }
+
+    /** Render bytes for logging: decoded plist keys if it's a binary plist, else filtered ASCII. */
+    private fun asText(b: ByteArray, max: Int): String {
+        if (b.isEmpty()) return "<empty>"
+        (try { BPlist.decode(b) } catch (_: Throwable) { null })?.let { return "plist=$it" }
+        val sb = StringBuilder()
+        for (i in 0 until minOf(b.size, max)) { val c = b[i].toInt(); sb.append(if (c in 32..126) c.toChar() else '.') }
+        return sb.toString()
+    }
+
+    /** POST /stop — end playback on the receiver. */
+    fun stopPlay(): Int = try { http("POST", "/stop", null).status }
+        catch (t: Throwable) { Log.w(TAG, "stop failed: ${t.message}"); 0 }
 
     private fun tags(m: Map<Int, ByteArray>) = m.keys.map { "0x%02x".format(it) }
     private fun failN(msg: String): PairCreds? { Log.w(TAG, "pair-setup: $msg"); return null }
@@ -160,7 +297,7 @@ class AirPlay2Link(private val host: String, private val port: Int) {
         val head = StringBuilder()
         head.append("$method $path HTTP/1.1\r\n")
         head.append("Host: $host\r\n")
-        head.append("User-Agent: AirPlay/409.16\r\n")
+        head.append("User-Agent: AirPlay/550.10\r\n")
         head.append("Connection: keep-alive\r\n")
         hkp?.let { head.append("X-Apple-HKP: $it\r\n") }
         if (body != null) {
