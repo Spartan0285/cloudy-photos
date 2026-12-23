@@ -301,25 +301,17 @@ class AirPlayActivity : AppCompatActivity() {
     }
 
     private fun promptPin(device: AirPlayDevice, id: String) {
-        val field = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            hint = "0000"; setTextColor(LABEL); setHintTextColor(VALUE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f); letterSpacing = 0.3f
-            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
-            setPadding(dp(24), dp(10), dp(24), dp(10))
-        }
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Pair with ${device.name}")
-            .setMessage("Enter the 4\u2011digit code shown on the TV.")
-            .setView(field)
-            .setCancelable(true)
-            .setOnCancelListener { cancelPairing(null) }
-            .setNegativeButton("Cancel") { _, _ -> cancelPairing(null) }
-            .setPositiveButton("Pair") { _, _ ->
-                val pin = field.text?.toString()?.trim().orEmpty()
+        IosAlert.showInput(
+            context = this, light = light,
+            tfTitle = tfSemi, tfBody = tfReg, tfButton = tfSemi,
+            title = "Pair with ${device.name}",
+            message = "Enter the 4\u2011digit code shown on the TV.",
+            hint = "0000", maxLen = 4, confirmLabel = "Pair",
+            onConfirm = { pin ->
                 if (pin.length < 4) cancelPairing("Need the 4\u2011digit code") else completePairing(device, id, pin)
-            }
-            .show()
+            },
+            onCancel = { cancelPairing(null) },
+        )
     }
 
     private fun cancelPairing(message: String?) {

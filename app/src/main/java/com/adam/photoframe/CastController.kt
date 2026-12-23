@@ -2,6 +2,7 @@ package com.adam.photoframe
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -37,7 +38,8 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
     val castingName: String? get() = caster.device?.name
 
     private var discovery: AirPlayDiscovery? = null
-    private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(act, R.font.sf_pro_text_semibold) }
+    private val tfSemi by lazy { androidx.core.content.res.ResourcesCompat.getFont(act, R.font.sf_pro_text_semibold) ?: Typeface.DEFAULT }
+    private val tfReg by lazy { androidx.core.content.res.ResourcesCompat.getFont(act, R.font.sf_pro_text_regular) ?: Typeface.DEFAULT }
 
     private fun dp(v: Int) = (act.resources.displayMetrics.density * v).toInt()
 
@@ -121,30 +123,22 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
 
     private fun promptPin(device: AirPlayDevice, id: String, link: AirPlay2Link, slideSeconds: Int,
                           onState: () -> Unit, onConnected: () -> Unit, onFailed: (String) -> Unit) {
-        val field = android.widget.EditText(act).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            hint = "0000"; setTextColor(Color.WHITE); setHintTextColor(0x66FFFFFF)
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 22f); letterSpacing = 0.3f
-            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
-            setPadding(dp(24), dp(10), dp(24), dp(10))
-        }
         val cancel = {
             act.lifecycleScope.launch { withContext(Dispatchers.IO) { try { link.close() } catch (_: Exception) {} } }
             connecting = null; onState()
         }
-        androidx.appcompat.app.AlertDialog.Builder(act)
-            .setTitle("Pair with ${device.name}")
-            .setMessage("Enter the 4\u2011digit code shown on the TV.")
-            .setView(field)
-            .setCancelable(true)
-            .setOnCancelListener { cancel() }
-            .setNegativeButton("Cancel") { _, _ -> cancel() }
-            .setPositiveButton("Pair") { _, _ ->
-                val pin = field.text?.toString()?.trim().orEmpty()
+        IosAlert.showInput(
+            context = act, light = Prefs(act).lightMode,
+            tfTitle = tfSemi, tfBody = tfReg, tfButton = tfSemi,
+            title = "Pair with ${device.name}",
+            message = "Enter the 4\u2011digit code shown on the TV.",
+            hint = "0000", maxLen = 4, confirmLabel = "Pair",
+            onConfirm = { pin ->
                 if (pin.length < 4) { cancel(); onFailed("Need the 4\u2011digit code") }
                 else completePairing(device, id, pin, link, slideSeconds, onState, onConnected, onFailed)
-            }
-            .show()
+            },
+            onCancel = { cancel() },
+        )
     }
 
     private fun completePairing(device: AirPlayDevice, id: String, pin: String, link: AirPlay2Link,

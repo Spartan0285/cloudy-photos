@@ -38,6 +38,7 @@ class ViewerCaster(
     private val currentPhoto: () -> Photo?,
     private val currentTexture: () -> TextureView?,
     private val videoAspect: () -> Float?,   // current clip's width/height, to crop off the player's bars
+    private val chromeLight: () -> Boolean = { false },   // viewer chrome theme: light => black resting icon
 ) {
     private val cast = CastController(act, root)
     private var pump: Job? = null
@@ -51,8 +52,10 @@ class ViewerCaster(
     fun onAirplayClick() { if (cast.casting) stop() else showPicker() }   // a second tap dismisses the dropdown
 
     fun updateButton() {
+        // Casting => accent blue (reads on both themes). At rest, follow the chrome: white on the dark
+        // viewer, black in light mode (never a bare white that vanishes on a white background).
         airplayBtn.imageTintList = android.content.res.ColorStateList.valueOf(
-            if (cast.casting) Theme.accent else Color.WHITE)
+            if (cast.casting) Theme.accent else Theme.icon(chromeLight()))
     }
 
     /** Call from onPageSelected (after the video sync), so the TV follows the swipe. */

@@ -173,11 +173,23 @@ class CanvasEncoder(
         try { muxer.feedAudio(adts, ptsUs) } catch (_: Throwable) {}
     }
 
-    /** Leave video mode; the next [setSlide] resumes the photo slideshow. */
+    /** Leave video mode; the next [setSlide] resumes the photo slideshow.
+     *  Freezes the clip's FINAL frame as the current still so the TV holds on it — exactly like the
+     *  frame, which pauses on the last frame and dissolves the next photo over it. Without this the
+     *  still layer snaps back to [cur] (the photo shown BEFORE the clip), flashing that stale photo
+     *  between/after videos — the "falls back to one photo between streams" bug. */
     fun clearVideo() {
+        val last = videoBmp
+        val frozen = if (last != null && !last.isRecycled)
+            try { buildSlide(last, null) } catch (_: Throwable) { null } else null
+        if (frozen != null) {
+            prev?.recycle(); prev = null
+            cur?.recycle(); cur = frozen
+            fadeStartMs = 0L   // already on screen as the live clip's last frame — no fade-in
+        }
         videoActive = false; dirty = true; forceSync = true   // video → photo: fresh segment at the switch
-        val old = videoBmp; videoBmp = null
-        old?.let { try { it.recycle() } catch (_: Exception) {} }
+        videoBmp = null
+        last?.let { try { it.recycle() } catch (_: Exception) {} }
     }
 
     fun stop() {

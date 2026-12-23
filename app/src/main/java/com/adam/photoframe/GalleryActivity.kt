@@ -726,7 +726,8 @@ class GalleryActivity : AppCompatActivity() {
         ViewerCaster(this, b.root, b.viewerAirplay, prefs.slideSeconds,
             currentPhoto = { visiblePhotos.getOrNull(b.pager.currentItem) },
             currentTexture = { currentVideoVH?.playerView?.videoSurfaceView as? android.view.TextureView },
-            videoAspect = { castVideoAspect })   // cached on the main thread; the pump can't touch the player
+            videoAspect = { castVideoAspect },   // cached on the main thread; the pump can't touch the player
+            chromeLight = { viewerChromeLight() })
     }
 
     // ---- Video playback in the viewer (shared ExoPlayer attached to the current video page) ----
@@ -1262,6 +1263,7 @@ class GalleryActivity : AppCompatActivity() {
         b.viewerInfo.imageTintList = tint
         b.viewerHide.imageTintList = tint
         b.viewerCount.setTextColor(Theme.icon(light))
+        viewerCast.updateButton()   // airplay button follows cast state over the plain theme tint
     }
 
     private fun setViewerBg(color: Int) { bgAnim?.cancel(); viewerBgColor = color; b.viewer.setBackgroundColor(color) }
