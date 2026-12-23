@@ -200,7 +200,9 @@ class FrameTabsView @JvmOverloads constructor(
             col.setPadding(pad, dp(3), pad, dp(3))
             col.alpha = if (isFocus) 1f else p
             // Focus pill fades in only as the bar fans out, so the CONDENSED circle shows no darkening.
-            if (isFocus) col.background?.alpha = (255 * p).toInt()
+            // In light mode the dark pill is kept much fainter (~10%) so it doesn't look heavy on the
+            // light frosted bar.
+            if (isFocus) col.background?.alpha = ((if (light) 90 else 255) * p).toInt()
             col.visibility = if (!isFocus && p <= 0.001f) View.GONE else View.VISIBLE
             val label = col.getChildAt(1) as TextView
             label.alpha = p

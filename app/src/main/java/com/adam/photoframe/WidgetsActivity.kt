@@ -122,6 +122,8 @@ class WidgetsActivity : AppCompatActivity() {
                 FrameTabsView.Tab.WIDGETS -> {}
             }
         }
+        // Arrive with the tab group already fanned open, like the Frame and Library screens.
+        b.frameTabs.setExpandedInstant(FrameTabsView.Tab.WIDGETS)
 
         loadBackground()
         buildDashboard()
