@@ -255,6 +255,75 @@ class AirPlay2Link(private val host: String, private val port: Int) {
         return r.status
     }
 
+    // ---- Modern play-queue path (GET /info over RTSP → type-130 stream → POST /command) ----
+
+    /** The stream id from the type-130 SETUP, used as X-Apple-StreamID on /command. */
+    private var rcsStreamId: Int? = null
+
+    /** GET /info over the RTSP control channel. Returns the decoded plist (carrying `psi`), or null. */
+    fun info(): Map<*, *>? {
+        val r = rtsp("GET", "/info")
+        Log.i(TAG, "GET /info: http=${r.status} ${asText(r.body, 160)}")
+        if (r.status !in 200..299) return null
+        return BPlist.decode(r.body) as? Map<*, *>
+    }
+
+    /** SETUP a type-130 remote-control stream, keyed by the receiver's `psi`. Stores the stream id. */
+    fun setupStream(psi: String?): Boolean {
+        val stream = linkedMapOf<String, Any?>(
+            "type" to 130,
+            "controlType" to 1,
+            "channelID" to "${psi ?: mac}-RCS-1",
+            "clientUUID" to UUID.randomUUID().toString().uppercase(),
+            "clientTypeUUID" to "A6B27562-B43A-4F2D-B75F-82391E250194",
+        )
+        val r = rtsp("SETUP", uri(), BPlist.encode(linkedMapOf<String, Any?>("streams" to listOf(stream))))
+        Log.i(TAG, "SETUP(stream130): http=${r.status} ${asText(r.body, 200)}")
+        if (r.status !in 200..299) return false
+        val streams = (BPlist.decode(r.body) as? Map<*, *>)?.get("streams") as? List<*>
+        val sid = (streams?.firstOrNull() as? Map<*, *>)?.get("streamID")
+        rcsStreamId = (sid as? Long)?.toInt() ?: (sid as? Int) ?: 1
+        Log.i(TAG, "stream130 streamID=$rcsStreamId")
+        return true
+    }
+
+    /** POST /command: a command plist wrapped as {params:{data:<inner binary plist>}}. */
+    fun command(cmd: Map<String, Any?>): Int {
+        val inner = BPlist.encode(cmd)
+        val outer = BPlist.encode(linkedMapOf<String, Any?>("params" to linkedMapOf<String, Any?>("data" to inner)))
+        val r = http("POST", "/command", outer, contentType = "application/x-apple-binary-plist",
+            userAgent = "AirPlay/960.13.1", extra = mapOf("X-Apple-StreamID" to (rcsStreamId ?: 1).toString()))
+        Log.i(TAG, "/command ${cmd["type"]}: http=${r.status} ${asText(r.body, 160)}")
+        return r.status
+    }
+
+    /** Queue + start a media URL: insertPlayQueueItem → setProperty → setRate. Returns the insert status. */
+    fun playQueue(url: String): Int {
+        val itemUuid = UUID.randomUUID().toString().uppercase()
+        val item = linkedMapOf<String, Any?>(
+            "uuid" to itemUuid,
+            "Content-Location" to url,
+            "mediaType" to "file",
+            "IsTLSEnabled" to url.startsWith("https://"),
+            "playbackRestrictions" to 0,
+            "referenceRestrictions" to 2,
+            "supportsIntegratedTimeline" to false,
+            "snapTimeToPausePlayback" to false,
+            "clientBundleID" to "com.adam.photoframe",
+            "clientProcName" to "CloudyPhotos",
+            "playerLoggingID" to "P/ATV",
+            "playerItemLoggingID" to "I/CP.01",
+            "Start-Position" to linkedMapOf<String, Any?>("flags" to 1, "value" to 0, "epoch" to 0, "timescale" to 1),
+        )
+        val ins = command(linkedMapOf<String, Any?>("type" to "insertPlayQueueItem", "item" to item))
+        if (ins !in 200..299) return ins
+        command(linkedMapOf<String, Any?>(
+            "type" to "setProperty", "property" to "isInterestedInDateRange", "value" to true,
+            "item" to linkedMapOf<String, Any?>("uuid" to itemUuid)))
+        command(linkedMapOf<String, Any?>("type" to "setRate", "rate" to 1.0))
+        return ins
+    }
+
     /** GET /playback-info — polled to keep the session alive; returns the decoded body (or null). */
     fun playbackInfo(): Map<*, *>? = try {
         val r = http("GET", "/playback-info", null, extra = mapOf(
@@ -293,11 +362,11 @@ class AirPlay2Link(private val host: String, private val port: Int) {
 
     /** One HTTP request over the socket, framed-encrypted once [cipher] is set. */
     fun http(method: String, path: String, body: ByteArray?, contentType: String = "application/octet-stream",
-             hkp: Int? = null, extra: Map<String, String> = emptyMap()): Response {
+             hkp: Int? = null, extra: Map<String, String> = emptyMap(), userAgent: String = "AirPlay/550.10"): Response {
         val head = StringBuilder()
         head.append("$method $path HTTP/1.1\r\n")
         head.append("Host: $host\r\n")
-        head.append("User-Agent: AirPlay/550.10\r\n")
+        head.append("User-Agent: $userAgent\r\n")
         head.append("Connection: keep-alive\r\n")
         hkp?.let { head.append("X-Apple-HKP: $it\r\n") }
         if (body != null) {

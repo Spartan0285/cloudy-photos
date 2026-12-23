@@ -74,17 +74,13 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         val encKey = Hkdf.sha512("Events-Salt", "Events-Read-Encryption-Key", shared)
                         val decKey = Hkdf.sha512("Events-Salt", "Events-Write-Encryption-Key", shared)
                         ev = AirPlay2EventChannel(device.host ?: "", eventPort, encKey, decKey).also { it.start() }
-                        l.feedback()
-                        if (l.skipRecord) Log.i("AirPlay2", "skipRecord=true — not sending RECORD") else l.record()
-                        // DIAGNOSTIC: /play the LOCAL media URL and watch whether the TV connects to fetch it.
-                        Log.i("AirPlay2", "DIAG session play local=$localUrl")
-                        val status = l.playVideo(localUrl)
-                        l.setProperty("isInterestedInDateRange", true)
-                        l.setProperty("actionAtItemEnd", 0)
-                        l.rate(1.0)
-                        val zero = linkedMapOf<String, Any?>("flags" to 0, "value" to 0, "epoch" to 0, "timescale" to 0)
-                        l.setProperty("forwardEndTime", zero)
-                        l.setProperty("reverseEndTime", zero)
+                        // Modern play-queue path: GET /info (psi) → RECORD → type-130 stream → POST /command.
+                        val psi = l.info()?.get("psi") as? String
+                        Log.i("AirPlay2", "psi=$psi")
+                        l.record()
+                        if (!l.setupStream(psi)) { cleanup(l, srv, tmr, ev); return@withLock Result.FAILED }
+                        // DIAGNOSTIC: prove the queue with a known-good Apple video first; localUrl ($localUrl) next.
+                        val status = l.playQueue(SAMPLE_HLS)
                         if (status in 200..299) {
                             link = l; server = srv; timing = tmr; event = ev
                             Result.OK
@@ -124,20 +120,14 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     private fun startKeepAlive() {
         keepAlive?.cancel()
         keepAlive = scope.launch {
-            var tick = 0
             while (isActive) {
-                delay(1000)
+                delay(2000)
                 withContext(Dispatchers.IO) {
                     mutex.withLock {
                         val l = link ?: return@withLock
-                        try {
-                            val info = l.playbackInfo()
-                            if (tick % 2 == 0) l.feedback()
-                            if (tick == 0 || tick % 5 == 0) Log.i("AirPlay2", "keepalive playback-info keys=${(info)?.keys}")
-                        } catch (_: Exception) {}
+                        try { l.feedback() } catch (_: Exception) {}
                     }
                 }
-                tick++
             }
         }
     }

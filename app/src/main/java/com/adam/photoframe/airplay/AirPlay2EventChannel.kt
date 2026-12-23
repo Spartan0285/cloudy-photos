@@ -99,7 +99,12 @@ class AirPlay2EventChannel(
     private fun describe(b: ByteArray): String {
         if (b.isEmpty()) return ""
         val plist = try { BPlist.decode(b) } catch (_: Throwable) { null }
-        if (plist != null) return "plist=$plist"
+        if (plist != null) {
+            // Events arrive wrapped as {params:{data:<inner binary plist bytes>}} — unwrap the inner event.
+            val data = ((plist as? Map<*, *>)?.get("params") as? Map<*, *>)?.get("data") as? ByteArray
+            if (data != null) (try { BPlist.decode(data) } catch (_: Throwable) { null })?.let { return "event=$it" }
+            return "plist=$plist"
+        }
         val sb = StringBuilder()
         for (i in 0 until minOf(b.size, 400)) { val c = b[i].toInt(); sb.append(if (c in 32..126) c.toChar() else '.') }
         return "text=$sb"
