@@ -82,6 +82,9 @@ dependencies {
     // On-device face detection (offline, bundled model) for Ken Burns framing
     implementation("com.google.mlkit:face-detection:16.1.7")
 
+    // JVM unit tests (the AirPlay TS muxer is pure-JVM and validated here against ffprobe).
+    testImplementation("junit:junit:4.13.2")
+
     // AirPlay 2 sender crypto: ChaCha20-Poly1305 (javax only has it on API 28+, minSdk is 24), plus a
     // dependable SRP/HKDF primitive set. Android-safe BouncyCastle build (jdk15to18).
     implementation("org.bouncycastle:bcprov-jdk15to18:1.78.1")

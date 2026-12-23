@@ -7,7 +7,9 @@ import com.adam.photoframe.airplay.AirPlay2EventChannel
 import com.adam.photoframe.airplay.AirPlay2Link
 import com.adam.photoframe.airplay.AirPlayDevice
 import com.adam.photoframe.airplay.AirPlayStore
+import com.adam.photoframe.airplay.CanvasEncoder
 import com.adam.photoframe.airplay.Hkdf
+import com.adam.photoframe.airplay.LiveHls
 import com.adam.photoframe.airplay.MediaServer
 import com.adam.photoframe.airplay.PhotoVideo
 import com.adam.photoframe.airplay.TimingServer
@@ -35,11 +37,17 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
 
     enum class Result { OK, NEEDS_PAIRING, UNREACHABLE, FAILED }
 
+    // Live-canvas mode: one continuous HLS stream of the slideshow (instant swaps, no per-clip loop)
+    // instead of a fresh MP4 per slide. Flip to false to fall back to the proven clip path.
+    private val LIVE_CANVAS = true
+
     private val mutex = Mutex()
     @Volatile private var link: AirPlay2Link? = null
     @Volatile private var server: MediaServer? = null
     @Volatile private var timing: TimingServer? = null
     @Volatile private var event: AirPlay2EventChannel? = null
+    @Volatile private var hls: LiveHls? = null
+    @Volatile private var encoder: CanvasEncoder? = null
     @Volatile private var keepAlive: Job? = null
     // Bumped by every start()/stop(); an in-flight start publishes its session only if its generation
     // still matches, so a stop during the handshake can't leave an orphaned (un-cleanable) session.
@@ -75,6 +83,8 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                     val srv = MediaServer()
                     val tmr = TimingServer()
                     var ev: AirPlay2EventChannel? = null
+                    var enc: CanvasEncoder? = null
+                    var lv: LiveHls? = null
                     try {
                         l.connect()
                         if (!l.pairVerify(AirPlayStore.clientId(ctx), AirPlayStore.clientLtsk(ctx), creds)) {
@@ -82,12 +92,23 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         }
                         val shared = l.verifyShared ?: run { l.close(); return@withLock Result.UNREACHABLE }
                         val bmp = BitmapFactory.decodeByteArray(firstJpeg, 0, firstJpeg.size)
-                            ?: run { cleanup(l, srv, tmr, null); return@withLock Result.FAILED }
-                        val p = srv.start(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
-                        mediaBase = "http://${l.localIp}:$p/slide.mp4"; seq = 0
+                            ?: run { cleanup(l, srv, tmr, null, null, null); return@withLock Result.FAILED }
+                        if (LIVE_CANVAS) {
+                            // One continuous HLS stream: start the encoder + server now; it builds .ts
+                            // segments in the background while the rest of the handshake runs.
+                            lv = LiveHls()
+                            val server = lv!!
+                            enc = CanvasEncoder(onSegment = { i, b, dur -> server.addSegment(i, b, dur) })
+                            val hp = server.start()
+                            enc!!.start(bmp)
+                            mediaBase = "http://${l.localIp}:$hp/live.m3u8"; seq = 0
+                        } else {
+                            val p = srv.start(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
+                            mediaBase = "http://${l.localIp}:$p/slide.mp4"; seq = 0
+                        }
                         val tp = tmr.start()
                         val eventPort = l.setupSession(tp)
-                            ?: run { cleanup(l, srv, tmr, null); return@withLock Result.FAILED }
+                            ?: run { cleanup(l, srv, tmr, null, enc, lv); return@withLock Result.FAILED }
                         val encKey = Hkdf.sha512("Events-Salt", "Events-Read-Encryption-Key", shared)
                         val decKey = Hkdf.sha512("Events-Salt", "Events-Write-Encryption-Key", shared)
                         ev = AirPlay2EventChannel(device.host ?: "", eventPort, encKey, decKey, onEvent = ::onTvEvent)
@@ -96,17 +117,20 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         val psi = l.info()?.get("psi") as? String
                         Log.i("AirPlay2", "psi=$psi")
                         l.record()
-                        if (!l.setupStream(psi)) { cleanup(l, srv, tmr, ev); return@withLock Result.FAILED }
+                        if (!l.setupStream(psi)) { cleanup(l, srv, tmr, ev, enc, lv); return@withLock Result.FAILED }
+                        // Live HLS needs a few segments before the TV will start; wait briefly.
+                        lv?.let { var waited = 0; while (it.ready < 3 && waited < 7000) { Thread.sleep(150); waited += 150 }
+                            Log.i("AirPlay2", "live segments ready=${it.ready} after ${waited}ms") }
                         val status = l.playQueue(url())
                         if (status in 200..299) {
                             // A stop()/new start() during the handshake invalidated this session: tear
                             // down the locals we just built instead of publishing an orphan.
-                            if (myGen != generation) { cleanup(l, srv, tmr, ev); return@withLock Result.FAILED }
-                            link = l; server = srv; timing = tmr; event = ev
+                            if (myGen != generation) { cleanup(l, srv, tmr, ev, enc, lv); return@withLock Result.FAILED }
+                            link = l; server = srv; timing = tmr; event = ev; encoder = enc; hls = lv
                             Result.OK
-                        } else { cleanup(l, srv, tmr, ev); Result.FAILED }
+                        } else { cleanup(l, srv, tmr, ev, enc, lv); Result.FAILED }
                     } catch (t: Throwable) {
-                        Log.w("AirPlay2", "cast start failed", t); cleanup(l, srv, tmr, ev); Result.UNREACHABLE
+                        Log.w("AirPlay2", "cast start failed", t); cleanup(l, srv, tmr, ev, enc, lv); Result.UNREACHABLE
                     }
                 }
             }
@@ -123,13 +147,21 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
             withContext(Dispatchers.IO) {
                 mutex.withLock {
                     try {
-                        val srv = server ?: return@withLock
                         link ?: return@withLock
-                        val bmp = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return@withLock
-                        // Update the served clip only; the per-loop re-queue (on itemPlayedToEnd)
-                        // refetches it, so the TV picks up the new slide at the next transition.
-                        srv.update(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
-                        Log.i("AirPlay2", "send(): slide bytes updated (shows at next loop)")
+                        val enc = encoder
+                        if (enc != null) {
+                            // Live canvas: cross-fade the running stream to the new slide in place —
+                            // no re-queue, no reload, the TV just sees the stream's content change.
+                            val bmp = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return@withLock
+                            enc.setSlide(bmp)
+                            Log.i("AirPlay2", "send(): live slide swapped")
+                        } else {
+                            val srv = server ?: return@withLock
+                            val bmp = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return@withLock
+                            // Clip path: update the served clip; the per-loop re-queue refetches it.
+                            srv.update(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
+                            Log.i("AirPlay2", "send(): slide bytes updated (shows at next loop)")
+                        }
                     } catch (t: Throwable) {
                         // Never let an encoder/OOM failure escape the coroutine — this app is the HOME
                         // launcher, so an uncaught throw here would crash the whole frame.
@@ -142,6 +174,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
 
     /** React to TV playback events: loop the clip (or re-show the slide) when the item ends. */
     private fun onTvEvent(ev: Map<*, *>) {
+        if (encoder != null) return   // live stream is continuous — no end-of-item loop to re-queue
         val name = ev["name"] as? String
         val type = ev["type"] as? String
         val ended = name == "itemPlayedToEnd" || (type == "playbackState" && (name == "stopped" || name == "idle"))
@@ -162,14 +195,17 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     fun stop() {
         generation++   // invalidate any in-flight start() so it can't publish an orphaned session
         keepAlive?.cancel(); keepAlive = null
-        val l = link; val srv = server; val tmr = timing; val ev = event
-        link = null; server = null; timing = null; event = null; device = null
-        if (l != null || srv != null) scope.launch {
-            withContext(Dispatchers.IO) { mutex.withLock { cleanup(l, srv, tmr, ev) } }
+        val l = link; val srv = server; val tmr = timing; val ev = event; val enc = encoder; val lv = hls
+        link = null; server = null; timing = null; event = null; encoder = null; hls = null; device = null
+        if (l != null || srv != null || enc != null || lv != null) scope.launch {
+            withContext(Dispatchers.IO) { mutex.withLock { cleanup(l, srv, tmr, ev, enc, lv) } }
         }
     }
 
-    private fun cleanup(l: AirPlay2Link?, srv: MediaServer?, tmr: TimingServer?, ev: AirPlay2EventChannel?) {
+    private fun cleanup(l: AirPlay2Link?, srv: MediaServer?, tmr: TimingServer?, ev: AirPlay2EventChannel?,
+                        enc: CanvasEncoder? = null, lv: LiveHls? = null) {
+        try { enc?.stop() } catch (_: Exception) {}   // stop the encoder thread first (it feeds lv)
+        try { lv?.stop() } catch (_: Exception) {}
         try { ev?.stop() } catch (_: Exception) {}
         try { l?.stopPlay() } catch (_: Exception) {}
         try { l?.close() } catch (_: Exception) {}

@@ -108,7 +108,7 @@ object PhotoVideo {
         }
     }
 
-    private fun chooseColorFormat(codec: MediaCodec, type: String): Int {
+    internal fun chooseColorFormat(codec: MediaCodec, type: String): Int {
         val caps = codec.codecInfo.getCapabilitiesForType(type)
         val supported = caps.colorFormats.toSet()
         val planar = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
@@ -121,7 +121,7 @@ object PhotoVideo {
     }
 
     /** ARGB_8888 pixels → YUV420 (NV12 for SemiPlanar, I420 for Planar), BT.601 limited range. */
-    private fun argbToYuv(pixels: IntArray, w: Int, h: Int, colorFormat: Int): ByteArray {
+    internal fun argbToYuv(pixels: IntArray, w: Int, h: Int, colorFormat: Int): ByteArray {
         val semiPlanar = colorFormat != MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
         val ySize = w * h
         val out = ByteArray(ySize + ySize / 2)
