@@ -172,6 +172,18 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         }
     }
 
+    /** Push one decoded video frame to the live canvas (called ~10fps from the frame while a clip plays).
+     *  Cheap + thread-safe; no coroutine. The encoder copies the bitmap, so the caller may reuse it. */
+    fun sendVideoFrame(frame: Bitmap?) {
+        val f = frame ?: return
+        try { encoder?.setVideoFrame(f) } catch (t: Throwable) { Log.w("AirPlay2", "sendVideoFrame failed", t) }
+    }
+
+    /** Leave video mode; the next [sendSlide] resumes the photo slideshow on the TV. */
+    fun endVideo() {
+        try { encoder?.clearVideo() } catch (_: Throwable) {}
+    }
+
     /** Swap the slide: re-encode to video, update the served bytes, and re-queue so the TV refetches. */
     fun send(jpeg: ByteArray?) {
         val j = jpeg ?: return

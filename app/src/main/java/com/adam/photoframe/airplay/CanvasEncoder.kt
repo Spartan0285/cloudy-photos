@@ -68,6 +68,11 @@ class CanvasEncoder(
     @Volatile private var cachedYuv: ByteArray? = null     // reused while the slide is static (no Ken Burns)
     @Volatile private var dirty = true
 
+    // Video mode: while a clip plays on the frame its decoded frames are pushed here and shown
+    // full-screen (fit) in place of the still slide, so the TV's one stream carries the video too.
+    @Volatile private var videoBmp: Bitmap? = null
+    @Volatile private var videoActive = false
+
     @Volatile private var running = false
     private var thread: Thread? = null
 
@@ -114,6 +119,21 @@ class CanvasEncoder(
         old?.recycle()   // the slide from two swaps ago; its fade finished long before now
     }
 
+    /** Push one decoded video frame; shown full-screen (fit) until [clearVideo]. Owns a scaled copy. */
+    fun setVideoFrame(src: Bitmap) {
+        val copy = try { copyScaled(src, COPY_LONG) } catch (_: Throwable) { return }
+        val old = videoBmp
+        videoBmp = copy; videoActive = true; dirty = true
+        old?.let { try { it.recycle() } catch (_: Exception) {} }
+    }
+
+    /** Leave video mode; the next [setSlide] resumes the photo slideshow. */
+    fun clearVideo() {
+        videoActive = false; dirty = true
+        val old = videoBmp; videoBmp = null
+        old?.let { try { it.recycle() } catch (_: Exception) {} }
+    }
+
     fun stop() {
         running = false
         try { thread?.join(1500) } catch (_: Exception) {}
@@ -122,6 +142,7 @@ class CanvasEncoder(
         try { c?.release() } catch (_: Exception) {}
         try { composite.recycle() } catch (_: Exception) {}
         cur?.recycle(); prev?.recycle(); cur = null; prev = null
+        videoBmp?.let { try { it.recycle() } catch (_: Exception) {} }; videoBmp = null
         Log.i(TAG, "canvas encoder stopped")
     }
 
@@ -183,6 +204,14 @@ class CanvasEncoder(
 
     /** Compose the current frame (static slide, or a cross-fade), caching the static non-motion case. */
     private fun composeFrame(): ByteArray {
+        if (videoActive) {                                                 // clip playing: show its frames
+            canvas.drawColor(Color.BLACK)
+            val vb = videoBmp
+            if (vb != null && !vb.isRecycled)
+                drawKenBurns(vb, 0f, 0f, w.toFloat(), h.toFloat(), crop = false, 0f, 0f, 0f, 0f, 255)
+            composite.getPixels(pixels, 0, w, 0, 0, w, h)
+            return PhotoVideo.argbToYuv(pixels, w, h, colorFormat)
+        }
         val fading = prev != null && (System.currentTimeMillis() - fadeStartMs) < fadeMs
         if (!kenBurns && !fading && !dirty) cachedYuv?.let { return it }   // steady state: reuse
 

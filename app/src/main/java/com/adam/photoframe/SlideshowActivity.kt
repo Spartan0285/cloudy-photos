@@ -1544,6 +1544,25 @@ class SlideshowActivity : AppCompatActivity() {
                 }
             }
         }
+        // While casting, pump the player's decoded frames into the live canvas so the clip plays on
+        // the TV too (one continuous stream, no re-handshake). ~11fps, aspect-preserved, capped at 720.
+        var videoPump: Job? = null
+        if (caster.casting) {
+            val texture = b.playerView.videoSurfaceView as? android.view.TextureView
+            if (texture != null) videoPump = lifecycleScope.launch(Dispatchers.Default) {
+                while (isActive && caster.casting) {
+                    try {
+                        val tw = texture.width; val th = texture.height
+                        if (texture.isAvailable && tw > 0 && th > 0) {
+                            val s = 720f / maxOf(tw, th)
+                            val cap = texture.getBitmap(maxOf(2, (tw * s).toInt()), maxOf(2, (th * s).toInt()))
+                            if (cap != null) { caster.sendVideoFrame(cap); cap.recycle() }
+                        }
+                    } catch (_: Throwable) {}
+                    delay(90)
+                }
+            }
+        }
         // Wait for playback to finish; cap so one very long clip can't stall the slideshow.
         try {
             withTimeoutOrNull(90_000L) {
@@ -1570,6 +1589,8 @@ class SlideshowActivity : AppCompatActivity() {
                 }
             }
         } finally {
+            videoPump?.cancel()
+            if (caster.casting) caster.endVideo()   // TV returns to the slideshow; next sendSlide fills it
             // Pause at the FINAL frame and leave the player visible beneath the stages. The next
             // showSlide crossfades the next photo directly over that frame (a true dissolve) and
             // then hides + clears the player. NonCancellable so this runs even on cancellation.
