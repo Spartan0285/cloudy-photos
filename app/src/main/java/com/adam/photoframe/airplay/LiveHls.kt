@@ -17,7 +17,9 @@ import kotlin.math.ceil
  * Threading: [addSegment] is called from the encoder thread; [playlist] and segment reads happen on
  * per-connection threads. The window is guarded by [lock].
  */
-class LiveHls(private val maxSegments: Int = 6) {
+// ~0.5s segments (see CanvasEncoder.SEGMENT_MS): 12 keeps ~6s of history so the receiver can't fall
+// off the window and stall, without affecting latency (the live-edge offset is set by segment length).
+class LiveHls(private val maxSegments: Int = 12) {
 
     private class Seg(val index: Int, val bytes: ByteArray, val dur: Double)
 

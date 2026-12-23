@@ -32,6 +32,9 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import coil.load
+import coil.imageLoader
+import coil.request.ImageRequest
+import android.content.res.ColorStateList
 import com.adam.photoframe.databinding.ActivityAlbumDetailBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -145,7 +148,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         Glass.glassPill(b.selectBtn, light)
         b.selectBtn.setTextColor(Theme.icon(light))
         // Floating glass capsule for the Hide/Show selection actions (centered, bottom).
-        b.selBar.background = Glass.capsule(dp(26).toFloat(), light)
+        b.selBar.background = Glass.capsule(dp(22).toFloat(), light)   // match every other capsule's 22dp
         b.selDivider.setBackgroundColor(if (light) 0x1F000000 else 0x33FFFFFF)
         val actionBlue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
         b.hideSelected.setTextColor(actionBlue); b.showSelected.setTextColor(actionBlue)
@@ -200,7 +203,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.root.postDelayed({ finishNoAnim() }, 170)
     }
 
-    private val idle by lazy { IdleReturn(this) }
+    private val idle by lazy { IdleReturn(this) { CastState.isCasting } }   // don't return to the frame while ANY screen is casting
     override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
     override fun onResume() {
         super.onResume(); idle.reset()
@@ -478,16 +481,29 @@ class AlbumDetailActivity : AppCompatActivity() {
         detachVideo()
         val p = visiblePhotos.getOrNull(position) ?: return
         if (!p.isVideo || p.videoUrl == null) return
-        val rv = b.pager.getChildAt(0) as? RecyclerView ?: return
-        val vh = rv.findViewHolderForAdapterPosition(position) as? ViewerAdapter.VH ?: return
+        attachVideoToPage(position, p, 10)
+    }
+
+    /** Attach the player to [position]'s page, retrying across frames until the ViewHolder is bound
+     *  (right after a swipe it often isn't) so a cast never sits on the stale poster. */
+    private fun attachVideoToPage(position: Int, p: Photo, tries: Int) {
+        if (b.pager.currentItem != position) return
+        val rv = b.pager.getChildAt(0) as? RecyclerView
+        val vh = rv?.findViewHolderForAdapterPosition(position) as? ViewerAdapter.VH
+        if (vh == null) {
+            if (tries > 0) b.pager.postDelayed({ attachVideoToPage(position, p, tries - 1) }, 32L)
+            return
+        }
         val pl = ensureViewerPlayer()
         vh.playerView.player = pl
+        // Letterbox bars match the photo pages' themed background (white at rest in light mode).
+        vh.playerView.setBackgroundColor(viewerRestBg())
         vh.playerView.visibility = View.VISIBLE
         currentVideoVH = vh
         videoMuted = true
         pl.volume = 0f
         pl.repeatMode = Player.REPEAT_MODE_OFF
-        pl.setMediaItem(MediaItem.fromUri(p.videoUrl))
+        pl.setMediaItem(MediaItem.fromUri(p.videoUrl ?: return))
         pl.prepare()
         pl.playWhenReady = true
         b.videoControls.visibility = View.VISIBLE
@@ -529,9 +545,13 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.viewerAirplay.setOnClickListener { viewerCast.onAirplayClick() }
         viewerCast.updateButton()
         b.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageScrolled(position: Int, offset: Float, offsetPx: Int) {
+                b.filmstrip.setPosition(position, offset)   // swiping the photo turns the dial
+            }
             override fun onPageSelected(position: Int) {
                 hideInfoCard()   // the card is about the photo we're leaving
                 updateViewerChrome(); idle.reset()
+                b.filmstrip.setCurrent(position)
                 // Views may not be laid out yet right after setCurrentItem; post so the VH exists.
                 b.pager.post { syncVideoForPage(position); viewerCast.onPageChanged() }
             }
@@ -569,7 +589,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         val light = false   // the full-screen viewer (and its info card) stays dark in both themes
         val card = b.viewerInfoCard
         card.removeAllViews()
-        card.background = Glass.glow(dp(20).toFloat(), light)
+        Glass.frostCard(card, light)   // canonical frosted card — same material as the morph it grows from
         // Heading, matching the Wi-Fi / duration dropdown's title treatment.
         card.addView(TextView(this).apply {
             text = "Info"; setTextColor(Theme.icon(light)); typeface = tfSemi
@@ -642,13 +662,16 @@ class AlbumDetailActivity : AppCompatActivity() {
     }
 
     private fun photoFitRect(index: Int): Rect {
+        // The photo rests in the band between the top toolbar and the bottom filmstrip (matches
+        // ZoomableImageView's inset fit), so the open/close zoom hero lands exactly on it.
         val w = b.root.width; val h = b.root.height
+        val top = dp(72); val avail = (h - top - dp(96)).coerceAtLeast(1)
         val p = visiblePhotos.getOrNull(index)
         val pw = p?.width ?: 0; val ph = p?.height ?: 0
-        if (pw <= 0 || ph <= 0) return Rect(0, 0, w, h)
-        val ar = pw.toFloat() / ph; val sar = w.toFloat() / h
-        return if (sar > ar) { val cw = (h * ar).toInt(); val l = (w - cw) / 2; Rect(l, 0, l + cw, h) }
-        else { val ch = (w / ar).toInt(); val t = (h - ch) / 2; Rect(0, t, w, t + ch) }
+        if (pw <= 0 || ph <= 0) return Rect(0, top, w, top + avail)
+        val ar = pw.toFloat() / ph; val sar = w.toFloat() / avail
+        return if (sar > ar) { val cw = (avail * ar).toInt(); val l = (w - cw) / 2; Rect(l, top, l + cw, top + avail) }
+        else { val ch = (w / ar).toInt(); val t = top + (avail - ch) / 2; Rect(0, t, w, t + ch) }
     }
 
     private fun currentViewerImage(): android.graphics.drawable.Drawable? {
@@ -687,6 +710,22 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun openViewer(index: Int, source: ImageView? = null) {
         b.viewer.visibility = View.VISIBLE
+        // The top toolbar's buttons are elevation-lifted glass, so the opaque viewer doesn't cover
+        // them by z-order alone. Hide the whole toolbar row while the viewer owns the screen.
+        b.gridToolbar.visibility = View.GONE
+        // Fresh viewer: at-rest theme (white bg in light mode), chrome styled to match, strip bound.
+        viewerZoomed = false
+        setViewerBg(viewerRestBg())
+        styleViewerChrome()
+        b.viewerBar.visibility = View.VISIBLE; b.viewerBar.alpha = 1f
+        b.viewerScrim.visibility = if (viewerChromeLight()) View.GONE else View.VISIBLE
+        b.viewerScrim.alpha = if (viewerChromeLight()) 0f else 1f
+        b.filmstrip.alpha = 1f; b.filmstrip.visibility = View.VISIBLE
+        b.filmstrip.bind(
+            count = visiblePhotos.size, current = index,
+            loader = { i, size, cb -> loadFilmThumb(i, size, cb) },
+            onSeek = { i -> b.pager.setCurrentItem(i, false) },
+        )
         b.pager.setCurrentItem(index, false)
         updateViewerChrome()
         // setCurrentItem to the already-current page won't fire onPageSelected, so kick off video here.
@@ -703,6 +742,7 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun closeViewer() {
         hideInfoCard()
+        bgAnim?.cancel(); viewerZoomed = false
         detachVideo()
         viewerCast.teardown()   // leaving the browse context ends the cast
         val cur = b.pager.currentItem
@@ -711,9 +751,10 @@ class AlbumDetailActivity : AppCompatActivity() {
         if (dr != null && target != null && b.root.width > 0) {
             runClipZoom(dr, target, photoFitRect(cur), opening = false) { hero ->
                 b.viewer.visibility = View.GONE; b.viewer.alpha = 1f; b.root.removeView(hero)
+                b.gridToolbar.visibility = View.VISIBLE
             }
             b.viewer.alpha = 0f
-        } else { b.viewer.visibility = View.GONE; b.viewer.alpha = 1f }
+        } else { b.viewer.visibility = View.GONE; b.viewer.alpha = 1f; b.gridToolbar.visibility = View.VISIBLE }
     }
 
     private fun updateViewerChrome() {
@@ -730,11 +771,20 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private inner class ViewerAdapter : RecyclerView.Adapter<ViewerAdapter.VH>() {
         inner class VH(val root: FrameLayout, val img: ZoomableImageView, val spinner: SpinnerView,
-                       val playerView: PlayerView) : RecyclerView.ViewHolder(root)
+                       val playerView: PlayerView) : RecyclerView.ViewHolder(root) {
+            // Show the wheel only if the image is still loading after a beat, so scrubbing fast through
+            // cached pages doesn't flash a spinner on every page.
+            val showSpinner = Runnable { spinner.visibility = View.VISIBLE }
+        }
+        private fun armSpinner(h: VH) { h.spinner.removeCallbacks(h.showSpinner); h.spinner.visibility = View.GONE; h.spinner.postDelayed(h.showSpinner, 260) }
+        private fun clearSpinner(h: VH) { h.spinner.removeCallbacks(h.showSpinner); h.spinner.visibility = View.GONE }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val ctx = parent.context
             val img = ZoomableImageView(ctx).apply {
                 layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+                // Rest the photo in the band between the top toolbar and the bottom filmstrip.
+                insetTop = dp(72).toFloat(); insetBottom = dp(96).toFloat()
+                onZoomChanged = { z -> onViewerZoomChanged(z) }
                 setOnClickListener { toggleViewerBars() }
             }
             // Video surface, overlaid on the poster image; attached to the shared player only while
@@ -767,7 +817,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             idle.reset()   // viewing/loading a photo keeps the frame from drifting back to the slideshow
             val tf = ThumbStore.file(this@AlbumDetailActivity, p.id)
             // The loading wheel stays up over the (blurry) thumb until the sharp image arrives.
-            h.spinner.visibility = View.VISIBLE
+            armSpinner(h)
             if (tf.exists() && tf.length() > 0) {
                 // Never a black screen: show the local grid thumbnail INSTANTLY, then sharpen on top.
                 h.img.load(tf) {
@@ -792,29 +842,104 @@ class AlbumDetailActivity : AppCompatActivity() {
                 memoryCacheKey("${p.id}:disp"); diskCacheKey("${p.id}:disp")
                 placeholderMemoryCacheKey(p.id)   // keep the thumb on screen while the sharp one loads
                 listener(
-                    onSuccess = { _, _ -> h.spinner.visibility = View.GONE; idle.reset() },
-                    onError = { _, _ -> h.spinner.visibility = View.GONE }
+                    onSuccess = { _, _ -> clearSpinner(h); idle.reset() },
+                    onError = { _, _ -> clearSpinner(h) }
                 )
             }
         }
     }
 
-    private fun toggleViewerBars() {
-        val show = b.viewerBar.visibility != View.VISIBLE
-        if (!show) hideInfoCard()   // hiding the chrome dismisses the info card too
-        val a = if (show) 1f else 0f
-        if (show) { b.viewerBar.visibility = View.VISIBLE; b.viewerScrim.visibility = View.VISIBLE }
-        b.viewerBar.animate().alpha(a).setDuration(180).withEndAction {
-            if (!show) { b.viewerBar.visibility = View.INVISIBLE; b.viewerScrim.visibility = View.INVISIBLE }
+    private fun toggleViewerBars() = showViewerChrome(b.viewerBar.visibility != View.VISIBLE)
+
+    // ---------------- Full-screen viewer: theme + zoom state ----------------
+    // At rest the viewer follows the app theme (white in light mode); pinch-to-zoom drops the
+    // background to black and fades the chrome away, and zooming back out restores the theme.
+    private var viewerZoomed = false
+    private var viewerBgColor = Color.BLACK
+    private var bgAnim: ValueAnimator? = null
+
+    private fun viewerChromeLight() = prefs.lightMode && !viewerZoomed
+    private fun viewerRestBg() = if (prefs.lightMode) Color.WHITE else Color.BLACK
+
+    private fun styleViewerChrome() {
+        val light = viewerChromeLight()
+        Glass.glassCircle(b.viewerBack, light)
+        b.viewerActions.light = light
+        val tint = ColorStateList.valueOf(Theme.icon(light))
+        b.viewerBack.imageTintList = tint
+        b.viewerAirplay.imageTintList = tint
+        b.viewerInfo.imageTintList = tint
+        b.viewerHide.imageTintList = tint
+        b.viewerCount.setTextColor(Theme.icon(light))
+    }
+
+    private fun setViewerBg(color: Int) { bgAnim?.cancel(); viewerBgColor = color; b.viewer.setBackgroundColor(color) }
+
+    private fun animateViewerBg(to: Int) {
+        if (viewerBgColor == to) return
+        bgAnim?.cancel()
+        bgAnim = ValueAnimator.ofObject(android.animation.ArgbEvaluator(), viewerBgColor, to).apply {
+            duration = 220
+            addUpdateListener { viewerBgColor = it.animatedValue as Int; b.viewer.setBackgroundColor(viewerBgColor) }
+            start()
+        }
+    }
+
+    private fun showViewerChrome(show: Boolean) {
+        if (!show) hideInfoCard()
+        val light = viewerChromeLight()
+        val barA = if (show) 1f else 0f
+        if (show) b.viewerBar.visibility = View.VISIBLE
+        b.viewerBar.animate().alpha(barA).setDuration(180).withEndAction {
+            if (!show) b.viewerBar.visibility = View.INVISIBLE
         }.start()
-        b.viewerScrim.animate().alpha(a).setDuration(180).start()
-        // Keep the video pill in step with the chrome (only when a video is actually showing).
+
+        val scrimShow = show && !light
+        if (scrimShow) b.viewerScrim.visibility = View.VISIBLE
+        b.viewerScrim.animate().alpha(if (scrimShow) 1f else 0f).setDuration(180).withEndAction {
+            if (!scrimShow) b.viewerScrim.visibility = View.INVISIBLE
+        }.start()
+
+        val stripShow = show && !viewerZoomed
+        if (stripShow) b.filmstrip.visibility = View.VISIBLE
+        b.filmstrip.animate().alpha(if (stripShow) 1f else 0f).setDuration(180).withEndAction {
+            if (!stripShow) b.filmstrip.visibility = View.INVISIBLE
+        }.start()
+
         if (currentVideoVH != null) {
             if (show) b.videoControls.visibility = View.VISIBLE
-            b.videoControls.animate().alpha(a).setDuration(180).withEndAction {
+            b.videoControls.animate().alpha(barA).setDuration(180).withEndAction {
                 if (!show) b.videoControls.visibility = View.INVISIBLE
             }.start()
         }
+    }
+
+    private fun onViewerZoomChanged(zoomed: Boolean) {
+        if (zoomed == viewerZoomed) return
+        viewerZoomed = zoomed
+        if (zoomed) {
+            hideInfoCard()
+            styleViewerChrome()
+            animateViewerBg(Color.BLACK)
+            showViewerChrome(false)
+        } else {
+            styleViewerChrome()
+            animateViewerBg(viewerRestBg())
+            showViewerChrome(true)
+        }
+    }
+
+    private fun loadFilmThumb(index: Int, sizePx: Int, cb: (android.graphics.Bitmap?) -> Unit) {
+        val p = visiblePhotos.getOrNull(index) ?: return cb(null)
+        val tf = ThumbStore.file(this, p.id)
+        val data: Any = if (tf.exists() && tf.length() > 0) tf else (p.fallbackUri ?: p.uri)
+        imageLoader.enqueue(
+            ImageRequest.Builder(this).data(data).size(sizePx.coerceAtLeast(1)).allowHardware(false)
+                .target(
+                    onSuccess = { d -> cb((d as? android.graphics.drawable.BitmapDrawable)?.bitmap) },
+                    onError = { _ -> cb(null) },
+                ).build()
+        )
     }
 
     // ---------------- More menu ----------------

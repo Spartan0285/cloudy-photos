@@ -501,11 +501,7 @@ class SlideshowActivity : AppCompatActivity() {
         val glass = ImageView(this)
         val content = build(glass)
         // Programmatic card bg so the corner radius can match the content (a true pill for brightness).
-        val bg = android.graphics.drawable.GradientDrawable().apply {
-            setColor(0xF21F1F22.toInt())
-            cornerRadius = radiusPx.toFloat()
-            setStroke(Math.max(1, dp(1)), 0x26FFFFFF)
-        }
+        val bg = Glass.cardBg(radiusPx.toFloat(), false, dp(1))   // canonical frosted card (Theme spec)
         val card = FrameLayout(this).apply {
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -916,11 +912,11 @@ class SlideshowActivity : AppCompatActivity() {
         row.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_airplay)
             imageTintList = android.content.res.ColorStateList.valueOf(
-                if (castingThis) 0xFF0091FF.toInt() else android.graphics.Color.WHITE); alpha = 0.9f
+                if (castingThis) Theme.accent else android.graphics.Color.WHITE); alpha = 0.9f
         }, android.widget.LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(6) })
         row.addView(android.widget.TextView(this).apply {
             text = device.name
-            setTextColor(if (castingThis) 0xFF0091FF.toInt() else android.graphics.Color.WHITE); typeface = tfRegular
+            setTextColor(if (castingThis) Theme.accent else android.graphics.Color.WHITE); typeface = tfRegular
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })

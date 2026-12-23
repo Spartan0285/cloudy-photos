@@ -55,7 +55,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
 
     private val d get() = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
-    private val idle by lazy { IdleReturn(this, 90_000L) }
+    private val idle by lazy { IdleReturn(this, 90_000L) { CastState.isCasting } }   // don't return to the frame mid-cast
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

@@ -153,6 +153,31 @@ object Glass {
     }
 
     /**
+     * The canonical frosted dropdown/card background: [Theme.glassCardFill] + a 1dp [Theme.glassCardRim]
+     * hairline at [radiusPx]. The single source for every morph card — the Frame's Wi-Fi/menu morph,
+     * [MenuCard], the viewer info card and the AirPlay picker — so their material never drifts.
+     */
+    fun cardBg(radiusPx: Float, light: Boolean, strokePx: Int = 1): Drawable = GradientDrawable().apply {
+        setColor(Theme.glassCardFill(light)); cornerRadius = radiusPx
+        setStroke(strokePx.coerceAtLeast(1), Theme.glassCardRim(light))
+    }
+
+    /** Apply the canonical frosted card to [view]: [cardBg] fill/rim at [Theme.glassRadiusDp] plus the
+     *  standard lift and a rounded clip/shadow outline — for custom cards (info, AirPlay) that aren't
+     *  built by [MenuCard] but must look identical to the morph they grow out of. */
+    fun frostCard(view: android.view.View, light: Boolean) {
+        val d = view.resources.displayMetrics.density
+        val r = Theme.glassRadiusDp * d
+        view.background = cardBg(r, light, d.toInt())
+        view.elevation = Theme.glassElevationDp * d
+        view.clipToOutline = true
+        view.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: android.view.View, o: android.graphics.Outline) =
+                o.setRoundRect(0, 0, v.width, v.height, r)
+        }
+    }
+
+    /**
      * A round glass background for a chrome button sitting over a photo (no live refraction): a
      * frosted dark (or, in light mode, frosted light) circle with a thin rim. Pair with a white (dark
      * mode) or near-black (light mode) icon tint. Mirrors drawable/circle_glass but theme-aware.

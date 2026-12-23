@@ -26,6 +26,21 @@ class ZoomableImageView(context: Context) : AppCompatImageView(context) {
     private val maxScale = 4f
     private var ready = false
 
+    /** Insets (px) that keep the resting photo clear of the top toolbar and the bottom filmstrip:
+     *  the fit-centre baseline fits into the band between them, while zoom/pan still use the whole
+     *  view (so a zoomed photo fills the screen). */
+    var insetTop = 0f
+    var insetBottom = 0f
+
+    /** Fired when the photo crosses between fit (zoomed out) and zoomed in, so the viewer can drop to
+     *  a black background and fade its chrome away (and restore the theme on the way back). */
+    var onZoomChanged: ((zoomed: Boolean) -> Unit)? = null
+    private var wasZoomed = false
+    private fun reportZoom() {
+        val z = relativeScale() > 1.001f
+        if (z != wasZoomed) { wasZoomed = z; onZoomChanged?.invoke(z) }
+    }
+
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
             var factor = d.scaleFactor
@@ -34,6 +49,7 @@ class ZoomableImageView(context: Context) : AppCompatImageView(context) {
             if (cur * factor > maxScale) factor = maxScale / cur
             m.postScale(factor, factor, d.focusX, d.focusY)
             clamp(); imageMatrix = m
+            reportZoom()
             return true
         }
     })
@@ -70,10 +86,11 @@ class ZoomableImageView(context: Context) : AppCompatImageView(context) {
         val vw = width.toFloat(); val vh = height.toFloat()
         val dw = d.intrinsicWidth.toFloat(); val dh = d.intrinsicHeight.toFloat()
         if (vw <= 0 || vh <= 0 || dw <= 0 || dh <= 0) return
-        val scale = min(vw / dw, vh / dh)
+        val availH = (vh - insetTop - insetBottom).coerceAtLeast(1f)
+        val scale = min(vw / dw, availH / dh)
         base.reset()
         base.postScale(scale, scale)
-        base.postTranslate((vw - dw * scale) / 2f, (vh - dh * scale) / 2f)
+        base.postTranslate((vw - dw * scale) / 2f, insetTop + (availH - dh * scale) / 2f)
         m.set(base); imageMatrix = m
         ready = true
     }
@@ -109,6 +126,7 @@ class ZoomableImageView(context: Context) : AppCompatImageView(context) {
             val v = it.animatedValue as Float
             val f = v / prev; prev = v
             m.postScale(f, f, px, py); clamp(); imageMatrix = m
+            reportZoom()
         }
         zoomAnim = anim
         anim.start()
@@ -133,5 +151,5 @@ class ZoomableImageView(context: Context) : AppCompatImageView(context) {
     }
 
     /** Reset to fit when the page is (re)bound to a new photo. */
-    fun resetZoom() { zoomAnim?.cancel(); if (ready) { m.set(base); imageMatrix = m } }
+    fun resetZoom() { zoomAnim?.cancel(); if (ready) { m.set(base); imageMatrix = m }; reportZoom() }
 }

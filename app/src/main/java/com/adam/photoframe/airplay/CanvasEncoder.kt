@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Bundle
 import android.util.Log
 import kotlin.random.Random
 
@@ -17,18 +18,25 @@ import kotlin.random.Random
  */
 internal fun cropVideoFrameToContent(cap: Bitmap, aspect: Float?): Bitmap {
     val cw0 = cap.width; val ch0 = cap.height
+    // Content rect (centred) after trimming the fit letterbox/pillarbox bars.
     var cw = cw0; var ch = ch0
-    if (aspect != null && aspect > 0f) {                 // trim the fit letterbox/pillarbox bars
+    if (aspect != null && aspect > 0f) {
         val texAsp = cw0.toFloat() / ch0
         if (aspect > texAsp) ch = (cw0 / aspect).toInt() else cw = (ch0 * aspect).toInt()
     }
-    // Then a small inset on every side to drop the decoder's edge padding and any rounding sliver
-    // (both show as a green column/row). ~1.25% of the capture, at least 4px.
-    val insetX = maxOf(4, cw0 / 80); val insetY = maxOf(4, ch0 / 80)
-    cw = (cw - insetX * 2).coerceIn(2, cw0); ch = (ch - insetY * 2).coerceIn(2, ch0)
-    if (cw >= cw0 && ch >= ch0) return cap
-    val x = (cw0 - cw) / 2; val y = (ch0 - ch) / 2
-    return try { Bitmap.createBitmap(cap, x, y, cw, ch) } catch (_: Throwable) { cap }
+    var left = (cw0 - cw) / 2; var top = (ch0 - ch) / 2
+    var right = left + cw; var bottom = top + ch
+    // The decoder pads the coded frame up to a 16px multiple, so its garbage (a green row/column) sits
+    // on the RIGHT and BOTTOM of the content; a hairline of the fit bar can survive on the left/top.
+    // Trim hard on the padded edges, thin on the others.
+    val thin = maxOf(2, cw0 / 160)
+    val pad = maxOf(10, cw0 / 32)      // ~3% covers 16px alignment at any capture size
+    left += thin; top += thin; right -= pad; bottom -= pad
+    if (right - left < 2 || bottom - top < 2) return cap
+    if (left <= 0 && top <= 0 && right >= cw0 && bottom >= ch0) return cap
+    return try { Bitmap.createBitmap(cap, left.coerceAtLeast(0), top.coerceAtLeast(0),
+        (right - left).coerceAtMost(cw0 - left.coerceAtLeast(0)),
+        (bottom - top).coerceAtMost(ch0 - top.coerceAtLeast(0))) } catch (_: Throwable) { cap }
 }
 
 /**
@@ -98,6 +106,11 @@ class CanvasEncoder(
     @Volatile private var running = false
     private var thread: Thread? = null
 
+    // Request a fresh keyframe (→ a new HLS segment boundary) immediately — set on every slide/video
+    // change so the new content starts its own segment and reaches the TV without waiting for the
+    // next periodic keyframe.
+    @Volatile private var forceSync = false
+
     /** Start encoding [first] immediately. Safe to call once. */
     fun start(first: Bitmap) {
         val type = MediaFormat.MIMETYPE_VIDEO_AVC
@@ -108,7 +121,10 @@ class CanvasEncoder(
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)      // ~1s IDR → ~1s HLS segments
+                // Keyframes are driven manually at SEGMENT_MS (see loop) for ~0.5s HLS segments, which
+                // cuts the Apple TV's live-edge lag (it plays ~3 segments behind). This 1s interval is
+                // only a safety net in case a device ignores the manual sync requests.
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 setInteger(MediaFormat.KEY_BITRATE_MODE,
                     android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             }
@@ -138,6 +154,7 @@ class CanvasEncoder(
         cur = next
         fadeStartMs = System.currentTimeMillis()
         dirty = true
+        forceSync = true   // new photo → start a fresh segment so the TV shows it fast
         old?.recycle()   // the slide from two swaps ago; its fade finished long before now
     }
 
@@ -146,6 +163,7 @@ class CanvasEncoder(
     fun setVideoFrame(src: Bitmap) {
         val copy = try { copyScaled(src, COPY_LONG) } catch (_: Throwable) { return }
         val old = videoBmp
+        if (!videoActive) forceSync = true   // photo → video: start a fresh segment at the switch
         videoBmp = copy; videoActive = true; dirty = true
         old?.let { try { it.recycle() } catch (_: Exception) {} }
     }
@@ -157,7 +175,7 @@ class CanvasEncoder(
 
     /** Leave video mode; the next [setSlide] resumes the photo slideshow. */
     fun clearVideo() {
-        videoActive = false; dirty = true
+        videoActive = false; dirty = true; forceSync = true   // video → photo: fresh segment at the switch
         val old = videoBmp; videoBmp = null
         old?.let { try { it.recycle() } catch (_: Exception) {} }
     }
@@ -182,6 +200,7 @@ class CanvasEncoder(
         val startNanos = if (epochNanos != 0L) epochNanos else System.nanoTime()
         val frameDurMs = 1000L / fps
         var nextFrameMs = 0L
+        var lastSyncMs = 0L
         try {
             while (running) {
                 // Pace to wall-clock so PTS tracks real time (live). If compositing can't keep up the
@@ -190,6 +209,13 @@ class CanvasEncoder(
                 if (elapsedMs < nextFrameMs) Thread.sleep((nextFrameMs - elapsedMs).coerceIn(1, frameDurMs))
                 nextFrameMs += frameDurMs
                 val ptsUs = (System.nanoTime() - startNanos) / 1000L
+
+                // Ask the encoder for a keyframe on a change or every SEGMENT_MS, so segments stay short.
+                val now = (System.nanoTime() - startNanos) / 1_000_000L
+                if (forceSync || now - lastSyncMs >= SEGMENT_MS) {
+                    forceSync = false; lastSyncMs = now
+                    try { c.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) } catch (_: Throwable) {}
+                }
 
                 val yuv = composeFrame()
                 val inIdx = c.dequeueInputBuffer(10_000)
@@ -322,6 +348,9 @@ class CanvasEncoder(
 
     companion object {
         private const val TAG = "AirPlay2"
+        /** Target HLS segment length. The TV plays ~3 segments behind the live edge, so this ≈ the
+         *  per-photo lag; ~0.5s keeps it responsive without over-fragmenting the stream. */
+        private const val SEGMENT_MS = 500L
         private const val ZOOM_SINGLE = 0.10f
         private const val ZOOM_HALF = 0.08f
         private const val DRIFT = 44f            // px of pan over a slide

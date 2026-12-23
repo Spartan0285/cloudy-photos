@@ -64,8 +64,13 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
 
     private fun url() = "$mediaBase?v=$seq"
 
+    private var countedCasting = false
     var device: AirPlayDevice? = null
-        private set
+        private set(value) {
+            field = value
+            val now = value != null
+            if (now != countedCasting) { countedCasting = now; CastState.update(now) }   // keep the global flag in step
+        }
     val casting: Boolean get() = device != null
 
     private fun idOf(device: AirPlayDevice) = device.txt["deviceid"] ?: device.name

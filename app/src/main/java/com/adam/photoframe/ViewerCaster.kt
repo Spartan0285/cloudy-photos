@@ -52,7 +52,7 @@ class ViewerCaster(
 
     fun updateButton() {
         airplayBtn.imageTintList = android.content.res.ColorStateList.valueOf(
-            if (cast.casting) 0xFF0091FF.toInt() else Color.WHITE)
+            if (cast.casting) Theme.accent else Color.WHITE)
     }
 
     /** Call from onPageSelected (after the video sync), so the TV follows the swipe. */
@@ -79,9 +79,13 @@ class ViewerCaster(
         val p = currentPhoto()
         cast.endVideo()
         if (p != null && p.isVideo) {
+            // Show THIS clip's poster on the TV immediately, so a video page never sits on the previous
+            // slide while we wait for frames; the pump replaces it with live video once it arrives.
+            sendPoster(p)
             // Re-fetch the surface each tick: right after a swipe the player's TextureView may not be
             // attached/available yet, so capturing it once (and bailing) would never start the pump.
             pump = act.lifecycleScope.launch(Dispatchers.Default) {
+                var sent = 0; var waited = 0
                 while (isActive && cast.casting) {
                     try {
                         val texture = currentTexture()
@@ -93,30 +97,36 @@ class ViewerCaster(
                                 val frame = com.adam.photoframe.airplay.cropVideoFrameToContent(cap, videoAspect())
                                 cast.sendVideoFrame(frame)
                                 frame.recycle(); if (frame !== cap) cap.recycle()
-                            }
+                                if (sent == 0) android.util.Log.i("AirPlay2", "pump: first frame ${tw}x$th")
+                                sent++
+                            } else if (waited % 10 == 0) android.util.Log.w("AirPlay2", "pump: getBitmap null ${tw}x$th")
+                        } else if (waited % 10 == 0) {
+                            android.util.Log.i("AirPlay2", "pump waiting tex=${texture != null} avail=${texture?.isAvailable} ${tw}x$th")
                         }
-                    } catch (_: Throwable) {}
+                        if (texture == null || !texture.isAvailable || tw <= 0 || th <= 0) waited++
+                    } catch (t: Throwable) { android.util.Log.w("AirPlay2", "pump err ${t.message}") }
                     delay(90)
                 }
             }
         } else if (p != null) {
-            // Load the SAME medium derivative the viewer shows, as a software bitmap (allowHardware
-            // false — the canvas encoder draws on a software Canvas and can't read a HW bitmap). Hits
-            // Coil's cache when the page is already on screen, so the TV updates the moment you swipe.
-            val url = p.fallbackUri ?: p.uri
-            val wantId = p.id
-            val req = ImageRequest.Builder(act)
-                .data(url).allowHardware(false).size(1280)
-                .memoryCacheKey("${p.id}:disp")
-                .target(onSuccess = { d ->
-                    val stillHere = cast.casting && currentPhoto()?.id == wantId
-                    android.util.Log.i("AirPlay2", "feed onSuccess id=$wantId stillHere=$stillHere bmp=${(d as? android.graphics.drawable.BitmapDrawable)?.bitmap?.config}")
-                    if (stillHere)   // swipes can race
-                        cast.sendPhoto((d as? android.graphics.drawable.BitmapDrawable)?.bitmap, null)
-                }, onError = { android.util.Log.w("AirPlay2", "feed onError id=$wantId") })
-                .build()
-            act.imageLoader.enqueue(req)
+            sendPoster(p)
         }
+    }
+
+    /** Push [p]'s still image to the TV: the SAME medium derivative the viewer shows, loaded as a
+     *  software bitmap (allowHardware false — the canvas encoder draws on a software Canvas and can't
+     *  read a HW bitmap). Hits Coil's cache when the page is on screen, so the TV updates on swipe. */
+    private fun sendPoster(p: Photo) {
+        val wantId = p.id
+        val req = ImageRequest.Builder(act)
+            .data(p.fallbackUri ?: p.uri).allowHardware(false).size(1280)
+            .memoryCacheKey("${p.id}:disp")
+            .target(onSuccess = { d ->
+                if (cast.casting && currentPhoto()?.id == wantId)   // swipes can race
+                    cast.sendPhoto((d as? android.graphics.drawable.BitmapDrawable)?.bitmap, null)
+            }, onError = {})
+            .build()
+        act.imageLoader.enqueue(req)
     }
 
     /** Dark liquid-glass receiver dropdown anchored under the AirPlay button (no Android dialog). */
@@ -130,18 +140,11 @@ class ViewerCaster(
         val card = android.widget.LinearLayout(act).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(dp(8), dp(10), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(22).toFloat(); setColor(0xF21C1C1E.toInt()); setStroke(dp(1), 0x26FFFFFF)
-            }
-            elevation = dp(18).toFloat(); clipToOutline = true
+            Glass.frostCard(this, false)   // canonical frosted card (fill/rim/radius/lift) — matches the morph
             isClickable = true   // taps inside the card don't fall through to the scrim
             alpha = 0f           // hidden until growFromAnchor positions it (no top-left flash)
         }
-        card.addView(android.widget.TextView(act).apply {
-            text = "AirPlay"; setTextColor(0x99FFFFFF.toInt())
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(14), dp(2), dp(14), dp(8)); letterSpacing = 0.02f
-        })
+        card.addView(MenuCard.titleView(act, "AirPlay"))   // canonical 20sp semibold heading
         val listHolder = android.widget.LinearLayout(act).apply { orientation = android.widget.LinearLayout.VERTICAL }
         card.addView(listHolder)
         fun render() {
@@ -179,7 +182,10 @@ class ViewerCaster(
     }
 
     private fun statusRow(text: String) = android.widget.TextView(act).apply {
-        this.text = text; setTextColor(0xB3FFFFFF.toInt()); setPadding(dp(16), dp(14), dp(16), dp(14))
+        this.text = text; setTextColor(0xB3FFFFFF.toInt())
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+        try { typeface = androidx.core.content.res.ResourcesCompat.getFont(act, R.font.sf_pro_text_semibold) } catch (_: Exception) {}
+        setPadding(dp(18), dp(14), dp(18), dp(14))   // match the Frame's AirPlay status row
     }
 
     private fun deviceRow(d: AirPlayDevice, onTap: () -> Unit): View {
@@ -187,7 +193,7 @@ class ViewerCaster(
         val connecting = cast.connecting == d.name
         return android.widget.LinearLayout(act).apply {
             orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14)); isEnabled = d.isResolved
+            setPadding(dp(14), dp(11), dp(16), dp(11)); isEnabled = d.isResolved   // canonical MenuCard.row metrics
             background = ContextCompat.getDrawable(context, R.drawable.menu_row)
             isSoundEffectsEnabled = false
             val lead: View = if (connecting) android.widget.ProgressBar(act).apply {
@@ -195,14 +201,15 @@ class ViewerCaster(
                 indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
             } else ImageView(act).apply {
                 setImageResource(R.drawable.ic_airplay)
-                imageTintList = android.content.res.ColorStateList.valueOf(if (castingThis) 0xFF0091FF.toInt() else Color.WHITE)
+                imageTintList = android.content.res.ColorStateList.valueOf(if (castingThis) Theme.accent else Color.WHITE)
             }
             addView(lead, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
             addView(android.widget.TextView(act).apply {
                 text = d.name
-                setTextColor(if (castingThis) 0xFF0091FF.toInt() else Color.WHITE)
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f)
-            }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+                setTextColor(if (castingThis) Theme.accent else Color.WHITE)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
+                try { typeface = androidx.core.content.res.ResourcesCompat.getFont(act, R.font.sf_pro_text_regular) } catch (_: Exception) {}
+            }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
             setOnClickListener {
                 if (!d.isResolved || cast.connecting != null) return@setOnClickListener
                 onTap()

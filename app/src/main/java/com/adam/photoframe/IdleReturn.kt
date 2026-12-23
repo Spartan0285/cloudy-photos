@@ -12,13 +12,18 @@ import kotlinx.coroutines.launch
  * stretch of no interaction, so the device always drifts back to showing photos. Reset on every
  * touch; cancelled while the screen isn't resumed.
  */
-class IdleReturn(private val activity: AppCompatActivity, private val timeoutMs: Long = 120_000L) {
+class IdleReturn(
+    private val activity: AppCompatActivity,
+    private val timeoutMs: Long = 120_000L,
+    private val hold: () -> Boolean = { false },   // while true (e.g. casting), stay put and re-arm
+) {
     private var job: Job? = null
 
     fun reset() {
         job?.cancel()
         job = activity.lifecycleScope.launch {
             delay(timeoutMs)
+            if (hold()) { reset(); return@launch }   // don't drift back to the frame mid-cast
             // CLEAR_TOP brings the frame (the root) forward and clears any screens stacked above it.
             activity.startActivity(
                 Intent(activity, SlideshowActivity::class.java)

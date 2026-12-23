@@ -132,7 +132,7 @@ object MenuCard {
             ?: (anchor.rootView as? ViewGroup) ?: return
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
-        val radius = dp(22).toFloat()
+        val radius = dp(Theme.glassRadiusDp).toFloat()
 
         val host = FrameLayout(ctx)
         lateinit var dismiss: () -> Unit
@@ -154,10 +154,7 @@ object MenuCard {
         // the [backdrop] (the same Glass.apply the Frame uses). Null backdrop → static frosted card.
         val glassLayer = if (backdrop != null) ImageView(ctx) else null
         val card = FrameLayout(ctx).apply {
-            background = GradientDrawable().apply {
-                setColor(if (light) 0xF2FFFFFF.toInt() else 0xF21C1C1E.toInt()); cornerRadius = radius  // kit card gray
-                setStroke(dp(1).coerceAtLeast(1), if (light) 0x1A000000 else 0x26FFFFFF)
-            }
+            background = Glass.cardBg(radius, light, dp(1))   // canonical frosted card (Theme spec)
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)

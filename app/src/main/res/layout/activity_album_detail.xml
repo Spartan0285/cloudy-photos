@@ -12,6 +12,7 @@
 
         <!-- toolbar -->
         <FrameLayout
+            android:id="@+id/gridToolbar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingStart="14dp"
@@ -181,7 +182,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|center_horizontal"
-            android:layout_marginBottom="36dp"
+            android:layout_marginBottom="84dp"
             android:background="@drawable/reaction_pill"
             android:gravity="center"
             android:includeFontPadding="false"
@@ -205,7 +206,7 @@
             android:background="@drawable/tabbar_capsule"
             android:layout_marginStart="20dp"
             android:layout_marginEnd="20dp"
-            android:layout_marginBottom="40dp"
+            android:layout_marginBottom="84dp"
             android:paddingStart="14dp"
             android:paddingEnd="14dp"
             android:paddingTop="6dp"
@@ -243,6 +244,15 @@
                 android:tint="@color/white"
                 android:contentDescription="Mute or unmute" />
         </LinearLayout>
+
+        <!-- iOS-style bottom filmstrip dial: current photo is a rounded square at centre, neighbours
+             slide past it, ends fade off-screen. Follows the pager; tap/drag to scrub. -->
+        <com.adam.photoframe.FilmstripView
+            android:id="@+id/filmstrip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:layout_marginBottom="12dp" />
 
         <!-- FrameLayout (not a weighted row) so the count stays centered on screen no matter how many
              buttons the toolbar holds: back pins left, the toolbar pins right, the count centers in the bar. -->

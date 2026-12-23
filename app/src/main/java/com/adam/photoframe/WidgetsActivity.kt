@@ -135,7 +135,7 @@ class WidgetsActivity : AppCompatActivity() {
         @Suppress("DEPRECATION") overridePendingTransition(0, 0); finish()
     }
 
-    private val idle by lazy { IdleReturn(this) }
+    private val idle by lazy { IdleReturn(this) { CastState.isCasting } }   // don't return to the frame mid-cast
     override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
     override fun onResume() {
         super.onResume(); idle.reset(); loadMlb(); scheduleNews(); scheduleNewsRotation()
