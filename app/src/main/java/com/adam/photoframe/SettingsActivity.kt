@@ -135,11 +135,11 @@ class SettingsActivity : AppCompatActivity() {
     /** A liquid-glass "Close" pill (the app's translucent-tint glass fallback, which Settings uses
      *  since there's no photo backdrop to refract): frosted dark fill, hairline rim, white text. */
     private fun closePill() = TextView(this).apply {
-        text = "Close"; setTextColor(Color.WHITE); typeface = tfSemi
+        text = "Close"; setTextColor(if (light) Color.BLACK else Color.WHITE); typeface = tfSemi
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
         gravity = Gravity.CENTER
         setPadding(dp(18), dp(8), dp(18), dp(8))
-        background = Glass.glow(dp(19).toFloat())   // frosted fill + rim + sheen (no photo to refract)
+        background = Glass.glow(dp(19).toFloat(), light)   // frosted fill + rim + sheen (theme-aware)
         isClickable = true; isSoundEffectsEnabled = false
         setOnClickListener { save() }
     }
@@ -295,10 +295,7 @@ class SettingsActivity : AppCompatActivity() {
                     catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
                 },
             )),
-            SettingsSection("AirPlay",
-                "Beta. Shows the frame\u2019s current photo on an Apple TV or other AirPlay receiver on your " +
-                    "Wi\u2011Fi. Newer Apple TVs that require pairing aren\u2019t supported yet.",
-                listOf(Setting.Custom { g -> airplayRow(g) })),
+            // AirPlay now lives in the Frame and full-screen viewer dropdowns, not Settings.
             SettingsSection("Device",
                 "Restart and Power Off control the frame itself. Reset erases everything and returns Cloudy to a fresh setup.",
                 listOf(
@@ -748,13 +745,17 @@ class SettingsActivity : AppCompatActivity() {
     private fun ghostButton(text: String, textColor: Int = BLUE, onClick: () -> Unit) = TextView(this).apply {
         this.text = text; setTextColor(textColor); typeface = tfReg
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-        gravity = android.view.Gravity.CENTER
-        val r = dp(12).toFloat()
+        // iOS 27: a full capsule with a LEFT-aligned label (like a grouped row's leading title),
+        // not a centered full-width slab.
+        gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+        val h = dp(52)
+        val r = h / 2f                                    // >= half-height ⇒ pill at this height
+        setPadding(dp(20), 0, dp(20), 0)
         background = GradientDrawable().apply { setColor(GROUP); cornerRadius = r }
         val mask = GradientDrawable().apply { setColor(android.graphics.Color.WHITE); cornerRadius = r }
         foreground = android.graphics.drawable.RippleDrawable(
-            android.content.res.ColorStateList.valueOf(0x22FFFFFF), null, mask)
-        val lp = LinearLayout.LayoutParams(MATCH_PARENT, dp(50))
+            android.content.res.ColorStateList.valueOf(if (light) 0x14000000 else 0x22FFFFFF), null, mask)
+        val lp = LinearLayout.LayoutParams(MATCH_PARENT, h)
         lp.setMargins(dp(16), dp(14), dp(16), 0); layoutParams = lp
         isClickable = true; isFocusable = true
         setOnClickListener { onClick() }
