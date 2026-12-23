@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.util.Log
@@ -212,7 +211,7 @@ class CanvasEncoder(
     private fun drawSlide(s: Slide, alpha: Int) {
         val e = progress(s)
         if (s.b == null) {
-            s.bg?.let { if (!it.isRecycled) { fitPaint.alpha = alpha; canvas.drawBitmap(it, null, FULL, fitPaint) } }
+            // Single photo fit-centred on plain black (no blurred fill), with a slow Ken Burns move.
             drawKenBurns(s.a, 0f, 0f, w.toFloat(), h.toFloat(), crop = false, e, s.driftAx, s.driftAy, ZOOM_SINGLE, alpha)
         } else {
             val half = w / 2f
@@ -246,7 +245,7 @@ class CanvasEncoder(
     private fun buildSlide(a: Bitmap, b: Bitmap?): Slide {
         val now = System.currentTimeMillis()
         return if (b == null) {
-            Slide(copyScaled(a, COPY_LONG), null, blurFill(a), now,
+            Slide(copyScaled(a, COPY_LONG), null, null, now,
                 rnd(DRIFT), rnd(DRIFT * 0.7f), 0f, 0f)
         } else {
             Slide(copyScaled(a, HALF_LONG), copyScaled(b, HALF_LONG), null, now,
@@ -264,17 +263,6 @@ class CanvasEncoder(
         return if (out === src) src.copy(Bitmap.Config.ARGB_8888, false) else out
     }
 
-    /** A soft, darkened blurred-fill background (down- then up-sampled), matching the frame's look. */
-    private fun blurFill(src: Bitmap): Bitmap {
-        val small = Bitmap.createScaledBitmap(src, 80, 45, true)
-        val bg = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bg)
-        c.drawBitmap(small, null, FULL, fitPaint)      // upscale a tiny image → cheap blur
-        c.drawColor(0x66000000)                        // darken so the sharp photo reads on top
-        if (small !== src) small.recycle()
-        return bg
-    }
-
     companion object {
         private const val TAG = "AirPlay2"
         private const val ZOOM_SINGLE = 0.10f
@@ -283,6 +271,4 @@ class CanvasEncoder(
         private const val COPY_LONG = 1280       // cap for a single photo copy
         private const val HALF_LONG = 760        // cap for each half of a 2-up
     }
-
-    private val FULL = RectF(0f, 0f, w.toFloat(), h.toFloat())
 }

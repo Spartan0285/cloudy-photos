@@ -1010,32 +1010,36 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     private fun buildCastOverlay(): View {
+        fun centered(top: Int) = android.widget.LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(top)
+        }
         val wrap = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            setBackgroundColor(0xF00B0B0C.toInt())   // near-black, like the iOS AirPlay screen
+            setBackgroundColor(0xFF0B0B0C.toInt())   // fully opaque — the content is on the TV, not here
             isClickable = true; isFocusable = true    // swallow taps so the slideshow behind isn't poked
             setOnClickListener { caster.stop(); setCastOverlay(false) }
         }
         val col = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
         col.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_airplay)
             setColorFilter(0xFFFFFFFF.toInt())
-            layoutParams = android.widget.LinearLayout.LayoutParams(dp(92), dp(92))
+            layoutParams = centered(0).apply { width = dp(80); height = dp(80) }
         })
         castOverlayLabel = android.widget.TextView(this).apply {
             setTextColor(0xFFFFFFFF.toInt()); textSize = 22f; typeface = tfRegular
-            gravity = Gravity.CENTER; setPadding(dp(28), dp(26), dp(28), dp(6))
+            gravity = Gravity.CENTER; layoutParams = centered(22)
         }
         col.addView(castOverlayLabel)
         col.addView(android.widget.TextView(this).apply {
             text = "Tap to stop"; setTextColor(0x80FFFFFF.toInt()); textSize = 14f
-            typeface = tfRegular; gravity = Gravity.CENTER
+            typeface = tfRegular; gravity = Gravity.CENTER; layoutParams = centered(6)
         })
         wrap.addView(col)
         return wrap
