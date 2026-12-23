@@ -21,11 +21,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.adam.photoframe.airplay.AirPlay2Link
 import com.adam.photoframe.airplay.AirPlayDevice
-import com.adam.photoframe.airplay.AirPlayDiscovery
 import com.adam.photoframe.airplay.AirPlaySender
-import com.adam.photoframe.airplay.AirPlayStore
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -77,15 +74,10 @@ class SlideshowActivity : AppCompatActivity() {
     @Volatile private var currentPhotoId: String? = null
     private var castBmpA: Bitmap? = null          // the live slide's bitmaps, so a fresh cast starts on it
     private var castBmpB: Bitmap? = null
-    private var castOverlay: View? = null         // dark "Playing on <TV>" cover shown while casting
-    private var castOverlayLabel: android.widget.TextView? = null
 
-    // AirPlay (beta): one cast session, kept fed with the current slide; a discovery that runs only
-    // while the receiver card is open; the receiver tentatively picked in that card.
-    private val caster by lazy { AirPlay2Caster(this, lifecycleScope) }
-    private var apDiscovery: AirPlayDiscovery? = null
-    private val apDevices = LinkedHashMap<String, AirPlayDevice>()
-    private var apConnecting: String? = null      // name of the receiver mid-connect (row shows a spinner)
+    // AirPlay: the shared controller owns the caster, discovery, the connect/pair flow and the overlay.
+    // This screen keeps its own morph receiver-list UI, which calls into the controller.
+    private val cast by lazy { CastController(this, b.root) }
 
     // Night dimming: wake to full brightness on a tap, re-dim 3 min after the last interaction.
     private var lastInteraction = 0L
@@ -297,7 +289,7 @@ class SlideshowActivity : AppCompatActivity() {
         activityJob?.cancel(); b.activityOverlay.visibility = View.GONE
         b.root.removeCallbacks(redimRun)   // don't let the 3-min re-dim fire while another screen is up
         player?.pause()
-        apDiscovery?.stop(); apDiscovery = null
+        cast.stopDiscovery()
     }
     override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); b.root.removeCallbacks(redimRun); try { activeDialog?.dismiss() } catch (_: Exception) {}; releaseLocks(); player?.release(); player = null }
 
@@ -843,7 +835,7 @@ class SlideshowActivity : AppCompatActivity() {
         val host = morphHost ?: return
         morphHost = null
         morphGlass = null
-        apDiscovery?.stop(); apDiscovery = null   // discovery runs only while a card (AirPlay) is open
+        cast.stopDiscovery()   // discovery runs only while a card (AirPlay) is open
         val card = host.getChildAt(1)
         b.quickWrap.animate().alpha(1f).setDuration(180).start()
         if (card != null) {
@@ -884,18 +876,7 @@ class SlideshowActivity : AppCompatActivity() {
             }
         }
         val host = morphHost
-        apDevices.clear()
-        apDiscovery = AirPlayDiscovery(this).also {
-            it.start(object : AirPlayDiscovery.Listener {
-                override fun onDeviceFound(device: AirPlayDevice) {
-                    if (!device.isScreen) return   // screens only (Apple TV / Mac), not audio speakers
-                    runOnUiThread { if (morphHost === host) { apDevices[device.name] = device; renderApList(list, morphGlass) } }
-                }
-                override fun onDeviceLost(device: AirPlayDevice) {
-                    runOnUiThread { if (morphHost === host) { apDevices.remove(device.name); renderApList(list, morphGlass) } }
-                }
-            })
-        }
+        cast.startDiscovery { if (morphHost === host) renderApList(list, morphGlass) }
     }
 
     private fun apStatusRow(text: String) = android.widget.TextView(this).apply {
@@ -906,16 +887,16 @@ class SlideshowActivity : AppCompatActivity() {
 
     private fun renderApList(list: android.widget.LinearLayout, glass: ImageView?) {
         list.removeAllViews()
-        if (apDevices.isEmpty()) list.addView(apStatusRow("Searching for receivers\u2026"))
-        else for (device in apDevices.values) list.addView(apRow(device, list, glass))
+        if (cast.devices.isEmpty()) list.addView(apStatusRow("Searching for receivers\u2026"))
+        else for (device in cast.devices.values) list.addView(apRow(device, list, glass))
         glass?.post { Glass.apply(glass, glassBackdrop, morphRadius) }
     }
 
     /** One receiver row: [check/spinner] [AirPlay glyph] [name]. Tap to connect (pairing if needed);
      *  tap the one you're casting to to stop. No separate Start/Stop footer. */
     private fun apRow(device: AirPlayDevice, list: android.widget.LinearLayout, glass: ImageView?): View {
-        val castingThis = caster.casting && caster.device?.name == device.name
-        val connectingThis = apConnecting == device.name
+        val castingThis = cast.casting && cast.castingName == device.name
+        val connectingThis = cast.connecting == device.name
         val row = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(11), dp(16), dp(11))
@@ -945,177 +926,21 @@ class SlideshowActivity : AppCompatActivity() {
         }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
         row.isEnabled = device.isResolved
         row.setOnClickListener {
-            if (!device.isResolved || apConnecting != null) return@setOnClickListener
-            if (caster.casting && caster.device?.name == device.name) {
-                caster.stop(); setCastOverlay(false); renderApList(list, glass)
+            if (!device.isResolved || cast.connecting != null) return@setOnClickListener
+            if (cast.casting && cast.castingName == device.name) {
+                cast.stop(); renderApList(list, glass)
             } else {
-                castOrPair(device, list, glass)
+                cast.connect(device, currentCastJpeg(), prefs.slideSeconds,
+                    onState = { renderApList(list, glass) },
+                    onConnected = { cast.sendPhoto(castBmpA, castBmpB); dismissMorph() },   // start on the live slide
+                    onFailed = { toast(it) })
             }
         }
         return row
     }
 
-    /** Connect to a receiver: cast straight away if we hold its pairing, else run PIN pairing first.
-     *  On success the picker closes and the cast overlay takes over. */
-    private fun castOrPair(device: AirPlayDevice, list: android.widget.LinearLayout, glass: ImageView?) {
-        val id = device.txt["deviceid"] ?: device.name
-        if (AirPlayStore.pairing(this, id) == null) { beginPairing(device, id, list, glass); return }
-        startCast(device, list, glass) { paired -> if (paired) beginPairing(device, id, list, glass) }
-    }
-
-    /** Start casting to a device we're already paired with. [onNeedsPairing] fires if the stored
-     *  pairing turned out stale, so the caller can fall back to PIN pairing. */
-    private fun startCast(device: AirPlayDevice, list: android.widget.LinearLayout, glass: ImageView?,
-                          onNeedsPairing: (Boolean) -> Unit) {
-        apConnecting = device.name; renderApList(list, glass)
-        caster.start(device, currentCastJpeg(), prefs.slideSeconds) { result ->
-            apConnecting = null
-            when (result) {
-                AirPlay2Caster.Result.OK -> {
-                    setCastOverlay(true, device.name)
-                    caster.sendSlide(castBmpA, castBmpB)   // start on the current full-res slide at once
-                    dismissMorph()
-                }
-                AirPlay2Caster.Result.NEEDS_PAIRING -> onNeedsPairing(true)
-                AirPlay2Caster.Result.UNREACHABLE -> {
-                    toast("Couldn\u2019t reach ${device.name} \u2014 make sure it\u2019s awake on this Wi\u2011Fi")
-                    renderApList(list, glass)
-                }
-                AirPlay2Caster.Result.FAILED -> {
-                    toast("${device.name} didn\u2019t accept the stream \u2014 see logcat"); renderApList(list, glass)
-                }
-            }
-        }
-    }
-
-    /** Ask the TV to show its code, prompt for the 4-digit PIN, run pair-setup, then cast. */
-    private fun beginPairing(device: AirPlayDevice, id: String, list: android.widget.LinearLayout, glass: ImageView?) {
-        apConnecting = device.name; renderApList(list, glass)
-        lifecycleScope.launch {
-            val link = AirPlay2Link(device.host ?: "", device.port)
-            val started = withContext(Dispatchers.IO) {
-                try { link.connect(); link.pairPinStart() }
-                catch (t: Throwable) { Log.w("AirPlay2", "pin-start failed", t); false }
-            }
-            if (!started) {
-                withContext(Dispatchers.IO) { try { link.close() } catch (_: Exception) {} }
-                apConnecting = null; renderApList(list, glass)
-                toast("Couldn\u2019t reach ${device.name}"); return@launch
-            }
-            promptPin(device, id, link, list, glass)
-        }
-    }
-
-    private fun promptPin(device: AirPlayDevice, id: String, link: AirPlay2Link,
-                          list: android.widget.LinearLayout, glass: ImageView?) {
-        val field = android.widget.EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            hint = "0000"; setTextColor(android.graphics.Color.WHITE); setHintTextColor(0x66FFFFFF)
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 22f); letterSpacing = 0.3f
-            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
-            setPadding(dp(24), dp(10), dp(24), dp(10))
-        }
-        val cancel = {
-            lifecycleScope.launch { withContext(Dispatchers.IO) { try { link.close() } catch (_: Exception) {} } }
-            apConnecting = null; renderApList(list, glass)
-        }
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Pair with ${device.name}")
-            .setMessage("Enter the 4\u2011digit code shown on the TV.")
-            .setView(field)
-            .setCancelable(true)
-            .setOnCancelListener { cancel() }
-            .setNegativeButton("Cancel") { _, _ -> cancel() }
-            .setPositiveButton("Pair") { _, _ ->
-                val pin = field.text?.toString()?.trim().orEmpty()
-                if (pin.length < 4) { cancel(); toast("Need the 4\u2011digit code") }
-                else completePairing(device, id, pin, link, list, glass)
-            }
-            .show()
-    }
-
-    private fun completePairing(device: AirPlayDevice, id: String, pin: String, link: AirPlay2Link,
-                                list: android.widget.LinearLayout, glass: ImageView?) {
-        lifecycleScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                val cid = AirPlayStore.clientId(this@SlideshowActivity)
-                val ltsk = AirPlayStore.clientLtsk(this@SlideshowActivity)
-                try {
-                    val creds = link.pairSetupPin(pin, cid, ltsk) ?: return@withContext false
-                    AirPlayStore.savePairing(this@SlideshowActivity, id, creds)
-                    true
-                } catch (t: Throwable) {
-                    Log.w("AirPlay2", "pairing error", t); false
-                } finally { try { link.close() } catch (_: Exception) {} }
-            }
-            apConnecting = null
-            if (ok) startCast(device, list, glass) { }   // paired → go straight to casting
-            else { AirPlayStore.forgetPairing(this@SlideshowActivity, id); renderApList(list, glass)
-                toast("Pairing with ${device.name} failed \u2014 check the code and try again") }
-        }
-    }
-
     private fun toast(msg: String) =
         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
-
-    /** iOS-style AirPlay cover on the frame while casting: the content is on the TV, not here. The
-     *  slideshow keeps running behind it to feed the stream; a tap stops the cast. */
-    private fun setCastOverlay(on: Boolean, name: String? = null) {
-        if (on) {
-            val ov = castOverlay ?: buildCastOverlay().also { castOverlay = it; b.root.addView(it) }
-            castOverlayLabel?.text = "Playing on ${name?.takeUnless { it.isBlank() } ?: "Apple TV"}"
-            ov.bringToFront()
-            ov.visibility = View.VISIBLE
-            ov.animate().cancel(); ov.alpha = 0f
-            ov.animate().alpha(1f).setDuration(320).start()
-        } else {
-            val ov = castOverlay ?: return
-            ov.animate().cancel()
-            ov.animate().alpha(0f).setDuration(280).withEndAction { ov.visibility = View.GONE }.start()
-        }
-    }
-
-    private fun buildCastOverlay(): View {
-        fun centered(top: Int) = android.widget.LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(top)
-        }
-        val wrap = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            setBackgroundColor(0xFF0B0B0C.toInt())   // fully opaque — the content is on the TV, not here
-            isClickable = true; isFocusable = true    // swallow taps so the slideshow behind isn't poked
-            clipChildren = false; clipToPadding = false
-        }
-        val col = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            clipChildren = false; clipToPadding = false
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-        }
-        col.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_airplay)
-            setColorFilter(0xFFFFFFFF.toInt())
-            layoutParams = centered(0).apply { width = dp(80); height = dp(80) }
-        })
-        castOverlayLabel = android.widget.TextView(this).apply {
-            setTextColor(0xFFFFFFFF.toInt()); textSize = 22f; typeface = tfRegular
-            gravity = Gravity.CENTER; layoutParams = centered(22)
-        }
-        col.addView(castOverlayLabel)
-        col.addView(android.widget.TextView(this).apply {
-            text = "Disconnect"; setTextColor(0xFFFFFFFF.toInt()); textSize = 16f
-            typeface = tfSemi; gravity = Gravity.CENTER
-            setPadding(dp(30), dp(12), dp(30), dp(13))
-            layoutParams = centered(26)
-            isClickable = true; isFocusable = true
-            setOnClickListener { caster.stop(); setCastOverlay(false) }
-            Glass.glassPill(this, false)          // liquid-glass pill over the dark cover
-        })
-        wrap.addView(col)
-        return wrap
-    }
 
     /** JPEG for the current slide to cast: the cached thumb for the shown photo (null when none yet). */
     private fun currentCastJpeg(): ByteArray? {
@@ -1408,11 +1233,11 @@ class SlideshowActivity : AppCompatActivity() {
             prefs.lastFrameId = items[0].id   // Widgets screen uses the last shown photo as its backdrop
             currentPhotoId = items[0].id      // double-tap opens this exact photo in the Library
             castBmpA = bmps[0]; castBmpB = bmps.getOrNull(1)     // remember the live slide for a fresh cast
-            if (caster.casting) {                                // keep the AirPlay receiver on the live slide
+            if (cast.casting) {                                  // keep the AirPlay receiver on the live slide
                 Log.i("AirPlay2", "slide advance -> cast id=${items[0].id} two=${bmps.size == 2}")
-                caster.sendSlide(bmps[0], bmps.getOrNull(1))
-            } else if (castOverlay?.visibility == View.VISIBLE) {
-                setCastOverlay(false)                            // cast ended elsewhere → drop the cover
+                cast.sendPhoto(bmps[0], bmps.getOrNull(1))
+            } else if (cast.overlayVisible()) {
+                cast.setOverlay(false)                           // cast ended elsewhere → drop the cover
             }
             startActivityOverlay(items)
             if (topBarUp) applyChromeGlass(fade = true)
@@ -1547,16 +1372,16 @@ class SlideshowActivity : AppCompatActivity() {
         // While casting, pump the player's decoded frames into the live canvas so the clip plays on
         // the TV too (one continuous stream, no re-handshake). ~11fps, aspect-preserved, capped at 720.
         var videoPump: Job? = null
-        if (caster.casting) {
+        if (cast.casting) {
             val texture = b.playerView.videoSurfaceView as? android.view.TextureView
             if (texture != null) videoPump = lifecycleScope.launch(Dispatchers.Default) {
-                while (isActive && caster.casting) {
+                while (isActive && cast.casting) {
                     try {
                         val tw = texture.width; val th = texture.height
                         if (texture.isAvailable && tw > 0 && th > 0) {
                             val s = 720f / maxOf(tw, th)
                             val cap = texture.getBitmap(maxOf(2, (tw * s).toInt()), maxOf(2, (th * s).toInt()))
-                            if (cap != null) { caster.sendVideoFrame(cap); cap.recycle() }
+                            if (cap != null) { cast.sendVideoFrame(cap); cap.recycle() }
                         }
                     } catch (_: Throwable) {}
                     delay(90)
@@ -1590,7 +1415,7 @@ class SlideshowActivity : AppCompatActivity() {
             }
         } finally {
             videoPump?.cancel()
-            if (caster.casting) caster.endVideo()   // TV returns to the slideshow; next sendSlide fills it
+            if (cast.casting) cast.endVideo()   // TV returns to the slideshow; next sendSlide fills it
             // Pause at the FINAL frame and leave the player visible beneath the stages. The next
             // showSlide crossfades the next photo directly over that frame (a true dissolve) and
             // then hides + clears the player. NonCancellable so this runs even on cancellation.
