@@ -1,6 +1,7 @@
 package com.adam.photoframe
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.util.Log
 import com.adam.photoframe.airplay.AirPlay2EventChannel
 import com.adam.photoframe.airplay.AirPlay2Link
@@ -8,6 +9,7 @@ import com.adam.photoframe.airplay.AirPlayDevice
 import com.adam.photoframe.airplay.AirPlayStore
 import com.adam.photoframe.airplay.Hkdf
 import com.adam.photoframe.airplay.MediaServer
+import com.adam.photoframe.airplay.PhotoVideo
 import com.adam.photoframe.airplay.TimingServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,12 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     private var event: AirPlay2EventChannel? = null
     private var keepAlive: Job? = null
 
+    @Volatile private var mediaBase = ""   // http://<frame-ip>:<port>/slide.mp4
+    @Volatile private var seq = 0          // bumped per slide so the TV refetches (cache-bust)
+    @Volatile private var lastRequeue = 0L
+
+    private fun url() = "$mediaBase?v=$seq"
+
     var device: AirPlayDevice? = null
         private set
     val casting: Boolean get() = device != null
@@ -66,21 +74,23 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                             AirPlayStore.forgetPairing(ctx, id); l.close(); return@withLock Result.NEEDS_PAIRING
                         }
                         val shared = l.verifyShared ?: run { l.close(); return@withLock Result.UNREACHABLE }
-                        val p = srv.start(firstJpeg, "image/jpeg")
-                        val localUrl = "http://${l.localIp}:$p/media.jpg"
+                        val bmp = BitmapFactory.decodeByteArray(firstJpeg, 0, firstJpeg.size)
+                            ?: run { cleanup(l, srv, tmr, null); return@withLock Result.FAILED }
+                        val p = srv.start(PhotoVideo.encode(bmp), "video/mp4")
+                        mediaBase = "http://${l.localIp}:$p/slide.mp4"; seq = 0
                         val tp = tmr.start()
                         val eventPort = l.setupSession(tp)
                             ?: run { cleanup(l, srv, tmr, null); return@withLock Result.FAILED }
                         val encKey = Hkdf.sha512("Events-Salt", "Events-Read-Encryption-Key", shared)
                         val decKey = Hkdf.sha512("Events-Salt", "Events-Write-Encryption-Key", shared)
-                        ev = AirPlay2EventChannel(device.host ?: "", eventPort, encKey, decKey).also { it.start() }
+                        ev = AirPlay2EventChannel(device.host ?: "", eventPort, encKey, decKey, onEvent = ::onTvEvent)
+                            .also { it.start() }
                         // Modern play-queue path: GET /info (psi) → RECORD → type-130 stream → POST /command.
                         val psi = l.info()?.get("psi") as? String
                         Log.i("AirPlay2", "psi=$psi")
                         l.record()
                         if (!l.setupStream(psi)) { cleanup(l, srv, tmr, ev); return@withLock Result.FAILED }
-                        // DIAGNOSTIC: prove the queue with a known-good Apple video first; localUrl ($localUrl) next.
-                        val status = l.playQueue(SAMPLE_HLS)
+                        val status = l.playQueue(url())
                         if (status in 200..299) {
                             link = l; server = srv; timing = tmr; event = ev
                             Result.OK
@@ -95,10 +105,41 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         }
     }
 
-    /** Swap the served slide. (Only meaningful once we're serving the local video, not the sample.) */
+    /** Swap the slide: re-encode to video, update the served bytes, and re-queue so the TV refetches. */
     fun send(jpeg: ByteArray?) {
         val j = jpeg ?: return
-        scope.launch { withContext(Dispatchers.IO) { mutex.withLock { server?.update(j, "image/jpeg") } } }
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                mutex.withLock {
+                    val srv = server ?: return@withLock
+                    val l = link ?: return@withLock
+                    val bmp = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return@withLock
+                    seq++
+                    srv.update(PhotoVideo.encode(bmp), "video/mp4")
+                    Log.i("AirPlay2", "send(): new slide queued ${url()}")
+                    try { l.playQueue(url()) } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    /** React to TV playback events: loop the clip (or re-show the slide) when the item ends. */
+    private fun onTvEvent(ev: Map<*, *>) {
+        val name = ev["name"] as? String
+        val type = ev["type"] as? String
+        val ended = name == "itemPlayedToEnd" || (type == "playbackState" && (name == "stopped" || name == "idle"))
+        if (ended) requeue()
+    }
+
+    private fun requeue() {
+        val now = System.currentTimeMillis()
+        if (now - lastRequeue < 1500) return   // debounce bursts of end/stop events
+        lastRequeue = now
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                mutex.withLock { Log.i("AirPlay2", "requeue (loop) ${url()}"); try { link?.playQueue(url()) } catch (_: Exception) {} }
+            }
+        }
     }
 
     fun stop() {
@@ -130,10 +171,5 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                 }
             }
         }
-    }
-
-    companion object {
-        private const val SAMPLE_HLS =
-            "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8"
     }
 }

@@ -1270,7 +1270,11 @@ class SlideshowActivity : AppCompatActivity() {
             applyInfo(items[0])   // caption comes from the primary photo
             prefs.lastFrameId = items[0].id   // Widgets screen uses the last shown photo as its backdrop
             currentPhotoId = items[0].id      // double-tap opens this exact photo in the Library
-            if (caster.casting) caster.send(currentCastJpeg())   // keep the AirPlay receiver on the live slide
+            if (caster.casting) {                                // keep the AirPlay receiver on the live slide
+                val jb = currentCastJpeg()
+                Log.i("AirPlay2", "slide advance -> cast id=${items[0].id} jpeg=${jb?.size ?: -1}")
+                caster.send(jb)
+            }
             startActivityOverlay(items)
             if (topBarUp) applyChromeGlass(fade = true)
         }

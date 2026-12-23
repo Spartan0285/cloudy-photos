@@ -17,6 +17,7 @@ class AirPlay2EventChannel(
     private val port: Int,
     encKey: ByteArray,
     decKey: ByteArray,
+    private val onEvent: ((Map<*, *>) -> Unit)? = null,
 ) {
     private val cipher = AirPlayCipher(encKey, decKey)
     private var socket: Socket? = null
@@ -75,6 +76,7 @@ class AirPlay2EventChannel(
             if (acc.size < total) return
             val body = if (contentLen > 0) acc.copyOfRange(he + 4, he + 4 + contentLen) else ByteArray(0)
             Log.i(TAG, "event <= ${lines.firstOrNull()} (${contentLen}B) ${describe(body)}")
+            innerEvent(body)?.let { ev -> try { onEvent?.invoke(ev) } catch (_: Throwable) {} }
             acc = acc.copyOfRange(total, acc.size)
             reply(proto, cseq)
         }
@@ -96,6 +98,15 @@ class AirPlay2EventChannel(
         while (off < n) { val r = inp.read(b, off, n - off); if (r < 0) return null; off += r }
         return b
     }
+    /** Decode an event body to its inner event dict (unwrapping {params:{data:…}} when present). */
+    private fun innerEvent(b: ByteArray): Map<*, *>? {
+        if (b.isEmpty()) return null
+        val outer = (try { BPlist.decode(b) } catch (_: Throwable) { null }) as? Map<*, *> ?: return null
+        val data = ((outer["params"] as? Map<*, *>)?.get("data")) as? ByteArray
+        if (data != null) return (try { BPlist.decode(data) } catch (_: Throwable) { null }) as? Map<*, *>
+        return outer
+    }
+
     private fun describe(b: ByteArray): String {
         if (b.isEmpty()) return ""
         val plist = try { BPlist.decode(b) } catch (_: Throwable) { null }
