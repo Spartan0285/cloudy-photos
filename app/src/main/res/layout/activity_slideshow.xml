@@ -295,6 +295,14 @@
                     android:src="@drawable/ic_brightness"
                     android:contentDescription="Brightness" />
 
+                <ImageView
+                    android:id="@+id/btnAirplay"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
+                    android:padding="11dp"
+                    android:src="@drawable/ic_airplay"
+                    android:contentDescription="AirPlay" />
+
                 <com.adam.photoframe.WifiSignalView
                     android:id="@+id/wifiSignal"
                     android:layout_width="52dp"

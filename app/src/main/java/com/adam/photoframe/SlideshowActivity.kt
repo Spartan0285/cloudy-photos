@@ -21,6 +21,9 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.adam.photoframe.airplay.AirPlayDevice
+import com.adam.photoframe.airplay.AirPlayDiscovery
+import com.adam.photoframe.airplay.AirPlaySender
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -70,6 +73,13 @@ class SlideshowActivity : AppCompatActivity() {
     private var videoMuted = true
     // The id of the photo/video currently on screen, for the double-tap "open in Library" gesture.
     @Volatile private var currentPhotoId: String? = null
+
+    // AirPlay (beta): one cast session, kept fed with the current slide; a discovery that runs only
+    // while the receiver card is open; the receiver tentatively picked in that card.
+    private val caster by lazy { AirPlayCaster(this, lifecycleScope) }
+    private var apDiscovery: AirPlayDiscovery? = null
+    private val apDevices = LinkedHashMap<String, AirPlayDevice>()
+    private var apSelected: AirPlayDevice? = null
 
     // Night dimming: wake to full brightness on a tap, re-dim 3 min after the last interaction.
     private var lastInteraction = 0L
@@ -215,6 +225,7 @@ class SlideshowActivity : AppCompatActivity() {
         b.btnBrightness.setOnClickListener { showBrightnessMorph() }
         b.wifiSignal.isSoundEffectsEnabled = false
         b.wifiSignal.setOnClickListener { showWifiCard() }
+        b.btnAirplay.setOnClickListener { showAirplayCard() }
         b.btnPlayPause.setOnClickListener { togglePlayPause() }
         b.btnMute.setOnClickListener { toggleMute() }
         b.hintAdd.setOnClickListener { openAddAlbum() }
@@ -277,6 +288,7 @@ class SlideshowActivity : AppCompatActivity() {
         slideshowJob?.cancel()
         activityJob?.cancel(); b.activityOverlay.visibility = View.GONE
         player?.pause()
+        apDiscovery?.stop(); apDiscovery = null
     }
     override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); releaseLocks(); player?.release(); player = null }
 
@@ -821,6 +833,7 @@ class SlideshowActivity : AppCompatActivity() {
         val host = morphHost ?: return
         morphHost = null
         morphGlass = null
+        apDiscovery?.stop(); apDiscovery = null   // discovery runs only while a card (AirPlay) is open
         val card = host.getChildAt(1)
         b.quickWrap.animate().alpha(1f).setDuration(180).start()
         if (card != null) {
@@ -830,6 +843,148 @@ class SlideshowActivity : AppCompatActivity() {
                 .withEndAction { b.chrome.removeView(host) }.start()
         } else b.chrome.removeView(host)
         if (topBarUp) showTopBar()   // restart the chrome auto-hide timer
+    }
+
+    // ---------------- AirPlay (beta): cast the current slide to a receiver ----------------
+
+    /** Tapping the AirPlay toolbar button morphs the whole pill into a receiver list (same treatment as
+     *  the Wi-Fi card) with a pinned Start/Stop AirPlay footer. Streams ONLY the current still over the
+     *  legacy AirPlay photo API — never the screen. */
+    private fun showAirplayCard() {
+        if (morphHost != null) return
+        apSelected = caster.device
+        val list = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        lateinit var footer: android.widget.TextView
+        openMorph(dp(300)) {
+            val title = android.widget.TextView(this).apply {
+                text = "AirPlay"; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
+                setPadding(dp(18), dp(14), dp(18), dp(6))
+            }
+            val scroll = android.widget.ScrollView(this).apply {
+                isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
+                addView(list, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            footer = airplayFooterRow()
+            android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                addView(title, android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                addView(scroll, android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(260)))
+                addView(View(this@SlideshowActivity).apply { setBackgroundColor(0x1AFFFFFF) },
+                    android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))).apply {
+                        topMargin = dp(6); bottomMargin = dp(2) })
+                addView(footer, android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                list.addView(apStatusRow("Searching for receivers\u2026"))
+            }
+        }
+        updateAirplayFooter(footer)
+        val host = morphHost
+        apDevices.clear()
+        apDiscovery = AirPlayDiscovery(this).also {
+            it.start(object : AirPlayDiscovery.Listener {
+                override fun onDeviceFound(device: AirPlayDevice) {
+                    runOnUiThread { if (morphHost === host) { apDevices[device.name] = device; renderApList(list, morphGlass, footer) } }
+                }
+                override fun onDeviceLost(device: AirPlayDevice) {
+                    runOnUiThread { if (morphHost === host) { apDevices.remove(device.name); renderApList(list, morphGlass, footer) } }
+                }
+            })
+        }
+    }
+
+    private fun apStatusRow(text: String) = android.widget.TextView(this).apply {
+        this.text = text; setTextColor(0xB3FFFFFF.toInt()); typeface = tfSemi
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+        setPadding(dp(18), dp(14), dp(18), dp(14)); isSoundEffectsEnabled = false
+    }
+
+    private fun renderApList(list: android.widget.LinearLayout, glass: ImageView?, footer: android.widget.TextView) {
+        list.removeAllViews()
+        if (apDevices.isEmpty()) list.addView(apStatusRow("Searching for receivers\u2026"))
+        else for (device in apDevices.values) list.addView(apRow(device, list, glass, footer))
+        updateAirplayFooter(footer)
+        glass?.post { Glass.apply(glass, glassBackdrop, morphRadius) }
+    }
+
+    /** One receiver row: [check slot] [AirPlay glyph] [name]. Tap to select (the footer then starts it). */
+    private fun apRow(device: AirPlayDevice, list: android.widget.LinearLayout, glass: ImageView?, footer: android.widget.TextView): View {
+        val row = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(11), dp(16), dp(11))
+            background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_row)
+            isSoundEffectsEnabled = false
+        }
+        row.addView(ImageView(this).apply {
+            if (device.name == apSelected?.name) setImageResource(R.drawable.ic_check)
+            imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+        }, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_airplay)
+            imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE); alpha = 0.9f
+        }, android.widget.LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(6) })
+        row.addView(android.widget.TextView(this).apply {
+            text = device.name; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
+        row.isEnabled = device.isResolved
+        row.setOnClickListener {
+            if (!device.isResolved) return@setOnClickListener
+            apSelected = device
+            renderApList(list, glass, footer)
+        }
+        return row
+    }
+
+    private fun airplayFooterRow() = android.widget.TextView(this).apply {
+        typeface = tfRegular; setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+        setPadding(dp(44), dp(13), dp(16), dp(13))
+        background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_row)
+        isSoundEffectsEnabled = false
+    }
+
+    /** Footer shows "Stop AirPlay" while casting, else "Start AirPlay" (dimmed until a receiver exists). */
+    private fun updateAirplayFooter(footer: android.widget.TextView) {
+        if (caster.casting) {
+            footer.text = "Stop AirPlay"; footer.setTextColor(0xFFFF453A.toInt()); footer.alpha = 1f
+            footer.setOnClickListener { caster.stop(); updateAirplayFooter(footer) }
+        } else {
+            footer.text = "Start AirPlay"; footer.setTextColor(0xFF0A84FF.toInt())
+            val dev = apSelected ?: apDevices.values.firstOrNull { it.isResolved }
+            footer.alpha = if (dev != null) 1f else 0.4f
+            footer.setOnClickListener {
+                val target = apSelected ?: apDevices.values.firstOrNull { it.isResolved } ?: return@setOnClickListener
+                apSelected = target
+                startAirplay(target, footer)
+            }
+        }
+    }
+
+    private fun startAirplay(device: AirPlayDevice, footer: android.widget.TextView) {
+        footer.text = "Connecting\u2026"; footer.setOnClickListener(null); footer.alpha = 1f
+        caster.start(device, currentCastJpeg()) { result ->
+            updateAirplayFooter(footer)
+            val msg = when (result) {
+                AirPlaySender.CastResult.OK -> "Showing on ${device.name}"
+                AirPlaySender.CastResult.NEEDS_PAIRING -> "${device.name} needs pairing \u2014 not supported yet"
+                AirPlaySender.CastResult.UNREACHABLE -> "Couldn\u2019t reach ${device.name} \u2014 make sure it\u2019s awake on this Wi\u2011Fi"
+                AirPlaySender.CastResult.FAILED -> "${device.name} didn\u2019t accept the photo"
+            }
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+            if (result == AirPlaySender.CastResult.OK) dismissMorph()
+        }
+    }
+
+    /** JPEG for the current slide to cast: the cached thumb for the shown photo (null when none yet). */
+    private fun currentCastJpeg(): ByteArray? {
+        val id = currentPhotoId ?: prefs.lastFrameId
+        if (id.isBlank()) return null
+        val f = ThumbStore.file(this, id)
+        return try { if (f.exists() && f.length() > 0L) f.readBytes() else null } catch (_: Throwable) { null }
     }
 
     private fun openGallery(albums: Boolean) {
@@ -1114,6 +1269,7 @@ class SlideshowActivity : AppCompatActivity() {
             applyInfo(items[0])   // caption comes from the primary photo
             prefs.lastFrameId = items[0].id   // Widgets screen uses the last shown photo as its backdrop
             currentPhotoId = items[0].id      // double-tap opens this exact photo in the Library
+            if (caster.casting) caster.send(currentCastJpeg())   // keep the AirPlay receiver on the live slide
             startActivityOverlay(items)
             if (topBarUp) applyChromeGlass(fade = true)
         }
