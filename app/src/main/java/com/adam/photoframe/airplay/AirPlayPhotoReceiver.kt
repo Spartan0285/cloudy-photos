@@ -112,17 +112,23 @@ internal class AirPlayPhotoReceiver(
             serviceName = displayName
             serviceType = SERVICE_TYPE
             setPort(port)
-            // Legacy AirPlay-1 TXT. Values chosen to present an un-paired, photo-capable receiver so
-            // iOS uses the plain PUT /photo path (see the class doc). Tunable in one place on-device.
+            // TXT chosen to make a modern iPhone LIST the frame in its AirPlay picker. Bug finding:
+            // a bare legacy record (features=0x2023, no pk/pi, srcvers 130.14) is found by Mac mDNS but
+            // HIDDEN by iOS's picker — iOS only lists AirPlay-2 receivers that advertise pk/pi + a rich
+            // features value. So we mirror UxPlay's proven-listed record (features=0x5A7FFFF7,0x1E,
+            // model=AppleTV3,2, srcvers=220.68) and publish pk (our Ed25519 pubkey) + pi (a UUID).
+            // NOTE: this likely steers iOS to the AirPlay-2 pair/fp handshake rather than legacy
+            // PUT /photo — see docs/airplay-research.md §9/§10; confirm the actual path via logcat.
             setAttr("deviceid", deviceId())
             setAttr("features", FEATURES)
             setAttr("model", MODEL)
             setAttr("srcvers", SRCVERS)
             setAttr("protovers", "1.0")
-            setAttr("flags", "0x4")      // status flags; 0x4 ~= "problem detecting hardware" cleared / ready
+            setAttr("flags", "0x4")      // status flags: ready
             setAttr("vv", "2")
             setAttr("pw", "false")       // no password → no digest-auth challenge
-            setAttr("rhd", "5.6.0.0")
+            setAttr("pi", pairingId())
+            setAttr("pk", publicKeyHex())
         }
         val rl = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
@@ -145,18 +151,30 @@ internal class AirPlayPhotoReceiver(
         try { setAttribute(key, value) } catch (t: Throwable) { Log.w(TAG, "txt $key: ${t.message}") }
     }
 
-    /** Stable MAC-format id derived from ANDROID_ID (AirPlay keys on this to track the receiver). */
-    private fun deviceId(): String {
-        val raw = try {
-            Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
-        } catch (_: Throwable) { null } ?: "cloudyframe0001"
-        val bytes = raw.toByteArray(Charsets.UTF_8)
-        // Fold into 6 bytes; set the locally-administered bit, clear multicast, for a valid unicast MAC.
-        val mac = ByteArray(6)
-        for (i in bytes.indices) mac[i % 6] = (mac[i % 6].toInt() xor bytes[i].toInt()).toByte()
-        mac[0] = ((mac[0].toInt() and 0xFE) or 0x02).toByte()
-        return mac.joinToString(":") { "%02X".format(it.toInt() and 0xFF) }
+    private fun deviceId(): String = localDeviceId(appContext)
+
+    // ---- Receiver identity (self-contained; its own prefs, independent of the sender's AirPlayStore) ----
+    private fun rxPrefs() = appContext.getSharedPreferences("airplay_rx", Context.MODE_PRIVATE)
+
+    /** Stable pairing UUID advertised as TXT `pi` (iOS expects one on an AirPlay-2 receiver). */
+    private fun pairingId(): String {
+        val p = rxPrefs()
+        return p.getString("pi", null) ?: java.util.UUID.randomUUID().toString().also {
+            p.edit().putString("pi", it).apply()
+        }
     }
+
+    /** This receiver's Ed25519 long-term key; its public half is advertised as TXT `pk`. */
+    private fun ed25519Seed(): ByteArray {
+        val p = rxPrefs()
+        p.getString("ltsk", null)?.let { return unhex(it) }
+        return Ed25519Util.newSeed().also { p.edit().putString("ltsk", hex(it)).apply() }
+    }
+
+    private fun publicKeyHex(): String = hex(Ed25519Util.publicKey(ed25519Seed()))
+    private fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    private fun unhex(s: String): ByteArray =
+        ByteArray(s.length / 2) { ((s[2 * it].digitToInt(16) shl 4) or s[2 * it + 1].digitToInt(16)).toByte() }
 
     // ---------------- Embedded HTTP server ----------------
 
@@ -300,7 +318,7 @@ internal class AirPlayPhotoReceiver(
         <plist version="1.0">
         <dict>
         <key>deviceid</key><string>${deviceId()}</string>
-        <key>features</key><integer>${FEATURES_INT}</integer>
+        <key>features</key><integer>$FEATURES_LOW</integer>
         <key>model</key><string>$MODEL</string>
         <key>protovers</key><string>1.0</string>
         <key>srcvers</key><string>$SRCVERS</string>
@@ -311,12 +329,16 @@ internal class AirPlayPhotoReceiver(
     private fun infoBplist(): ByteArray = try {
         BPlist.encode(linkedMapOf<Any?, Any?>(
             "deviceid" to deviceId(),
-            "features" to FEATURES_INT.toLong(),
+            "macAddress" to deviceId(),
+            "features" to FEATURES_64,
             "model" to MODEL,
             "protovers" to "1.0",
             "srcvers" to SRCVERS,
-            "statusFlags" to 4L,
-            "name" to "Cloudy Photos",
+            "statusFlags" to 68L,            // 0x44: ready + PIN-less (matches UxPlay's /info)
+            "name" to SERVICE_NAME,
+            "pi" to pairingId(),
+            "pk" to unhex(publicKeyHex()),   // raw 32-byte Ed25519 public key
+            "vv" to 2L,
         ))
     } catch (t: Throwable) { Log.w(TAG, "infoBplist: ${t.message}"); ByteArray(0) }
 
@@ -391,15 +413,31 @@ internal class AirPlayPhotoReceiver(
         private const val AIRPLAY_PORT = 7000
         private const val SOCKET_TIMEOUT_MS = 30_000
 
-        // ---- Legacy-receiver advertisement (the on-device tuning knobs; see class doc & §9) ----
-        // Present as an ancient AppleTV2,1 so modern iOS uses the un-paired PUT /photo path. The
-        // features bitfield advertises photo-ish legacy capability WITHOUT the FairPlay/AirPlay-2 bits
-        // that would trigger a pairing handshake: Video(0x1) Photo(0x2) Slideshow(0x20)
-        // PhotoCaching(0x2000) = 0x2023. If a device test shows iOS still demands pairing, this and
-        // MODEL/SRCVERS are where to experiment.
-        private const val FEATURES = "0x2023"
-        private const val FEATURES_INT = 0x2023
-        private const val MODEL = "AppleTV2,1"
-        private const val SRCVERS = "130.14"
+        /** Service instance name; also used by [AirPlayDiscovery] to filter the frame's own ad out. */
+        const val SERVICE_NAME = "Cloudy Photos"
+
+        // ---- Advertisement tuning knobs (see class doc & docs/airplay-research.md §9/§10) ----
+        // UxPlay's proven-listed AirPlay-2 record: a modern iPhone only shows receivers advertising a
+        // rich features value + pk/pi. features = 0x5A7FFFF7 (low) , 0x1E (high) as the two-word TXT.
+        private const val FEATURES = "0x5A7FFFF7,0x1E"
+        private const val FEATURES_LOW = 0x5A7FFFF7L
+        private const val FEATURES_HIGH = 0x1EL
+        private val FEATURES_64 = (FEATURES_HIGH shl 32) or FEATURES_LOW
+        private const val MODEL = "AppleTV3,2"
+        private const val SRCVERS = "220.68"
+
+        /** Stable MAC-format id derived from ANDROID_ID — AirPlay keys on this to track the receiver.
+         *  Public so the sender-side [AirPlayDiscovery] can recognise and hide the frame's own ad. */
+        fun localDeviceId(context: Context): String {
+            val raw = try {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+            } catch (_: Throwable) { null } ?: "cloudyframe0001"
+            val bytes = raw.toByteArray(Charsets.UTF_8)
+            // Fold into 6 bytes; set the locally-administered bit, clear multicast → a valid unicast MAC.
+            val mac = ByteArray(6)
+            for (i in bytes.indices) mac[i % 6] = (mac[i % 6].toInt() xor bytes[i].toInt()).toByte()
+            mac[0] = ((mac[0].toInt() and 0xFE) or 0x02).toByte()
+            return mac.joinToString(":") { "%02X".format(it.toInt() and 0xFF) }
+        }
     }
 }

@@ -327,3 +327,48 @@ frame doesn't appear in the picker or iOS demands pairing, these are the first t
 ### 9.5 Still out of scope (unchanged)
 Screen **mirroring**, **video** (`/play` streaming), and the **FairPlay + H.264-decode** path — the
 large native effort of §2/§5. Not started; no stubs beyond the loud-logged 403s above.
+
+---
+
+## 10. Device-test round 1 — two advertise bugs (fixed) + the visibility/pairing tension
+
+First round of Adam's on-device testing surfaced two mDNS issues, both now fixed:
+
+### 10.1 Bug — the frame listed itself as a cast target
+The frame's **sender** cast picker showed "Cloudy Photos": `NsdManager` reports a device's *own*
+`_airplay._tcp` advertisement back to its own discovery. **Fix** (`AirPlayDiscovery.kt`): skip any
+resolved service whose TXT `deviceid` equals this frame's own receiver id
+(`AirPlayPhotoReceiver.localDeviceId`, the single shared source of that id), with the receiver's
+instance name (`AirPlayPhotoReceiver.SERVICE_NAME`) as a backstop for when `NsdManager` drops our TXT.
+
+### 10.2 Bug — the iPhone picker didn't list the frame
+Mac `dns-sd` saw the frame, but iOS's picker hid it. **Root cause:** the first-cut *legacy* record
+(`features=0x2023`, no `pk`/`pi`, `srcvers=130.14`, `model=AppleTV2,1`) is enough for raw mDNS but
+**modern iOS only lists AirPlay-2 receivers** — ones advertising a rich `features` value **plus `pk`
+(a public key) and `pi` (a pairing UUID)**. **Fix** (`AirPlayPhotoReceiver.kt`): advertise UxPlay's
+proven-listed record — `features=0x5A7FFFF7,0x1E`, `model=AppleTV3,2`, `srcvers=220.68` — and publish
+`pk` (this receiver's own Ed25519 public key, stored in its own `airplay_rx` prefs, independent of the
+sender's `AirPlayStore`) + `pi` (a stable UUID). `/info` was likewise enriched (pk, pi, 64-bit
+features, `statusFlags=68`, name) so iOS doesn't bail after `GET /info`. Verified via `dns-sd -L` and
+`GET /info`; the picker listing itself still needs Adam's iPhone to confirm.
+
+### 10.3 The tension this exposes (the real crux)
+These two requirements pull against each other:
+- To **appear** in a modern iOS picker, the frame must advertise as an **AirPlay-2** device (pk/pi +
+  rich features).
+- But an AirPlay-2 advertisement very likely steers iOS to the **pair-setup / pair-verify / fp-setup**
+  handshake *instead of* the legacy `PUT /photo` — the simple photo path may be reachable only by
+  legacy devices that modern iOS no longer lists.
+
+So the likely outcome of the next iPhone test is: **frame now appears**, Adam taps it, and `logcat`
+shows iOS hitting `/pair-setup` (or `/fp-setup`) — which the receiver currently logs loudly and `403`s,
+so it will connect-then-drop. That is the expected, informative result, not a regression.
+
+**If so, the next phase (still pure Kotlin, no NDK) is to implement the receiver-side handshake:**
+HAP **pair-setup** (SRP-6a *server* role) + **pair-verify** (X25519 + Ed25519) + PlayFair **fp-setup**,
+then accept the photo inside the established session. The sender already has most primitives in
+`AirPlay2Crypto.kt` (TLV8, HKDF-SHA512, X25519, Ed25519, ChaCha20-Poly1305) and `BPlist.kt`; only a
+server-role SRP and the PlayFair static-key step would be new. `serezhka/java-airplay-lib` (MIT) is the
+reference for the server side.
+
+If instead `logcat` shows `GET /info` → `PUT /photo` (no pairing), we're already done — no further work.
