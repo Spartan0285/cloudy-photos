@@ -114,7 +114,7 @@ object MenuCard {
         val glassLayer = if (backdrop != null) ImageView(ctx) else null
         val card = FrameLayout(ctx).apply {
             background = GradientDrawable().apply {
-                setColor(if (light) 0xF2FFFFFF.toInt() else 0xF21F1F22.toInt()); cornerRadius = radius
+                setColor(if (light) 0xF2FFFFFF.toInt() else 0xF21C1C1E.toInt()); cornerRadius = radius  // kit card gray
                 setStroke(dp(1).coerceAtLeast(1), if (light) 0x1A000000 else 0x26FFFFFF)
             }
             clipToOutline = true

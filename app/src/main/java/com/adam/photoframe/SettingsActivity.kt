@@ -856,7 +856,7 @@ class SettingsActivity : AppCompatActivity() {
         val size = dp(154)
         val card = FrameLayout(this).apply {
             background = GradientDrawable().apply {
-                setColor(0xFF161618.toInt()); cornerRadius = dp(18).toFloat()
+                setColor(0xFF1C1C1E.toInt()); cornerRadius = dp(18).toFloat()   // kit card gray
                 setStroke(dp(1), 0xFF2C2C2E.toInt())
             }
             isClickable = true
