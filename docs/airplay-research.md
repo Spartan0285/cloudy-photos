@@ -416,3 +416,30 @@ either (a) **`PUT /photo`** → *done, photos work*, or (b) demand **`/fp-setup`
 larger step needing the reverse-engineered static-key blob), or (c) go to `SETUP`/mirroring. Which one
 is itself only answerable by implementing pairing and reading the next log. Recommended: build phase 1
 (pairing), retest, and branch on what iOS asks for next.
+
+### 11.1 Device-test round 3 — pairing WORKS; FairPlay is the next blocker
+Phase 1 shipped, Adam retested. The log shows pairing **fully succeeds** and iOS then demands FairPlay:
+
+```
+GET  /info                                      → ok
+POST /pair-setup   (32B)   → our Ed25519 pub    → ok
+POST /pair-verify  step1 (68B) → signed+sealed  → ok
+POST /pair-verify  step0 (68B) → client signature VERIFIED  → ok   (our crypto is correct)
+POST /fp-setup     (16B)   → 403 (ours)         → iPhone: "Unable to Connect"
+```
+
+So it is **branch (b)**: pairing is done and correct; the blocker is now **FairPlay `/fp-setup`**, not a
+handler bug. Two ways forward:
+
+- **Option A (cheap experiment first):** FairPlay is requested because our advertised `features`
+  (`0x5A7FFFF7,0x1E`) sets the FairPlay/auth bits (bit 2 VideoFairPlay 0x4, bit 12 FPSAPv2.5 0x1000,
+  bit 14 Authentication4 0x4000). Try clearing those bits while keeping pk/pi + the AirPlay-2 bits that
+  get it *listed*, and see whether iOS then skips `/fp-setup` and goes straight to `PUT /photo`. One-line
+  change + an iPhone retest. Low cost; may or may not keep it visible/working.
+- **Option B (robust):** implement **FairPlay `/fp-setup`** (PlayFair). It is a *deterministic* exchange,
+  not real DRM — two messages: a 16-byte request → fixed 142-byte reply (keyed by `req[14]` mode, 4
+  static blobs), then a 164-byte request → 32-byte reply (AES over the request + static keys). Pure
+  Kotlin, no NDK; port the static tables + logic from RPiPlay/UxPlay `lib/playfair` (**GPL-3.0** — fine
+  for this private, non-distributed gift, per §0). ~200–400 lines incl. the constant blobs. After it,
+  a further unknown remains: whether iOS then sends `PUT /photo` (done) or a `SETUP` with an `ekey` to
+  FairPlay-decrypt (the mirroring path). Recommend trying Option A first, then B if A fails.
