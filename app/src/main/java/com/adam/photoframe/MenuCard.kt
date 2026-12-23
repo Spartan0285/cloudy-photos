@@ -26,6 +26,47 @@ import androidx.core.content.res.ResourcesCompat
  */
 object MenuCard {
     /**
+     * Grow an already-built, already-measured [card] out of [anchor]'s footprint — the Frame's
+     * toolbar->card morph, for custom cards (the photo-info card, the AirPlay picker) that can't use
+     * [show]. Pins the card's top-right onto the anchor's top-right in the window, pivots there, scales
+     * up from the anchor's size over 280ms while the anchor fades. Call from the card's `post`.
+     * [card] must be a child of a MATCH_PARENT FrameLayout host.
+     */
+    fun growFromAnchor(card: View, anchor: View) {
+        val host = card.parent as? ViewGroup ?: return
+        val edge = (8 * card.resources.displayMetrics.density).toInt()
+        val al = IntArray(2); anchor.getLocationInWindow(al)
+        val hl = IntArray(2); host.getLocationInWindow(hl)
+        val cw = card.width.coerceAtLeast(1); val ch = card.height.coerceAtLeast(1)
+        (card.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.leftMargin = (al[0] - hl[0] + anchor.width - cw)
+                .coerceIn(edge, (host.width - cw - edge).coerceAtLeast(edge))
+            lp.topMargin = (al[1] - hl[1]).coerceAtLeast(edge)
+            card.layoutParams = lp
+        }
+        card.pivotX = cw.toFloat(); card.pivotY = 0f
+        card.scaleX = anchor.width.coerceAtLeast(1).toFloat() / cw
+        card.scaleY = anchor.height.coerceAtLeast(1).toFloat() / ch
+        card.alpha = 0f
+        card.animate().scaleX(1f).scaleY(1f).alpha(1f)
+            .setDuration(280).setInterpolator(DecelerateInterpolator(1.4f)).start()
+        anchor.animate().alpha(0f).setDuration(160).start()
+    }
+
+    /** Reverse [growFromAnchor]: shrink [card] back into [anchor]'s footprint, fade the anchor back in,
+     *  then run [onEnd] (typically remove the card/host). */
+    fun shrinkToAnchor(card: View, anchor: View, onEnd: () -> Unit) {
+        card.pivotX = card.width.coerceAtLeast(1).toFloat(); card.pivotY = 0f
+        anchor.animate().alpha(1f).setDuration(200).start()
+        card.animate()
+            .scaleX(anchor.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1))
+            .scaleY(anchor.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1))
+            .alpha(0f).setDuration(180).setInterpolator(DecelerateInterpolator(1.4f))
+            .withEndAction(onEnd).start()
+    }
+
+    /**
      * ONE menu check-row: `[check slot] [label]` on a `menu_row` press highlight, white 20sp regular.
      * The single definition of a menu row, shared by the browse-screen dropdowns ([show]) and the
      * Frame's live-glass choice morph (`SlideshowActivity.choiceRow`) so the two can never drift.

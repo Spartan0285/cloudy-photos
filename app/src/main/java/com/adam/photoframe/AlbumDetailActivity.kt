@@ -271,6 +271,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             val thumb: ImageView = v.findViewById(R.id.thumb)
             val dim: View = v.findViewById(R.id.dim)
             val hiddenIcon: ImageView = v.findViewById(R.id.hiddenIcon)
+            val videoBadge: ImageView = v.findViewById(R.id.videoBadge)
             val check: ImageView = v.findViewById(R.id.check)
         }
 
@@ -287,6 +288,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             h.hiddenIcon.visibility = if (hidden && !selectMode) View.VISIBLE else View.GONE
             h.check.visibility = if (selectMode) View.VISIBLE else View.GONE
             h.check.setImageResource(if (isSel) R.drawable.ic_check_circle else R.drawable.ic_circle_empty)
+            h.videoBadge.visibility = if (p.isVideo && !selectMode) View.VISIBLE else View.GONE   // play glyph on clips
             h.dim.visibility = if ((hidden && !selectMode) || (selectMode && isSel)) View.VISIBLE else View.GONE
             h.v.setOnClickListener {
                 if (selectMode) toggleSel(position) else openViewer(position, h.thumb)
@@ -552,30 +554,15 @@ class AlbumDetailActivity : AppCompatActivity() {
         val cap = b.viewerActions
         card.visibility = View.VISIBLE
         card.alpha = 0f
-        // Grow out of the unified toolbar: scale up from the capsule's footprint, pivoting top-right so
-        // it unfolds from under the i/hide buttons — the same motion as the Frame's Wi-Fi dropdown.
-        card.post {
-            card.pivotX = card.width.toFloat(); card.pivotY = 0f
-            card.scaleX = cap.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1)
-            card.scaleY = cap.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1)
-            card.animate().scaleX(1f).scaleY(1f).alpha(1f)
-                .setDuration(280).setInterpolator(android.view.animation.DecelerateInterpolator(1.4f)).start()
-            cap.animate().alpha(0f).setDuration(160).start()
-        }
+        // Grow out of the unified toolbar capsule — the same morph as the Frame's Wi-Fi dropdown.
+        card.post { MenuCard.growFromAnchor(card, cap) }
     }
 
     private fun hideInfoCard() {
         val card = b.viewerInfoCard
         if (card.visibility != View.VISIBLE) return
         b.viewerInfoScrim.visibility = View.GONE
-        val cap = b.viewerActions
-        card.pivotX = card.width.toFloat(); card.pivotY = 0f
-        card.animate()
-            .scaleX(cap.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1))
-            .scaleY(cap.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1))
-            .alpha(0f).setDuration(180).setInterpolator(zoomEase)
-            .withEndAction { card.visibility = View.GONE }.start()
-        cap.animate().alpha(1f).setDuration(200).start()
+        MenuCard.shrinkToAnchor(card, b.viewerActions) { card.visibility = View.GONE }
     }
 
     private fun buildInfoCard(p: Photo) {

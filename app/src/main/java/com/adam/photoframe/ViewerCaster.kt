@@ -42,6 +42,7 @@ class ViewerCaster(
     private val cast = CastController(act, root)
     private var pump: Job? = null
     private var picker: View? = null
+    private var pickerCard: View? = null
 
     val casting: Boolean get() = cast.casting
 
@@ -134,6 +135,7 @@ class ViewerCaster(
             }
             elevation = dp(18).toFloat(); clipToOutline = true
             isClickable = true   // taps inside the card don't fall through to the scrim
+            alpha = 0f           // hidden until growFromAnchor positions it (no top-left flash)
         }
         card.addView(android.widget.TextView(act).apply {
             text = "AirPlay"; setTextColor(0x99FFFFFF.toInt())
@@ -154,30 +156,26 @@ class ViewerCaster(
                     showOverlay = false)
             })
         }
-        val lp = FrameLayout.LayoutParams(dp(300), WRAP).apply {
-            gravity = Gravity.TOP or Gravity.END; marginEnd = dp(12); topMargin = dp(64)
-        }
-        scrim.addView(card, lp)
+        scrim.addView(card, FrameLayout.LayoutParams(dp(300), WRAP).apply { gravity = Gravity.TOP or Gravity.START })
         root.addView(scrim)
-        picker = scrim
-        // Anchor the card just under the AirPlay button, growing from its top-right corner.
-        root.post {
-            val a = IntArray(2); airplayBtn.getLocationInWindow(a)
-            val r = IntArray(2); root.getLocationInWindow(r)
-            lp.topMargin = (a[1] - r[1]) + airplayBtn.height + dp(6)
-            card.layoutParams = lp
-            card.pivotX = card.width.toFloat(); card.pivotY = 0f
-            card.scaleX = 0.9f; card.scaleY = 0.9f; card.alpha = 0f
-            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(160).start()
-        }
+        picker = scrim; pickerCard = card
+        // Grow the card out of the toolbar capsule's footprint — the Frame's toolbar->card morph.
+        val anchor = (airplayBtn.parent as? View) ?: airplayBtn
+        card.post { MenuCard.growFromAnchor(card, anchor) }
         cast.startDiscovery { render() }
         render()
     }
 
     private fun dismissPicker() {
         if (!cast.casting) cast.stopDiscovery()
-        picker?.let { root.removeView(it) }
-        picker = null
+        val scrim = picker; val card = pickerCard
+        picker = null; pickerCard = null
+        if (scrim == null) return
+        val anchor = (airplayBtn.parent as? View) ?: airplayBtn
+        if (card != null) {
+            scrim.isClickable = false   // no second dismiss mid-animation
+            MenuCard.shrinkToAnchor(card, anchor) { root.removeView(scrim) }
+        } else root.removeView(scrim)
     }
 
     private fun statusRow(text: String) = android.widget.TextView(act).apply {
