@@ -2,6 +2,7 @@ package com.adam.photoframe
 
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Outline
@@ -37,7 +38,10 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import coil.load
 import com.adam.photoframe.databinding.ActivityGalleryBinding
+import com.adam.photoframe.airplay.AirPlayDevice
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -294,6 +298,7 @@ class GalleryActivity : AppCompatActivity() {
         seekHandler.removeCallbacks(seekTick)
         viewerPlayer?.release()
         viewerPlayer = null
+        castVideoPump?.cancel(); cast.stop(); cast.stopDiscovery()
     }
 
     override fun onBackPressed() {
@@ -719,6 +724,10 @@ class GalleryActivity : AppCompatActivity() {
 
     private lateinit var viewerAdapter: ViewerAdapter
 
+    // ---- AirPlay: browse-and-cast from the viewer (the TV follows what you're viewing; no cover) ----
+    private val cast by lazy { CastController(this, b.root) }
+    private var castVideoPump: kotlinx.coroutines.Job? = null
+
     // ---- Video playback in the viewer (shared ExoPlayer attached to the current video page) ----
     private var viewerPlayer: ExoPlayer? = null
     private var currentVideoVH: ViewerAdapter.VH? = null
@@ -835,12 +844,17 @@ class GalleryActivity : AppCompatActivity() {
         }
         b.viewerInfo.setOnClickListener { toggleInfoCard() }
         b.viewerInfoScrim.setOnClickListener { hideInfoCard() }
+        b.viewerAirplay.setOnClickListener {
+            if (cast.casting) { cast.stop(); castVideoPump?.cancel(); updateCastButton() }
+            else showCastPicker()
+        }
+        updateCastButton()
         b.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 hideInfoCard()   // the card is about the photo we're leaving
                 updateViewerChrome(); idle.reset()
                 // Views may not be laid out yet right after setCurrentItem; post so the VH exists.
-                b.pager.post { syncVideoForPage(position) }
+                b.pager.post { syncVideoForPage(position); castCurrentPage() }
             }
         })
     }
@@ -989,6 +1003,101 @@ class GalleryActivity : AppCompatActivity() {
         return vh.img.drawable
     }
 
+    // ---------------- AirPlay: browse-and-cast (the TV follows the current photo/video; no cover) ----------------
+
+    private fun updateCastButton() {
+        b.viewerAirplay.imageTintList = ColorStateList.valueOf(if (cast.casting) 0xFF0091FF.toInt() else Color.WHITE)
+    }
+
+    private fun currentViewerBitmap(): Bitmap? =
+        (currentViewerImage() as? android.graphics.drawable.BitmapDrawable)?.bitmap
+
+    private fun currentViewerJpeg(): ByteArray? {
+        val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return null
+        val f = ThumbStore.file(this, p.id)
+        return try { if (f.exists() && f.length() > 0) f.readBytes() else null } catch (_: Throwable) { null }
+    }
+
+    /** Push the current page to the TV: a photo bitmap, or (for a video) start the frame pump. */
+    private fun castCurrentPage() {
+        if (!cast.casting) return
+        castVideoPump?.cancel()
+        val p = visiblePhotos.getOrNull(b.pager.currentItem)
+        cast.endVideo()
+        if (p != null && p.isVideo) {
+            val texture = currentVideoVH?.playerView?.videoSurfaceView as? android.view.TextureView
+            if (texture != null) castVideoPump = lifecycleScope.launch(Dispatchers.Default) {
+                while (isActive && cast.casting) {
+                    try {
+                        val tw = texture.width; val th = texture.height
+                        if (texture.isAvailable && tw > 0 && th > 0) {
+                            val s = 720f / maxOf(tw, th)
+                            val capb = texture.getBitmap(maxOf(2, (tw * s).toInt()), maxOf(2, (th * s).toInt()))
+                            if (capb != null) { cast.sendVideoFrame(capb); capb.recycle() }
+                        }
+                    } catch (_: Throwable) {}
+                    delay(90)
+                }
+            }
+        } else {
+            cast.sendPhoto(currentViewerBitmap(), null)
+        }
+    }
+
+    private fun stopCasting() {
+        cast.stop(); castVideoPump?.cancel(); cast.stopDiscovery(); updateCastButton()
+    }
+
+    /** Simple receiver picker (AlertDialog list) — the viewer has no morph chrome. Browse-and-cast:
+     *  on connect the dialog closes and the TV follows the current page; no dark cover. */
+    private fun showCastPicker() {
+        val list = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("AirPlay")
+            .setView(android.widget.ScrollView(this).apply { addView(list) })
+            .setNegativeButton("Done", null)
+            .create()
+        fun render() {
+            list.removeAllViews()
+            if (cast.devices.isEmpty()) list.addView(castStatusRow("Searching for receivers\u2026"))
+            else for (d in cast.devices.values) list.addView(castDeviceRow(d) {
+                if (cast.casting && cast.castingName == d.name) { stopCasting(); render() }
+                else cast.connect(d, currentViewerJpeg(), prefs.slideSeconds,
+                    onState = { render() },
+                    onConnected = { updateCastButton(); castCurrentPage(); dialog.dismiss() },
+                    onFailed = { android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_SHORT).show(); render() },
+                    showOverlay = false)
+            })
+        }
+        cast.startDiscovery { render() }
+        render()
+        dialog.setOnDismissListener { cast.stopDiscovery() }
+        dialog.show()
+    }
+
+    private fun castStatusRow(text: String) = android.widget.TextView(this).apply {
+        this.text = text; setTextColor(0xB3FFFFFF.toInt()); setPadding(dp(16), dp(14), dp(16), dp(14))
+    }
+
+    private fun castDeviceRow(d: AirPlayDevice, onTap: () -> Unit): View {
+        val casting = cast.casting && cast.castingName == d.name
+        val connecting = cast.connecting == d.name
+        return android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14)); isEnabled = d.isResolved
+            addView(ImageView(this@GalleryActivity).apply {
+                setImageResource(R.drawable.ic_airplay)
+                imageTintList = ColorStateList.valueOf(if (casting) 0xFF0091FF.toInt() else Color.WHITE)
+            }, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(android.widget.TextView(this@GalleryActivity).apply {
+                text = if (connecting) "${d.name}\u2026" else d.name
+                setTextColor(if (casting) 0xFF0091FF.toInt() else Color.WHITE)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f)
+            }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+            if (d.isResolved) setOnClickListener { onTap() }
+        }
+    }
+
     /** Apple-style mask-reveal zoom between a square grid [thumb] and the photo's [fit] rect (both in
      *  root coords). A clipping container is the animating MASK (square → photo-aspect); the photo
      *  inside is shown at its true proportions the whole time (FIT_XY into an aspect-correct view) and
@@ -1075,6 +1184,7 @@ class GalleryActivity : AppCompatActivity() {
     private fun closeViewer() {
         hideInfoCard()
         detachVideo()
+        if (cast.casting) stopCasting()   // leaving the browse context ends the cast
         // Launched straight into the viewer from a Frame double-tap: closing returns to the slideshow
         // (the quick "see it → hide it → back to the frame" loop), rather than revealing the Library.
         if (directToViewer) { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0); return }
@@ -1116,11 +1226,10 @@ class GalleryActivity : AppCompatActivity() {
                 setOnClickListener { toggleViewerBars() }
             }
             // Video surface, overlaid on the poster image; attached to the shared player only while
-            // this page is the current one. No built-in controls — we use our own glass pill.
-            val playerView = PlayerView(ctx).apply {
+            // this page is the current one. No built-in controls — we use our own glass pill. Inflated
+            // (not new PlayerView(ctx)) so it's a texture_view, which AirPlay can capture via getBitmap().
+            val playerView = (LayoutInflater.from(ctx).inflate(R.layout.viewer_video, parent, false) as PlayerView).apply {
                 layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setBackgroundColor(Color.BLACK)
                 setShutterBackgroundColor(Color.TRANSPARENT)   // let the poster show until first frame
                 visibility = View.GONE

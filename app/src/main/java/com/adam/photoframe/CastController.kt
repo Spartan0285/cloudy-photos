@@ -69,13 +69,17 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
      * fires once the cast is live (the host then pushes its current content); [onFailed] carries a message.
      */
     fun connect(device: AirPlayDevice, firstJpeg: ByteArray?, slideSeconds: Int,
-                onState: () -> Unit, onConnected: () -> Unit, onFailed: (String) -> Unit) {
+                onState: () -> Unit, onConnected: () -> Unit, onFailed: (String) -> Unit,
+                showOverlay: Boolean = true) {
+        this.showOverlay = showOverlay
         val id = device.txt["deviceid"] ?: device.name
         if (AirPlayStore.pairing(act, id) == null) beginPairing(device, id, slideSeconds, onState, onConnected, onFailed)
         else startCast(device, firstJpeg, slideSeconds, onState, onConnected) {
             beginPairing(device, id, slideSeconds, onState, onConnected, onFailed)   // stale creds → re-pair
         }
     }
+
+    private var showOverlay = true   // slideshow shows the dark cover; the Library viewer casts in place
 
     fun stop() { caster.stop(); setOverlay(false) }
 
@@ -85,7 +89,7 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
         caster.start(device, firstJpeg, slideSeconds) { result ->
             connecting = null
             when (result) {
-                AirPlay2Caster.Result.OK -> { setOverlay(true, device.name); onState(); onConnected() }
+                AirPlay2Caster.Result.OK -> { if (showOverlay) setOverlay(true, device.name); onState(); onConnected() }
                 AirPlay2Caster.Result.NEEDS_PAIRING -> onNeedsPairing()
                 AirPlay2Caster.Result.UNREACHABLE -> {
                     onState(); onFailedMsg("Couldn\u2019t reach ${device.name} \u2014 make sure it\u2019s awake on this Wi\u2011Fi") }
