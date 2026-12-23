@@ -302,7 +302,8 @@ class GalleryActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
-        if (b.viewer.visibility == View.VISIBLE) closeViewer()
+        if (castPicker != null) dismissCastPicker()
+        else if (b.viewer.visibility == View.VISIBLE) closeViewer()
         else { @Suppress("DEPRECATION") super.onBackPressed(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
     }
 
@@ -727,6 +728,7 @@ class GalleryActivity : AppCompatActivity() {
     // ---- AirPlay: browse-and-cast from the viewer (the TV follows what you're viewing; no cover) ----
     private val cast by lazy { CastController(this, b.root) }
     private var castVideoPump: kotlinx.coroutines.Job? = null
+    private var castPicker: View? = null
 
     // ---- Video playback in the viewer (shared ExoPlayer attached to the current video page) ----
     private var viewerPlayer: ExoPlayer? = null
@@ -845,8 +847,8 @@ class GalleryActivity : AppCompatActivity() {
         b.viewerInfo.setOnClickListener { toggleInfoCard() }
         b.viewerInfoScrim.setOnClickListener { hideInfoCard() }
         b.viewerAirplay.setOnClickListener {
-            if (cast.casting) { cast.stop(); castVideoPump?.cancel(); updateCastButton() }
-            else showCastPicker()
+            if (cast.casting) stopCasting()
+            else showCastPicker()   // toggles: a second tap dismisses the dropdown
         }
         updateCastButton()
         b.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
@@ -1045,34 +1047,72 @@ class GalleryActivity : AppCompatActivity() {
     }
 
     private fun stopCasting() {
-        cast.stop(); castVideoPump?.cancel(); cast.stopDiscovery(); updateCastButton()
+        cast.stop(); castVideoPump?.cancel(); cast.stopDiscovery(); updateCastButton(); dismissCastPicker()
     }
 
-    /** Simple receiver picker (AlertDialog list) — the viewer has no morph chrome. Browse-and-cast:
-     *  on connect the dialog closes and the TV follows the current page; no dark cover. */
+    /** Dark liquid-glass receiver dropdown anchored under the AirPlay button (no Android dialog).
+     *  Browse-and-cast: on connect it closes and the TV follows the current page; no dark cover. */
     private fun showCastPicker() {
-        val list = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
-        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("AirPlay")
-            .setView(android.widget.ScrollView(this).apply { addView(list) })
-            .setNegativeButton("Done", null)
-            .create()
+        if (castPicker != null) { dismissCastPicker(); return }
+        val root = b.root
+        val scrim = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            isClickable = true; isFocusable = true
+            setOnClickListener { dismissCastPicker() }
+        }
+        val card = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(8), dp(10), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat(); setColor(0xF21C1C1E.toInt()); setStroke(dp(1), 0x26FFFFFF)
+            }
+            elevation = dp(18).toFloat(); clipToOutline = true
+            isClickable = true   // taps inside the card don't fall through to the scrim
+        }
+        card.addView(android.widget.TextView(this).apply {
+            text = "AirPlay"; setTextColor(0x99FFFFFF.toInt())
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(14), dp(2), dp(14), dp(8)); letterSpacing = 0.02f
+        })
+        val listHolder = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        card.addView(listHolder)
         fun render() {
-            list.removeAllViews()
-            if (cast.devices.isEmpty()) list.addView(castStatusRow("Searching for receivers\u2026"))
-            else for (d in cast.devices.values) list.addView(castDeviceRow(d) {
-                if (cast.casting && cast.castingName == d.name) { stopCasting(); render() }
+            listHolder.removeAllViews()
+            if (cast.devices.isEmpty()) listHolder.addView(castStatusRow("Searching for receivers\u2026"))
+            else for (d in cast.devices.values) listHolder.addView(castDeviceRow(d) {
+                if (cast.casting && cast.castingName == d.name) { stopCasting(); dismissCastPicker() }
                 else cast.connect(d, currentViewerJpeg(), prefs.slideSeconds,
                     onState = { render() },
-                    onConnected = { updateCastButton(); castCurrentPage(); dialog.dismiss() },
+                    onConnected = { updateCastButton(); castCurrentPage(); dismissCastPicker() },
                     onFailed = { android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_SHORT).show(); render() },
                     showOverlay = false)
             })
         }
+        val lp = FrameLayout.LayoutParams(dp(300), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.TOP or Gravity.END; marginEnd = dp(12); topMargin = dp(64)
+        }
+        scrim.addView(card, lp)
+        root.addView(scrim)
+        castPicker = scrim
+        // Anchor the card just under the AirPlay button, growing from its top-right corner.
+        root.post {
+            val a = IntArray(2); b.viewerAirplay.getLocationInWindow(a)
+            val r = IntArray(2); root.getLocationInWindow(r)
+            lp.topMargin = (a[1] - r[1]) + b.viewerAirplay.height + dp(6)
+            card.layoutParams = lp
+            card.pivotX = card.width.toFloat(); card.pivotY = 0f
+            card.scaleX = 0.9f; card.scaleY = 0.9f; card.alpha = 0f
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(160).start()
+        }
         cast.startDiscovery { render() }
         render()
-        dialog.setOnDismissListener { cast.stopDiscovery() }
-        dialog.show()
+    }
+
+    private fun dismissCastPicker() {
+        if (!cast.casting) cast.stopDiscovery()
+        castPicker?.let { b.root.removeView(it) }
+        castPicker = null
     }
 
     private fun castStatusRow(text: String) = android.widget.TextView(this).apply {
@@ -1184,6 +1224,7 @@ class GalleryActivity : AppCompatActivity() {
     private fun closeViewer() {
         hideInfoCard()
         detachVideo()
+        dismissCastPicker()
         if (cast.casting) stopCasting()   // leaving the browse context ends the cast
         // Launched straight into the viewer from a Frame double-tap: closing returns to the slideshow
         // (the quick "see it → hide it → back to the frame" loop), rather than revealing the Library.
