@@ -62,15 +62,15 @@
                 <TextView
                     android:id="@+id/selectBtn"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    android:layout_height="44dp"
                     android:layout_marginStart="12dp"
-                    android:paddingHorizontal="16dp"
-                    android:paddingVertical="10dp"
+                    android:gravity="center"
+                    android:paddingHorizontal="18dp"
                     android:background="@drawable/circle_glass"
                     android:text="Select"
                     android:textColor="#FFFFFF"
                     android:textSize="16sp"
-                    android:fontFamily="@font/sf_pro_text_semibold" />
+                    android:fontFamily="@font/sf_pro_text_regular" />
             </LinearLayout>
         </FrameLayout>
 
@@ -115,41 +115,44 @@
             android:scrollbars="none" />
     </LinearLayout>
 
-    <!-- selection action bar -->
+    <!-- selection action bar: a centered floating liquid-glass capsule (glass applied in code),
+         sitting where the Years/Months/All switcher sits. -->
     <LinearLayout
         android:id="@+id/selBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
+        android:layout_width="wrap_content"
+        android:layout_height="52dp"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="30dp"
         android:orientation="horizontal"
-        android:background="@drawable/selbar_bg"
-        android:paddingStart="20dp"
-        android:paddingEnd="20dp"
-        android:paddingTop="16dp"
-        android:paddingBottom="22dp"
         android:gravity="center_vertical"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/hideSelected"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="wrap_content"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
             android:gravity="center"
+            android:paddingHorizontal="22dp"
             android:text="Hide from Frame"
             android:textColor="#0A84FF"
-            android:textSize="17sp"
+            android:textSize="16sp"
             android:fontFamily="@font/sf_pro_text_semibold" />
+
+        <View
+            android:id="@+id/selDivider"
+            android:layout_width="1dp"
+            android:layout_height="22dp"
+            android:background="#33FFFFFF" />
 
         <TextView
             android:id="@+id/showSelected"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="wrap_content"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
             android:gravity="center"
+            android:paddingHorizontal="22dp"
             android:text="Show on Frame"
             android:textColor="#0A84FF"
-            android:textSize="17sp"
+            android:textSize="16sp"
             android:fontFamily="@font/sf_pro_text_semibold" />
     </LinearLayout>
 

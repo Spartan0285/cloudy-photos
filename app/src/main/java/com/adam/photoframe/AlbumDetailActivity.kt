@@ -133,6 +133,11 @@ class AlbumDetailActivity : AppCompatActivity() {
         b.filterMoreBar.light = light
         Glass.glassPill(b.selectBtn, light)
         b.selectBtn.setTextColor(Theme.icon(light))
+        // Floating glass capsule for the Hide/Show selection actions (centered, bottom).
+        b.selBar.background = Glass.capsule(dp(26).toFloat(), light)
+        b.selDivider.setBackgroundColor(if (light) 0x1F000000 else 0x33FFFFFF)
+        val actionBlue = if (light) 0xFF007AFF.toInt() else 0xFF0A84FF.toInt()
+        b.hideSelected.setTextColor(actionBlue); b.showSelected.setTextColor(actionBlue)
         b.back.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
         b.moreBtn.setOnClickListener { showMore() }
         b.filterChip.setOnClickListener { showFilterMenu() }
@@ -290,20 +295,69 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun toggleSelectMode() { if (selectMode) exitSelectMode() else enterSelectMode() }
 
+    /** Natural width of the "Select" pill, captured once so the morph can return to it. */
+    private var selectPillWidth = 0
+
     private fun enterSelectMode() {
         selectMode = true
         selected.clear()
-        b.selectBtn.text = "Done"
-        b.selBar.visibility = View.VISIBLE
+        morphSelectBtn(toClose = true)
+        showSelBar(true)
         gridAdapter.notifyDataSetChanged()
     }
 
     private fun exitSelectMode() {
         selectMode = false
         selected.clear()
-        b.selectBtn.text = "Select"
-        b.selBar.visibility = View.GONE
+        morphSelectBtn(toClose = false)
+        showSelBar(false)
         gridAdapter.notifyDataSetChanged()
+    }
+
+    /** Morph the Select pill ⇄ a round ✕ button: entering, it shrinks from the right into a 44dp
+     *  circle; the filter/more toolbar to its left slides right to keep even spacing (automatic,
+     *  since both sit in an end-anchored row). Exiting reverses it. */
+    private fun morphSelectBtn(toClose: Boolean) {
+        val btn = b.selectBtn
+        if (selectPillWidth == 0) {
+            selectPillWidth = btn.width.takeIf { it > 0 }
+                ?: run { btn.measure(0, 0); btn.measuredWidth }
+        }
+        val from = btn.width.takeIf { it > 0 } ?: selectPillWidth
+        val to = if (toClose) dp(44) else selectPillWidth
+        if (toClose) {
+            btn.text = "\u2715"; btn.typeface = tfSemi; btn.setPadding(0, 0, 0, 0)
+        } else {
+            btn.text = "Select"; btn.typeface = tfReg; btn.setPadding(dp(18), 0, dp(18), 0)
+        }
+        android.animation.ValueAnimator.ofInt(from, to).apply {
+            duration = 260
+            interpolator = zoomEase
+            addUpdateListener { va ->
+                btn.layoutParams = btn.layoutParams.apply { width = va.animatedValue as Int }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: Animator) {
+                    if (!toClose) btn.layoutParams = btn.layoutParams.apply {
+                        width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    /** Fade + lift the selection capsule in and out. */
+    private fun showSelBar(show: Boolean) {
+        val bar = b.selBar
+        if (show) {
+            bar.visibility = View.VISIBLE
+            bar.alpha = 0f; bar.translationY = dp(16).toFloat()
+            bar.animate().alpha(1f).translationY(0f).setDuration(220).start()
+        } else {
+            bar.animate().alpha(0f).translationY(dp(16).toFloat()).setDuration(160)
+                .withEndAction { bar.visibility = View.GONE }.start()
+        }
     }
 
     private fun toggleSel(pos: Int) {
