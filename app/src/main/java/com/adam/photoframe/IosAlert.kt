@@ -53,7 +53,7 @@ object IosAlert {
 
         val labelColor = Theme.label(light)
         val subtleColor = Theme.subtle(light)
-        val blue = if (light) 0xFF007AFF.toInt() else 0xFF0A84FF.toInt()
+        val blue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
         val separator = if (light) 0x26000000 else 0x33FFFFFF
 
         val dialog = Dialog(context)

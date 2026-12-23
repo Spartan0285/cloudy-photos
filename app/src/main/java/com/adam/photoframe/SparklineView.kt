@@ -15,7 +15,7 @@ class SparklineView @JvmOverloads constructor(context: Context, attrs: Attribute
     : View(context, attrs) {
 
     private var points: List<Float> = emptyList()
-    private var lineColor = 0xFF0A84FF.toInt()
+    private var lineColor = 0xFF0091FF.toInt()
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 4f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND

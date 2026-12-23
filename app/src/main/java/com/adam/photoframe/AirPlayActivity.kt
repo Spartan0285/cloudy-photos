@@ -75,7 +75,7 @@ class AirPlayActivity : AppCompatActivity() {
     private val LABEL get() = Theme.label(light)
     private val VALUE get() = Theme.subtle(light)
     private val DIVIDER get() = if (light) 0xFFC6C6C8.toInt() else 0xFF38383A.toInt()
-    private val BLUE get() = if (light) 0xFF007AFF.toInt() else 0xFF0A84FF.toInt()
+    private val BLUE get() = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -151,7 +151,7 @@ class AirPlayActivity : AppCompatActivity() {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); includeFontPadding = false
         letterSpacing = 0.04f
         setPadding(dp(8), dp(3), dp(8), dp(3))
-        background = GradientDrawable().apply { setColor(0xFFFF9500.toInt()); cornerRadius = dp(7).toFloat() }
+        background = GradientDrawable().apply { setColor(0xFFFF8D28.toInt()); cornerRadius = dp(7).toFloat() }
     }
 
     private fun closePill() = TextView(this).apply {
@@ -261,7 +261,7 @@ class AirPlayActivity : AppCompatActivity() {
     private fun setStatus(text: String?, error: Boolean = false) {
         if (text == null) { statusText.visibility = View.GONE; return }
         statusText.text = text
-        statusText.setTextColor(if (error) (if (light) 0xFFFF3B30.toInt() else 0xFFFF453A.toInt()) else VALUE)
+        statusText.setTextColor(if (error) (if (light) 0xFFFF383C.toInt() else 0xFFFF383C.toInt()) else VALUE)
         statusText.visibility = View.VISIBLE
     }
 

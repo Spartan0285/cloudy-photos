@@ -26,7 +26,7 @@ class AnalogClockView(context: Context) : View(context) {
     private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val handPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val secPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFF9500.toInt(); strokeCap = Paint.Cap.ROUND   // iOS orange
+        color = 0xFFFF8D28.toInt(); strokeCap = Paint.Cap.ROUND   // iOS orange
     }
     private val hubPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

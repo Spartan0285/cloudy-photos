@@ -201,7 +201,7 @@ class WidgetsActivity : AppCompatActivity() {
         // chrome. It morphs into a blue check circle in edit mode (see animateEdit).
         editGlass = ImageView(this)
         blueFill = View(this).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xF00A84FF.toInt()) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xF00091FF.toInt()) }
             alpha = 0f
         }
         editButton = TextView(this).apply {
@@ -409,7 +409,7 @@ class WidgetsActivity : AppCompatActivity() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
         val cal = Calendar.getInstance()
         val monthH = dp(42)
-        col.addView(tv(21f, 0xFFFF453A.toInt(), bold, java.text.SimpleDateFormat("MMMM", Locale.US).format(cal.time).uppercase(Locale.US)).apply {
+        col.addView(tv(21f, 0xFFFF383C.toInt(), bold, java.text.SimpleDateFormat("MMMM", Locale.US).format(cal.time).uppercase(Locale.US)).apply {
             gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, monthH).apply { marginStart = dp(11) })
 
@@ -452,7 +452,7 @@ class WidgetsActivity : AppCompatActivity() {
         if (!today) return t
         val wrap = FrameLayout(this)
         wrap.addView(View(this).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFFF453A.toInt()) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFFF383C.toInt()) }
         }, FrameLayout.LayoutParams(dp(35), dp(35), Gravity.CENTER))
         wrap.addView(t, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         return wrap
@@ -702,7 +702,7 @@ class WidgetsActivity : AppCompatActivity() {
                 setPadding(dp(40), dp(17), dp(40), dp(17))
             }, FrameLayout.LayoutParams(MP, WC))
             if (i == selected) row.addView(TextView(this).apply {
-                text = "\u2713"; setTextColor(0xFF0A84FF.toInt()); typeface = semi
+                text = "\u2713"; setTextColor(0xFF0091FF.toInt()); typeface = semi
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             }, FrameLayout.LayoutParams(WC, WC, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(18) })
             group.addView(row, LinearLayout.LayoutParams(MP, WC))
@@ -710,7 +710,7 @@ class WidgetsActivity : AppCompatActivity() {
         }
         outer.addView(group, LinearLayout.LayoutParams(MP, WC))
         outer.addView(TextView(this).apply {
-            text = "Cancel"; setTextColor(0xFF0A84FF.toInt()); typeface = bold
+            text = "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = bold
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f); gravity = Gravity.CENTER
             setPadding(0, dp(17), 0, dp(17)); isClickable = true
             background = GradientDrawable().apply { cornerRadius = dpf(16f); setColor(0xF22C2C2E.toInt()) }
@@ -742,7 +742,7 @@ class WidgetsActivity : AppCompatActivity() {
         }
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         nav.addView(TextView(this).apply {
-            text = "Cancel"; setTextColor(0xFF0A84FF.toInt()); typeface = regular
+            text = "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = regular
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
             setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(WC, WC))
@@ -751,7 +751,7 @@ class WidgetsActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(0, WC, 1f))
         nav.addView(TextView(this).apply {
-            text = saveLabel; setTextColor(0xFF0A84FF.toInt()); typeface = bold
+            text = saveLabel; setTextColor(0xFF0091FF.toInt()); typeface = bold
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
             setOnClickListener { dialog.dismiss(); onSave(field.text.toString().trim()) }
         }, LinearLayout.LayoutParams(WC, WC))

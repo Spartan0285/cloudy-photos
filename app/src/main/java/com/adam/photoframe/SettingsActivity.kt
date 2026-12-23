@@ -57,7 +57,7 @@ class SettingsActivity : AppCompatActivity() {
     // Accents from the iOS-27 kit tokens (--ios-blue / --ios-red / --ios-green).
     private val BLUE get() = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
     private val GREEN = 0xFF34C759.toInt()
-    private val RED get() = if (light) 0xFFFF383C.toInt() else 0xFFFF453A.toInt()
+    private val RED get() = if (light) 0xFFFF383C.toInt() else 0xFFFF383C.toInt()
 
     private lateinit var tfReg: Typeface
     private lateinit var tfMed: Typeface
@@ -659,7 +659,7 @@ class SettingsActivity : AppCompatActivity() {
             text = "BETA"; setTextColor(Color.WHITE); typeface = tfSemi
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); includeFontPadding = false
             letterSpacing = 0.04f; setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = GradientDrawable().apply { setColor(0xFFFF9500.toInt()); cornerRadius = dp(7).toFloat() }
+            background = GradientDrawable().apply { setColor(0xFFFF8D28.toInt()); cornerRadius = dp(7).toFloat() }
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
             marginStart = dp(10); gravity = Gravity.CENTER_VERTICAL
         })

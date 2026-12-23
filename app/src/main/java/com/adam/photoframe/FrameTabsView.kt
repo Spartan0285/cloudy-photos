@@ -54,7 +54,7 @@ class FrameTabsView @JvmOverloads constructor(
         var closeOnNextArrival = false
     }
 
-    private val blue = 0xFF0A84FF.toInt()
+    private val blue = 0xFF0091FF.toInt()
     private val bar = LinearLayout(context)
     private val tabViews = LinkedHashMap<Tab, LinearLayout>()
     private val badges = LinkedHashMap<Tab, TextView>()

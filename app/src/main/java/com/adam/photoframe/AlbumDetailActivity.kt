@@ -87,7 +87,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             mediaFilter = filters[i]
             b.filterChip.setColorFilter(
                 if (mediaFilter == MediaFilter.ALL) Theme.icon(prefs.lightMode)
-                else android.graphics.Color.parseColor("#0A84FF"))
+                else android.graphics.Color.parseColor("#0091FF"))
             selected.clear(); if (selectMode) toggleSelectMode()
             applyFilter()
         }
@@ -147,7 +147,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         // Floating glass capsule for the Hide/Show selection actions (centered, bottom).
         b.selBar.background = Glass.capsule(dp(26).toFloat(), light)
         b.selDivider.setBackgroundColor(if (light) 0x1F000000 else 0x33FFFFFF)
-        val actionBlue = if (light) 0xFF007AFF.toInt() else 0xFF0A84FF.toInt()
+        val actionBlue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
         b.hideSelected.setTextColor(actionBlue); b.showSelected.setTextColor(actionBlue)
         b.back.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
         b.moreBtn.setOnClickListener { showMore() }

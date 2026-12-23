@@ -39,7 +39,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
     private val DIVIDER get() = if (light) 0xFFC6C6C8.toInt() else 0xFF38383A.toInt()
     private val LABEL get() = if (light) 0xFF000000.toInt() else Color.WHITE
     private val VALUE get() = if (light) 0xFF8E8E93.toInt() else 0xFF8E8E93.toInt()
-    private val BLUE get() = if (light) 0xFF007AFF.toInt() else 0xFF0A84FF.toInt()
+    private val BLUE get() = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
 
     private lateinit var tfReg: Typeface
     private lateinit var tfMed: Typeface

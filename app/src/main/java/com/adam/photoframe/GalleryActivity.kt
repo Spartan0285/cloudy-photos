@@ -338,7 +338,7 @@ class GalleryActivity : AppCompatActivity() {
             mediaFilter = filters[i]
             b.filterChip.setColorFilter(
                 if (mediaFilter == MediaFilter.ALL) android.graphics.Color.WHITE
-                else android.graphics.Color.parseColor("#0A84FF"))
+                else android.graphics.Color.parseColor("#0091FF"))
             applyFilter()
         }
     }

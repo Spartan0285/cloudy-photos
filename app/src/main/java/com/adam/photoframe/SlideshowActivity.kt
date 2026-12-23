@@ -770,7 +770,7 @@ class SlideshowActivity : AppCompatActivity() {
         }
         lateinit var dialog: android.app.Dialog
         nav.addView(android.widget.TextView(this).apply {
-            text = "Cancel"; setTextColor(0xFF0A84FF.toInt()); typeface = tfSemi
+            text = "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = tfSemi
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
             setOnClickListener { dialog.dismiss() }
         }, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -784,7 +784,7 @@ class SlideshowActivity : AppCompatActivity() {
             dialog.dismiss(); onJoin(pw)
         }
         nav.addView(android.widget.TextView(this).apply {
-            text = "Join"; setTextColor(0xFF0A84FF.toInt()); typeface = tfSemi
+            text = "Join"; setTextColor(0xFF0091FF.toInt()); typeface = tfSemi
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
             setOnClickListener { join() }
         }, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -955,10 +955,10 @@ class SlideshowActivity : AppCompatActivity() {
     /** Footer shows "Stop AirPlay" while casting, else "Start AirPlay" (dimmed until a receiver exists). */
     private fun updateAirplayFooter(footer: android.widget.TextView) {
         if (caster.casting) {
-            footer.text = "Stop AirPlay"; footer.setTextColor(0xFFFF453A.toInt()); footer.alpha = 1f
+            footer.text = "Stop AirPlay"; footer.setTextColor(0xFFFF383C.toInt()); footer.alpha = 1f
             footer.setOnClickListener { caster.stop(); updateAirplayFooter(footer) }
         } else {
-            footer.text = "Start AirPlay"; footer.setTextColor(0xFF0A84FF.toInt())
+            footer.text = "Start AirPlay"; footer.setTextColor(0xFF0091FF.toInt())
             val dev = apSelected ?: apDevices.values.firstOrNull { it.isResolved }
             footer.alpha = if (dev != null) 1f else 0.4f
             footer.setOnClickListener {
