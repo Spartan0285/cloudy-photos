@@ -463,55 +463,87 @@
             android:layout_marginTop="26dp" />
     </LinearLayout>
 
-    <!-- iOS-style new-photo notification banner (slides down from the top) -->
+    <!-- iOS-27 notification banner (slides down from the top): app icon · title + time · text,
+         with the new photo as the attachment thumbnail on the right. -->
     <LinearLayout
         android:id="@+id/newBanner"
-        android:layout_width="wrap_content"
+        android:layout_width="380dp"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
         android:layout_marginTop="22dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:background="@drawable/banner_bg"
-        android:paddingStart="10dp"
-        android:paddingEnd="22dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="10dp"
-        android:elevation="22dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="11dp"
+        android:paddingBottom="11dp"
+        android:elevation="16dp"
         android:visibility="gone">
 
         <ImageView
-            android:id="@+id/newBannerThumb"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:scaleType="centerCrop"
+            android:id="@+id/newBannerIcon"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:src="@mipmap/ic_launcher_round"
             android:contentDescription="@null" />
 
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_weight="1"
             android:orientation="vertical"
-            android:layout_marginStart="13dp">
+            android:layout_marginStart="11dp"
+            android:layout_marginEnd="11dp">
 
-            <TextView
-                android:id="@+id/newBannerTitle"
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textColor="@color/white"
-                android:textSize="15sp"
-                android:fontFamily="@font/sf_pro_text_semibold"
-                android:text="New photo" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/newBannerTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:textColor="#F5F5F5"
+                    android:textSize="15sp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:fontFamily="@font/sf_pro_text_semibold"
+                    android:text="New photo" />
+
+                <TextView
+                    android:id="@+id/newBannerTime"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:textColor="@color/label_secondary"
+                    android:textSize="12sp"
+                    android:fontFamily="@font/sf_pro_text_regular"
+                    android:text="now" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/newBannerSub"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
+                android:layout_marginTop="2dp"
                 android:textColor="@color/label_secondary"
-                android:textSize="12sp"
+                android:textSize="13sp"
+                android:maxLines="2"
+                android:ellipsize="end"
                 android:fontFamily="@font/sf_pro_text_regular"
                 android:text="" />
         </LinearLayout>
+
+        <ImageView
+            android:id="@+id/newBannerThumb"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:scaleType="centerCrop"
+            android:contentDescription="@null" />
     </LinearLayout>
 
 </FrameLayout>
