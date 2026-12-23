@@ -32,6 +32,7 @@ class CanvasEncoder(
     private val bitRate: Int = 6_000_000,
     private val slideSeconds: Int = 10,
     private val kenBurns: Boolean = true,
+    private val epochNanos: Long = 0L,     // shared wall-clock base so audio PTS line up with video; 0 = own
     onSegment: (index: Int, bytes: ByteArray, durationSec: Double) -> Unit,
 ) {
     private val w = width - width % 2
@@ -127,6 +128,11 @@ class CanvasEncoder(
         old?.let { try { it.recycle() } catch (_: Exception) {} }
     }
 
+    /** Feed one AAC (ADTS) frame into the live stream's TS muxer, alongside the video it already carries. */
+    fun feedAudio(adts: ByteArray, ptsUs: Long) {
+        try { muxer.feedAudio(adts, ptsUs) } catch (_: Throwable) {}
+    }
+
     /** Leave video mode; the next [setSlide] resumes the photo slideshow. */
     fun clearVideo() {
         videoActive = false; dirty = true
@@ -151,7 +157,7 @@ class CanvasEncoder(
     private fun loop() {
         val c = codec ?: return
         val info = MediaCodec.BufferInfo()
-        val startNanos = System.nanoTime()
+        val startNanos = if (epochNanos != 0L) epochNanos else System.nanoTime()
         val frameDurMs = 1000L / fps
         var nextFrameMs = 0L
         try {

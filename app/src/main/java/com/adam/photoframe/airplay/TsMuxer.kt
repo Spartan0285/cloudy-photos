@@ -16,9 +16,14 @@ package com.adam.photoframe.airplay
 class TsMuxer(private val onSegment: (index: Int, bytes: ByteArray, durationSec: Double) -> Unit) {
 
     private val videoPid = 0x100
+    private val audioPid = 0x101
     private val pmtPid = 0x1000
-    private var ccPat = 0; private var ccPmt = 0; private var ccVideo = 0
+    private var ccPat = 0; private var ccPmt = 0; private var ccVideo = 0; private var ccAudio = 0
     private var patPmtCycle = 0
+
+    // feed() runs on the canvas-encoder thread, feedAudio() on the AAC-encoder thread; they both append
+    // TS packets to the same segment buffer, so every writer is serialized on this lock.
+    private val lock = Any()
 
     private var spsPps: ByteArray? = null          // SPS+PPS in Annex-B, cached from codec-config
     private var seg = java.io.ByteArrayOutputStream(256 * 1024)
@@ -34,8 +39,8 @@ class TsMuxer(private val onSegment: (index: Int, bytes: ByteArray, durationSec:
      * Feed one access unit (Annex-B, with start codes) at [ptsUs] microseconds. [keyframe] true for an
      * IDR. Cuts a new segment at each keyframe (flushing the previous one through [onSegment]).
      */
-    fun feed(annexB: ByteArray, ptsUs: Long, keyframe: Boolean) {
-        if (keyframe && segHasData) flush()
+    fun feed(annexB: ByteArray, ptsUs: Long, keyframe: Boolean) = synchronized(lock) {
+        if (keyframe && segHasData) flushLocked()
         if (!segHasData) {               // opening a fresh segment: lead with PAT + PMT
             seg.reset()
             writePat(); writePmt()
@@ -51,8 +56,20 @@ class TsMuxer(private val onSegment: (index: Int, bytes: ByteArray, durationSec:
         lastPtsUs = ptsUs
     }
 
+    /**
+     * Feed one AAC access unit in ADTS framing at [ptsUs] (same wall-clock epoch as the video, so A/V
+     * stay aligned). Dropped until the first video keyframe has opened a segment — audio only ever lands
+     * inside a segment the video started, which keeps each segment independently decodable.
+     */
+    fun feedAudio(adts: ByteArray, ptsUs: Long) = synchronized(lock) {
+        if (!segHasData) return@synchronized      // no open segment yet (waiting for the first keyframe)
+        writeAudioPes(adts, ptsUs)
+    }
+
     /** Emit the current segment (if any) through [onSegment]. Call when a segment ends or on stop. */
-    fun flush() {
+    fun flush() = synchronized(lock) { flushLocked() }
+
+    private fun flushLocked() {
         if (!segHasData) return
         val dur = ((lastPtsUs - segStartPtsUs).coerceAtLeast(0) / 1_000_000.0).let { if (it <= 0.0) 0.1 else it }
         onSegment(segIndex++, seg.toByteArray(), dur)
@@ -76,12 +93,14 @@ class TsMuxer(private val onSegment: (index: Int, bytes: ByteArray, durationSec:
     }
 
     private fun writePmt() {
-        // PMT body: PCR_PID + program_info_len(0) + one ES entry (H.264 stream_type 0x1B).
-        val esInfo = ByteArray(5).also {
-            it[0] = 0x1B                                   // stream_type H.264
-            it[1] = (0xE0 or (videoPid shr 8)).toByte(); it[2] = (videoPid and 0xFF).toByte()
-            it[3] = 0xF0.toByte(); it[4] = 0x00            // ES_info_length 0
-        }
+        // PMT body: PCR_PID + program_info_len(0) + two ES entries: H.264 (0x1B) and AAC/ADTS (0x0F).
+        // The audio stream is declared from the very first segment and fed continuously (silence when no
+        // clip is playing), so the TV never sees an audio track appear or vanish mid-stream.
+        val esVideo = byteArrayOf(0x1B,
+            (0xE0 or (videoPid shr 8)).toByte(), (videoPid and 0xFF).toByte(), 0xF0.toByte(), 0x00)
+        val esAudio = byteArrayOf(0x0F,                    // stream_type AAC with ADTS
+            (0xE0 or (audioPid shr 8)).toByte(), (audioPid and 0xFF).toByte(), 0xF0.toByte(), 0x00)
+        val esInfo = esVideo + esAudio
         val len = 9 + esInfo.size + 4                      // from after length field through CRC
         val sect = ByteArray(3 + len)
         sect[0] = 0x02                                     // table_id (PMT)
@@ -157,6 +176,45 @@ class TsMuxer(private val onSegment: (index: Int, bytes: ByteArray, durationSec:
             System.arraycopy(payload, off, pkt, idx, n); off += n; idx += n
             // Any leftover bytes in this packet were pre-zeroed; TS requires 0xFF stuffing only inside
             // the adaptation field, which buildAdaptation already handled, so a full packet needs none.
+            seg.write(pkt)
+            first = false
+        }
+    }
+
+    /** One AAC (ADTS) frame as a bounded PES on the audio PID, PTS only, no PCR (PCR stays on video). */
+    private fun writeAudioPes(adts: ByteArray, ptsUs: Long) {
+        val pts = (ptsUs * 90 / 1000) and 0x1FFFFFFFFL
+        val header = java.io.ByteArrayOutputStream(16)
+        header.write(byteArrayOf(0x00, 0x00, 0x01, 0xC0.toByte()))   // start code + stream_id (audio)
+        val pesLen = 3 + 5 + adts.size                               // flags(2)+hdrlen(1) + PTS(5) + payload
+        header.write(byteArrayOf(((pesLen shr 8) and 0xFF).toByte(), (pesLen and 0xFF).toByte()))
+        header.write(byteArrayOf(0x80.toByte(), 0x80.toByte(), 0x05))  // '10', PTS_DTS=10, hdr_len=5
+        header.write(encodePts(0x2, pts))
+        val pes = java.io.ByteArrayOutputStream(adts.size + 16)
+        pes.write(header.toByteArray()); pes.write(adts)
+        packetizeAudio(pes.toByteArray())
+    }
+
+    /** Packetize an audio PES onto the audio PID (no PCR; tail padded with an adaptation field). */
+    private fun packetizeAudio(payload: ByteArray) {
+        var off = 0; var first = true
+        while (off < payload.size) {
+            val pkt = ByteArray(188)
+            pkt[0] = 0x47
+            pkt[1] = ((if (first) 0x40 else 0x00) or (audioPid shr 8)).toByte()
+            pkt[2] = (audioPid and 0xFF).toByte()
+            var idx = 4
+            val remaining = payload.size - off
+            val space = 188 - 4
+            if (remaining < space) {                       // pad the final packet with a stuffing AF
+                val af = buildAdaptation(pcr = -1L, randomAccess = false, stuffTo = space - remaining)
+                pkt[3] = (0x30 or (ccAudio and 0x0F)).toByte(); ccAudio = (ccAudio + 1) and 0x0F
+                System.arraycopy(af, 0, pkt, idx, af.size); idx += af.size
+            } else {
+                pkt[3] = (0x10 or (ccAudio and 0x0F)).toByte(); ccAudio = (ccAudio + 1) and 0x0F
+            }
+            val n = minOf(188 - idx, payload.size - off)
+            System.arraycopy(payload, off, pkt, idx, n); off += n
             seg.write(pkt)
             first = false
         }

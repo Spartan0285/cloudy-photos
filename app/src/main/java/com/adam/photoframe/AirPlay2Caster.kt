@@ -8,6 +8,7 @@ import com.adam.photoframe.airplay.AirPlay2EventChannel
 import com.adam.photoframe.airplay.AirPlay2Link
 import com.adam.photoframe.airplay.AirPlayDevice
 import com.adam.photoframe.airplay.AirPlayStore
+import com.adam.photoframe.airplay.AacEncoder
 import com.adam.photoframe.airplay.CanvasEncoder
 import com.adam.photoframe.airplay.Hkdf
 import com.adam.photoframe.airplay.LiveHls
@@ -49,6 +50,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     @Volatile private var event: AirPlay2EventChannel? = null
     @Volatile private var hls: LiveHls? = null
     @Volatile private var encoder: CanvasEncoder? = null
+    @Volatile private var audio: AacEncoder? = null
     @Volatile private var keepAlive: Job? = null
     // Bumped by every start()/stop(); an in-flight start publishes its session only if its generation
     // still matches, so a stop during the handshake can't leave an orphaned (un-cleanable) session.
@@ -85,6 +87,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                     val tmr = TimingServer()
                     var ev: AirPlay2EventChannel? = null
                     var enc: CanvasEncoder? = null
+                    var au: AacEncoder? = null
                     var lv: LiveHls? = null
                     try {
                         l.connect()
@@ -100,10 +103,17 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                             lv = LiveHls()
                             val server = lv!!
                             val kenBurns = try { Prefs(ctx).transition == 0 } catch (_: Exception) { true }
-                            enc = CanvasEncoder(slideSeconds = slideSeconds, kenBurns = kenBurns,
+                            val epoch = System.nanoTime()      // shared base so video + audio PTS align
+                            enc = CanvasEncoder(slideSeconds = slideSeconds, kenBurns = kenBurns, epochNanos = epoch,
                                 onSegment = { i, b, dur -> server.addSegment(i, b, dur) })
                             val hp = server.start()
                             enc!!.start(bmp)
+                            // Continuous AAC alongside the video; audio failure must not sink the cast.
+                            try {
+                                val encRef = enc!!
+                                val a = AacEncoder(epoch) { adts, pts -> encRef.feedAudio(adts, pts) }
+                                a.start(); au = a; CastAudio.attach(a)
+                            } catch (t: Throwable) { Log.w("AirPlay2", "aac start failed", t) }
                             mediaBase = "http://${l.localIp}:$hp/live.m3u8"; seq = 0
                         } else {
                             val p = srv.start(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
@@ -111,7 +121,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         }
                         val tp = tmr.start()
                         val eventPort = l.setupSession(tp)
-                            ?: run { cleanup(l, srv, tmr, null, enc, lv); return@withLock Result.FAILED }
+                            ?: run { cleanup(l, srv, tmr, null, enc, lv, au); return@withLock Result.FAILED }
                         val encKey = Hkdf.sha512("Events-Salt", "Events-Read-Encryption-Key", shared)
                         val decKey = Hkdf.sha512("Events-Salt", "Events-Write-Encryption-Key", shared)
                         ev = AirPlay2EventChannel(device.host ?: "", eventPort, encKey, decKey, onEvent = ::onTvEvent)
@@ -120,7 +130,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         val psi = l.info()?.get("psi") as? String
                         Log.i("AirPlay2", "psi=$psi")
                         l.record()
-                        if (!l.setupStream(psi)) { cleanup(l, srv, tmr, ev, enc, lv); return@withLock Result.FAILED }
+                        if (!l.setupStream(psi)) { cleanup(l, srv, tmr, ev, enc, lv, au); return@withLock Result.FAILED }
                         // Live HLS needs a few segments before the TV will start; wait briefly.
                         lv?.let { var waited = 0; while (it.ready < 3 && waited < 7000) { Thread.sleep(150); waited += 150 }
                             Log.i("AirPlay2", "live segments ready=${it.ready} after ${waited}ms") }
@@ -128,12 +138,12 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         if (status in 200..299) {
                             // A stop()/new start() during the handshake invalidated this session: tear
                             // down the locals we just built instead of publishing an orphan.
-                            if (myGen != generation) { cleanup(l, srv, tmr, ev, enc, lv); return@withLock Result.FAILED }
-                            link = l; server = srv; timing = tmr; event = ev; encoder = enc; hls = lv
+                            if (myGen != generation) { cleanup(l, srv, tmr, ev, enc, lv, au); return@withLock Result.FAILED }
+                            link = l; server = srv; timing = tmr; event = ev; encoder = enc; hls = lv; audio = au
                             Result.OK
-                        } else { cleanup(l, srv, tmr, ev, enc, lv); Result.FAILED }
+                        } else { cleanup(l, srv, tmr, ev, enc, lv, au); Result.FAILED }
                     } catch (t: Throwable) {
-                        Log.w("AirPlay2", "cast start failed", t); cleanup(l, srv, tmr, ev, enc, lv); Result.UNREACHABLE
+                        Log.w("AirPlay2", "cast start failed", t); cleanup(l, srv, tmr, ev, enc, lv, au); Result.UNREACHABLE
                     }
                 }
             }
@@ -239,15 +249,16 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     fun stop() {
         generation++   // invalidate any in-flight start() so it can't publish an orphaned session
         keepAlive?.cancel(); keepAlive = null
-        val l = link; val srv = server; val tmr = timing; val ev = event; val enc = encoder; val lv = hls
-        link = null; server = null; timing = null; event = null; encoder = null; hls = null; device = null
+        val l = link; val srv = server; val tmr = timing; val ev = event; val enc = encoder; val lv = hls; val au = audio
+        link = null; server = null; timing = null; event = null; encoder = null; hls = null; audio = null; device = null
         if (l != null || srv != null || enc != null || lv != null) scope.launch {
-            withContext(Dispatchers.IO) { mutex.withLock { cleanup(l, srv, tmr, ev, enc, lv) } }
+            withContext(Dispatchers.IO) { mutex.withLock { cleanup(l, srv, tmr, ev, enc, lv, au) } }
         }
     }
 
     private fun cleanup(l: AirPlay2Link?, srv: MediaServer?, tmr: TimingServer?, ev: AirPlay2EventChannel?,
-                        enc: CanvasEncoder? = null, lv: LiveHls? = null) {
+                        enc: CanvasEncoder? = null, lv: LiveHls? = null, au: AacEncoder? = null) {
+        try { au?.let { CastAudio.detach(it); it.stop() } } catch (_: Exception) {}
         try { enc?.stop() } catch (_: Exception) {}   // stop the encoder thread first (it feeds lv)
         try { lv?.stop() } catch (_: Exception) {}
         try { ev?.stop() } catch (_: Exception) {}

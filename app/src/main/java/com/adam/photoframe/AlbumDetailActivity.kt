@@ -412,7 +412,7 @@ class AlbumDetailActivity : AppCompatActivity() {
     }
 
     private fun ensureViewerPlayer(): ExoPlayer =
-        viewerPlayer ?: ExoPlayer.Builder(this).build().also { pl ->
+        viewerPlayer ?: CastAudio.buildPlayer(this).also { pl ->   // tees PCM so AirPlay can carry the audio
             pl.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) { updatePlayPauseIcon() }
                 override fun onPlaybackStateChanged(state: Int) { updatePlayPauseIcon() }

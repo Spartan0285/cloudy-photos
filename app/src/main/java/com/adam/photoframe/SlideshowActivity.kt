@@ -1278,7 +1278,7 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     private fun ensurePlayer(): ExoPlayer =
-        player ?: ExoPlayer.Builder(this).build().also { it.volume = 0f; player = it }
+        player ?: CastAudio.buildPlayer(this).also { it.volume = 0f; player = it }   // tee PCM for AirPlay audio
 
     /** Suspend until the player is ready to show its first frame (STATE_READY), or ends/errors, or
      *  the timeout elapses. A short settle follows so the frame is on the surface before we reveal it. */

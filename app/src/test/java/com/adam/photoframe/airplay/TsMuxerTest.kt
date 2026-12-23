@@ -16,6 +16,8 @@ class TsMuxerTest {
 
     private val inPath = System.getProperty("tsmux.in")
         ?: "/private/tmp/claude-501/s/672297460220/scratchpad/test.h264"
+    private val aacPath = System.getProperty("tsmux.aac")
+        ?: "/private/tmp/claude-501/s/672297460220/scratchpad/test.aac"
     private val outDir = System.getProperty("tsmux.out")
         ?: "/private/tmp/claude-501/s/672297460220/scratchpad/tsout"
 
@@ -43,23 +45,40 @@ class TsMuxerTest {
         }
         muxer.setCodecConfig(sps!! + pps!!)
 
+        // Build the video access units with their PTS (12 fps), as CanvasEncoder would.
         var frameIdx = 0
         val fps = 12
         val frameDurUs = 1_000_000L / fps
+        data class Au(val pts: Long, val bytes: ByteArray, val key: Boolean, val audio: Boolean)
+        val timeline = ArrayList<Au>()
         var pending = ByteArray(0)
         for (nal in nals) {
             val t = nalType(nal)
-            if (t == 7 || t == 8) continue          // SPS/PPS come from setCodecConfig
-            if (t == 1 || t == 5) {                  // VCL slice → one frame
-                val au = pending + nal
-                muxer.feed(au, frameIdx * frameDurUs, keyframe = (t == 5))
-                frameIdx++
-                pending = ByteArray(0)
-            } else {
-                pending += nal                        // SEI/AUD etc. ride with the next VCL NAL
-            }
+            if (t == 7 || t == 8) continue
+            if (t == 1 || t == 5) {
+                timeline.add(Au(frameIdx * frameDurUs, pending + nal, t == 5, audio = false))
+                frameIdx++; pending = ByteArray(0)
+            } else pending += nal
+        }
+
+        // Interleave AAC (ADTS) frames at their own 48 kHz cadence, as AacEncoder would feed them.
+        val aac = File(aacPath)
+        var audioFrames = 0
+        if (aac.exists() && aac.length() > 0) {
+            val adts = splitAdts(aac.readBytes())
+            val audioDurUs = 1024L * 1_000_000L / 48000L
+            adts.forEachIndexed { i, frame -> timeline.add(Au(i * audioDurUs, frame, false, audio = true)) }
+            audioFrames = adts.size
+        }
+
+        // Feed in PTS order (video before audio on ties, so a keyframe opens the segment first).
+        timeline.sortWith(compareBy({ it.pts }, { it.audio }))
+        for (au in timeline) {
+            if (au.audio) muxer.feedAudio(au.bytes, au.pts)
+            else muxer.feed(au.bytes, au.pts, au.key)
         }
         muxer.flush()
+        println("TsMuxerTest: fed $frameIdx video frames, $audioFrames audio frames")
 
         assertTrueMsg(frameIdx >= 10, "expected many frames, got $frameIdx")
         assertTrueMsg(segments.isNotEmpty(), "no segments produced")
@@ -90,6 +109,20 @@ class TsMuxerTest {
             val s = starts[k]
             val e = if (k + 1 < starts.size) starts[k + 1] else data.size
             out.add(data.copyOfRange(s, e))
+        }
+        return out
+    }
+
+    /** Split an ADTS stream into whole frames (each WITH its 7/9-byte header), as the muxer expects. */
+    private fun splitAdts(data: ByteArray): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
+        var o = 0
+        while (o + 7 <= data.size) {
+            if (data[o].toInt() and 0xFF != 0xFF || data[o + 1].toInt() and 0xF6 != 0xF0) { o++; continue }
+            val len = ((data[o + 3].toInt() and 0x03) shl 11) or
+                ((data[o + 4].toInt() and 0xFF) shl 3) or ((data[o + 5].toInt() and 0xE0) shr 5)
+            if (len < 7 || o + len > data.size) break
+            out.add(data.copyOfRange(o, o + len)); o += len
         }
         return out
     }
