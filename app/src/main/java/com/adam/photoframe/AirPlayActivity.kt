@@ -23,6 +23,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.lifecycleScope
+import com.adam.photoframe.airplay.AirPlay2Link
 import com.adam.photoframe.airplay.AirPlayDevice
 import com.adam.photoframe.airplay.AirPlayDiscovery
 import com.adam.photoframe.airplay.AirPlaySender
@@ -265,38 +266,26 @@ class AirPlayActivity : AppCompatActivity() {
     private fun castTo(device: AirPlayDevice) {
         if (casting) return
         casting = true
-        setStatus("Casting to ${device.name}\u2026")
+        // M1 PROBE (temporary): tap a receiver to run the AirPlay 2 transient pair-setup + an encrypted
+        // /info request, and report whether the encrypted channel came up. Verbose detail is in logcat
+        // under tag "AirPlay2". Replaces the dead legacy /photo cast while the real sender is built.
+        setStatus("Pairing with ${device.name}\u2026")
         castJob?.cancel()
         castJob = lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val sender = AirPlaySender.create(this@AirPlayActivity)
-                sender.start(device)
-                val jpeg = currentSlideJpeg()
-                val r = sender.sendPhoto(jpeg, "Dissolve")
-                r
+            val ok = withContext(Dispatchers.IO) {
+                val link = AirPlay2Link(device.host ?: "", device.port)
+                try {
+                    link.connect()
+                    link.transientPair() && link.probe()
+                } catch (t: Throwable) {
+                    android.util.Log.w("AirPlay2", "link error", t); false
+                } finally { link.close() }
             }
             casting = false
-            // Inline status AND a toast: on a frame with several receivers the status line can sit
-            // below the list, so the toast guarantees the outcome is visible wherever the user tapped.
-            val msg: String
-            val err: Boolean
-            when (result) {
-                AirPlaySender.CastResult.OK -> {
-                    msg = "Showing the current photo on ${device.name}."; err = false
-                }
-                AirPlaySender.CastResult.NEEDS_PAIRING -> {
-                    msg = "${device.name} needs pairing \u2014 not supported yet."; err = true
-                    showPairingAlert(device)
-                }
-                AirPlaySender.CastResult.UNREACHABLE ->
-                    { msg = "Couldn\u2019t reach ${device.name}. Make sure it\u2019s awake and on this Wi\u2011Fi."; err = true }
-                AirPlaySender.CastResult.FAILED ->
-                    { msg = "${device.name} didn\u2019t accept the photo."; err = true }
-            }
-            setStatus(msg, error = err)
-            if (result != AirPlaySender.CastResult.NEEDS_PAIRING) {
-                android.widget.Toast.makeText(this@AirPlayActivity, msg, android.widget.Toast.LENGTH_SHORT).show()
-            }
+            val msg = if (ok) "Paired + encrypted channel OK (M1) \u2014 ${device.name}"
+                      else "Pairing/probe failed \u2014 see logcat (AirPlay2)"
+            setStatus(msg, error = !ok)
+            android.widget.Toast.makeText(this@AirPlayActivity, msg, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
