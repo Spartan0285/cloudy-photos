@@ -119,31 +119,36 @@ object Glass {
      * fill so white text/icons stay legible over both light and dark backgrounds.
      */
     fun glow(radiusPx: Float, light: Boolean = false): Drawable {
+        // iOS-27 "Liquid Glass" recipe, translated from the kit's --ios-glass-shadow token:
+        //   inset 0 0 0 .5px white/.55         → the bright rim (dark mode)
+        //   inset 1.5px 1.5px 1px -1px white/.95 → the top catch-light (the sheen, brightest at top)
+        //   0 0 0 .5px black/.06               → the thin dark edge outline
+        //   0 6px 22px black/.10               → the drop shadow (set as View elevation at call sites)
+        // Synthesized here for chrome with no live backdrop to refract; the fill stays opaque enough
+        // for legibility over a flat surface while still reading as glass.
         if (light) {
-            // Frosted LIGHT material for light mode: near-white fill, subtle dark rim, soft top sheen,
-            // so dark icons/text stay legible and it reads as light liquid glass.
             val fill = GradientDrawable().apply {
-                setColor(0xECFFFFFF.toInt())                   // frosted light
+                setColor(0xF0FFFFFF.toInt())                   // frosted light (kit light glass)
                 cornerRadius = radiusPx
-                setStroke(2, 0x1F000000)                       // subtle dark rim
+                setStroke(1, 0x14000000)                       // thin dark edge (kit black/.06)
             }
             val sheen = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0x66FFFFFF, 0x1AFFFFFF, 0x00FFFFFF)
+                intArrayOf(0x99FFFFFF.toInt(), 0x1FFFFFFF, 0x00FFFFFF)  // bright top catch-light
             ).apply { cornerRadius = radiusPx }
-            return LayerDrawable(arrayOf(fill, sheen)).apply { setLayerInset(1, 2, 2, 2, 2) }
+            return LayerDrawable(arrayOf(fill, sheen)).apply { setLayerInset(1, 1, 1, 1, 1) }
         }
         val fill = GradientDrawable().apply {
-            setColor(0x8C000000.toInt())                       // frosted dark
+            setColor(0xCC1C1C1E.toInt())                       // frosted dark (kit rgb(30 30 32/.58))
             cornerRadius = radiusPx
-            setStroke(2, 0x4DFFFFFF)                            // bright glass rim
+            setStroke(1, 0x8CFFFFFF.toInt())                   // bright glass rim (kit white/.55)
         }
         val sheen = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0x3DFFFFFF, 0x0FFFFFFF, 0x00FFFFFF)      // specular highlight fading down
+            intArrayOf(0x73FFFFFF, 0x1AFFFFFF, 0x00FFFFFF)     // specular catch-light fading down
         ).apply { cornerRadius = radiusPx }
         return LayerDrawable(arrayOf(fill, sheen)).apply {
-            setLayerInset(1, 2, 2, 2, 2)                        // keep the rim crisp under the sheen
+            setLayerInset(1, 1, 1, 1, 1)                       // keep the rim crisp under the sheen
         }
     }
 

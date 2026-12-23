@@ -54,9 +54,10 @@ class SettingsActivity : AppCompatActivity() {
     private val LABEL get() = if (light) 0xFF000000.toInt() else Color.WHITE
     private val VALUE get() = if (light) 0xFF8E8E93.toInt() else 0xFF8E8E93.toInt()
     private val HEADER get() = if (light) 0xFF6D6D72.toInt() else 0xFF8E8E93.toInt()
-    private val BLUE get() = if (light) 0xFF007AFF.toInt() else 0xFF0A84FF.toInt()
+    // Accents from the iOS-27 kit tokens (--ios-blue / --ios-red / --ios-green).
+    private val BLUE get() = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
     private val GREEN = 0xFF34C759.toInt()
-    private val RED get() = if (light) 0xFFFF3B30.toInt() else 0xFFFF453A.toInt()
+    private val RED get() = if (light) 0xFFFF383C.toInt() else 0xFFFF453A.toInt()
 
     private lateinit var tfReg: Typeface
     private lateinit var tfMed: Typeface
@@ -183,6 +184,9 @@ class SettingsActivity : AppCompatActivity() {
     private fun buildUi() {
         val c = b.content
         b.root.setBackgroundColor(BG)
+        // Let the cards' elevation shadows spill past the scroll content instead of being clipped.
+        c.clipChildren = false; c.clipToPadding = false
+        b.scroll.clipChildren = false; b.scroll.clipToPadding = false
 
         // Top bar: large title + Close (both fade out as the compact header fades in).
         settingsBar = LinearLayout(this).apply {
@@ -434,8 +438,22 @@ class SettingsActivity : AppCompatActivity() {
     private fun groupOf(parent: LinearLayout): LinearLayout {
         val g = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(12).toFloat() }
+            background = GradientDrawable().apply {
+                setColor(GROUP); cornerRadius = dp(16).toFloat()
+                // Hairline glass rim: a faint catch-light edge (brighter in dark mode) so each card
+                // reads as a lifted material rather than a flat fill.
+                setStroke(Math.max(1, dp(1)), if (light) 0x0D000000 else 0x1FFFFFFF)
+            }
             clipToOutline = true
+            // Soft iOS-style lift. In dark mode the black drop shadow is suppressed (it would just be
+            // a muddy halo on black); depth there comes from the rim + the fill/background contrast.
+            // Kit spec: card drop shadow is a soft, wide 0 6px 22px rgb(0 0 0 / .10) — not a heavy
+            // lift. Wide elevation for the 22px blur, low shadow opacity for the ~10% tone.
+            elevation = dp(11).toFloat()
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                outlineSpotShadowColor = if (light) 0x26000000 else 0x00000000
+                outlineAmbientShadowColor = if (light) 0x12000000 else 0x00000000
+            }
         }
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
         lp.setMargins(dp(16), 0, dp(16), 0); g.layoutParams = lp
