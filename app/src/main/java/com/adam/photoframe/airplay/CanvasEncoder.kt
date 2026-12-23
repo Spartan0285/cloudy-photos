@@ -11,6 +11,27 @@ import android.util.Log
 import kotlin.random.Random
 
 /**
+ * Crop a captured player frame to [aspect] (the clip's width/height) centred, dropping the TextureView's
+ * pillar/letterbox bars — the uninitialized GL buffer beside a fit video, which encodes as a green block
+ * on the TV. Returns [cap] unchanged when the aspect is unknown or the content already fills the capture.
+ */
+internal fun cropVideoFrameToContent(cap: Bitmap, aspect: Float?): Bitmap {
+    val cw0 = cap.width; val ch0 = cap.height
+    var cw = cw0; var ch = ch0
+    if (aspect != null && aspect > 0f) {                 // trim the fit letterbox/pillarbox bars
+        val texAsp = cw0.toFloat() / ch0
+        if (aspect > texAsp) ch = (cw0 / aspect).toInt() else cw = (ch0 * aspect).toInt()
+    }
+    // Then a small inset on every side to drop the decoder's edge padding and any rounding sliver
+    // (both show as a green column/row). ~1.25% of the capture, at least 4px.
+    val insetX = maxOf(4, cw0 / 80); val insetY = maxOf(4, ch0 / 80)
+    cw = (cw - insetX * 2).coerceIn(2, cw0); ch = (ch - insetY * 2).coerceIn(2, ch0)
+    if (cw >= cw0 && ch >= ch0) return cap
+    val x = (cw0 - cw) / 2; val y = (ch0 - ch) / 2
+    return try { Bitmap.createBitmap(cap, x, y, cw, ch) } catch (_: Throwable) { cap }
+}
+
+/**
  * A continuously-running H.264 encoder for the AirPlay live-canvas. Unlike [PhotoVideo] (which encodes
  * one finite clip per slide), this keeps one encoder alive for the whole cast: it holds the CURRENT
  * slide, re-encodes it frame after frame in real time, and cross-fades to the next slide when
@@ -120,7 +141,8 @@ class CanvasEncoder(
         old?.recycle()   // the slide from two swaps ago; its fade finished long before now
     }
 
-    /** Push one decoded video frame; shown full-screen (fit) until [clearVideo]. Owns a scaled copy. */
+    /** Push one decoded video frame; shown full-screen (fit) until [clearVideo]. Owns a scaled copy.
+     *  The caller has already cropped off the player's bars/edge padding (see cropVideoFrameToContent). */
     fun setVideoFrame(src: Bitmap) {
         val copy = try { copyScaled(src, COPY_LONG) } catch (_: Throwable) { return }
         val old = videoBmp

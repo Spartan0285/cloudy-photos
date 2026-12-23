@@ -1277,8 +1277,17 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
+    @Volatile private var castVideoAspect: Float? = null   // current clip w/h, read off-thread by the cast pump
+
     private fun ensurePlayer(): ExoPlayer =
-        player ?: CastAudio.buildPlayer(this).also { it.volume = 0f; player = it }   // tee PCM for AirPlay audio
+        player ?: CastAudio.buildPlayer(this).also {
+            it.volume = 0f; player = it   // tee PCM for AirPlay audio; muted locally (sound goes to the TV)
+            it.addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(vs: androidx.media3.common.VideoSize) {
+                    castVideoAspect = if (vs.width > 0 && vs.height > 0) vs.width * vs.pixelWidthHeightRatio / vs.height else null
+                }
+            })
+        }
 
     /** Suspend until the player is ready to show its first frame (STATE_READY), or ends/errors, or
      *  the timeout elapses. A short settle follows so the frame is on the surface before we reveal it. */
@@ -1381,7 +1390,11 @@ class SlideshowActivity : AppCompatActivity() {
                         if (texture.isAvailable && tw > 0 && th > 0) {
                             val s = 720f / maxOf(tw, th)
                             val cap = texture.getBitmap(maxOf(2, (tw * s).toInt()), maxOf(2, (th * s).toInt()))
-                            if (cap != null) { cast.sendVideoFrame(cap); cap.recycle() }
+                            if (cap != null) {
+                                val frame = com.adam.photoframe.airplay.cropVideoFrameToContent(cap, castVideoAspect)
+                                cast.sendVideoFrame(frame)
+                                frame.recycle(); if (frame !== cap) cap.recycle()
+                            }
                         }
                     } catch (_: Throwable) {}
                     delay(90)

@@ -70,7 +70,7 @@ class AacEncoder(
     fun onPcm(buffer: ByteBuffer, rate: Int, ch: Int, pcmFloat: Boolean) {
         if (!running) return
         try {
-            val buf = buffer.duplicate()
+            val buf = buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)   // Android PCM is LE
             val bytesPer = if (pcmFloat) 4 else 2
             val frames = (buf.remaining()) / (bytesPer * ch)
             if (frames <= 0) return

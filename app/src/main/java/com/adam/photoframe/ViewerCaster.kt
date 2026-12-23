@@ -37,6 +37,7 @@ class ViewerCaster(
     private val slideSeconds: Int,
     private val currentPhoto: () -> Photo?,
     private val currentTexture: () -> TextureView?,
+    private val videoAspect: () -> Float?,   // current clip's width/height, to crop off the player's bars
 ) {
     private val cast = CastController(act, root)
     private var pump: Job? = null
@@ -77,15 +78,21 @@ class ViewerCaster(
         val p = currentPhoto()
         cast.endVideo()
         if (p != null && p.isVideo) {
-            val texture = currentTexture() ?: return
+            // Re-fetch the surface each tick: right after a swipe the player's TextureView may not be
+            // attached/available yet, so capturing it once (and bailing) would never start the pump.
             pump = act.lifecycleScope.launch(Dispatchers.Default) {
                 while (isActive && cast.casting) {
                     try {
-                        val tw = texture.width; val th = texture.height
-                        if (texture.isAvailable && tw > 0 && th > 0) {
+                        val texture = currentTexture()
+                        val tw = texture?.width ?: 0; val th = texture?.height ?: 0
+                        if (texture != null && texture.isAvailable && tw > 0 && th > 0) {
                             val s = 720f / maxOf(tw, th)
-                            val capb = texture.getBitmap(maxOf(2, (tw * s).toInt()), maxOf(2, (th * s).toInt()))
-                            if (capb != null) { cast.sendVideoFrame(capb); capb.recycle() }
+                            val cap = texture.getBitmap(maxOf(2, (tw * s).toInt()), maxOf(2, (th * s).toInt()))
+                            if (cap != null) {
+                                val frame = com.adam.photoframe.airplay.cropVideoFrameToContent(cap, videoAspect())
+                                cast.sendVideoFrame(frame)
+                                frame.recycle(); if (frame !== cap) cap.recycle()
+                            }
                         }
                     } catch (_: Throwable) {}
                     delay(90)
@@ -101,9 +108,11 @@ class ViewerCaster(
                 .data(url).allowHardware(false).size(1280)
                 .memoryCacheKey("${p.id}:disp")
                 .target(onSuccess = { d ->
-                    if (cast.casting && currentPhoto()?.id == wantId)   // swipes can race
+                    val stillHere = cast.casting && currentPhoto()?.id == wantId
+                    android.util.Log.i("AirPlay2", "feed onSuccess id=$wantId stillHere=$stillHere bmp=${(d as? android.graphics.drawable.BitmapDrawable)?.bitmap?.config}")
+                    if (stillHere)   // swipes can race
                         cast.sendPhoto((d as? android.graphics.drawable.BitmapDrawable)?.bitmap, null)
-                })
+                }, onError = { android.util.Log.w("AirPlay2", "feed onError id=$wantId") })
                 .build()
             act.imageLoader.enqueue(req)
         }

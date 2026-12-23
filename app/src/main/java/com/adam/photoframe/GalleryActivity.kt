@@ -725,11 +725,13 @@ class GalleryActivity : AppCompatActivity() {
     private val viewerCast by lazy {
         ViewerCaster(this, b.root, b.viewerAirplay, prefs.slideSeconds,
             currentPhoto = { visiblePhotos.getOrNull(b.pager.currentItem) },
-            currentTexture = { currentVideoVH?.playerView?.videoSurfaceView as? android.view.TextureView })
+            currentTexture = { currentVideoVH?.playerView?.videoSurfaceView as? android.view.TextureView },
+            videoAspect = { castVideoAspect })   // cached on the main thread; the pump can't touch the player
     }
 
     // ---- Video playback in the viewer (shared ExoPlayer attached to the current video page) ----
     private var viewerPlayer: ExoPlayer? = null
+    @Volatile private var castVideoAspect: Float? = null   // current clip w/h, read by the cast pump thread
     private var currentVideoVH: ViewerAdapter.VH? = null
     private var videoMuted = true
     private var seekDragging = false
@@ -745,7 +747,15 @@ class GalleryActivity : AppCompatActivity() {
         viewerPlayer ?: CastAudio.buildPlayer(this).also { pl ->   // tees PCM so AirPlay can carry the audio
             pl.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) { updatePlayPauseIcon() }
-                override fun onPlaybackStateChanged(state: Int) { updatePlayPauseIcon() }
+                override fun onPlaybackStateChanged(state: Int) {
+                    updatePlayPauseIcon()
+                    // Keep the loading wheel up until the clip is ready (shared albums can be slow).
+                    currentVideoVH?.spinner?.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                }
+                override fun onRenderedFirstFrame() { currentVideoVH?.spinner?.visibility = View.GONE }
+                override fun onVideoSizeChanged(vs: androidx.media3.common.VideoSize) {
+                    castVideoAspect = if (vs.width > 0 && vs.height > 0) vs.width * vs.pixelWidthHeightRatio / vs.height else null
+                }
             })
             viewerPlayer = pl
         }
