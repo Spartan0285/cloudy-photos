@@ -372,3 +372,47 @@ server-role SRP and the PlayFair static-key step would be new. `serezhka/java-ai
 reference for the server side.
 
 If instead `logcat` shows `GET /info` → `PUT /photo` (no pairing), we're already done — no further work.
+
+### 10.4 Device-test round 2 — confirmed path (the frame now appears; pairing is the blocker)
+Adam retested: **"Cloudy Photos" now appears** in the iPhone's AirPlay picker (visibility fixed).
+Tapping it shows **"Unable to Connect — Try again later."** The `AirPlayRx` log is unambiguous:
+
+```
+<= GET  /info        ct=application/x-apple-binary-plist len=70
+<= POST /pair-setup  ct=application/octet-stream        len=32   → 403 (ours) → iOS retried 3×, gave up
+```
+
+**What this tells us (good news):**
+- iOS does `GET /info`, accepts our enriched bplist, and proceeds — so the advertisement + `/info` are
+  correct.
+- The pairing it wants is the **simple transient pairing**: `POST /pair-setup` with a **32-byte
+  `application/octet-stream`** body — this is the Curve25519/Ed25519 flow (pyatv "legacy"/transient
+  pairing; UxPlay `raop_handler_pairsetup`, the octet-stream variant). It is **NOT** the SRP-6a PIN
+  flow (that uses `application/x-apple-binary-plist` bodies) and **NOT** FairPlay. iOS never reached
+  `/fp-setup` — it's stuck on the *first, easiest* handshake step, which our 403 refuses.
+
+## 11. Confirmed next phase — receiver-side pair-setup/pair-verify (pure Kotlin)
+
+To get past "Unable to Connect", implement two endpoints (no NDK, no FairPlay, no SRP; all primitives
+already in `AirPlay2Crypto.kt` / `BPlist.kt`):
+
+1. **`POST /pair-setup`** (32-byte octet-stream): return this receiver's **32-byte Ed25519 public key**
+   (`application/octet-stream`). We already generate + persist that keypair (it's the advertised `pk`).
+   Essentially a one-liner response.
+2. **`POST /pair-verify`** (octet-stream; first byte = step):
+   - **Step 1** (`0x01,0x00,0x00,0x00` + client 32-byte X25519 pub): make an ephemeral X25519 keypair
+     (`X25519Util`), ECDH shared secret, derive an AES-CTR key+IV from SHA-512 over the AirPlay
+     "Pair-Verify-AES-Key"/"…-IV" labels + shared secret, **Ed25519-sign** (our X25519 pub ‖ client
+     X25519 pub) with the long-term key, AES-CTR-encrypt that signature, and respond
+     `our_x25519_pub(32) ‖ encrypted_sig(~64)`.
+   - **Step 0** (`0x00,…` + encrypted client signature): continue the AES-CTR stream to decrypt, then
+     **Ed25519-verify** the client's signature against its pub; respond `200` empty. Session verified.
+
+Scope: ~100–150 lines + the two handlers; primitives (Ed25519/X25519/SHA-512/HKDF, ChaCha20-Poly1305)
+exist; AES-CTR is `javax.crypto`. Reference: pyatv `auth/` or UxPlay `pairing.c`.
+
+**The remaining unknown after pairing works:** once `/pair-verify` succeeds, iOS will re-probe and then
+either (a) **`PUT /photo`** → *done, photos work*, or (b) demand **`/fp-setup`** (FairPlay/PlayFair — a
+larger step needing the reverse-engineered static-key blob), or (c) go to `SETUP`/mirroring. Which one
+is itself only answerable by implementing pairing and reading the next log. Recommended: build phase 1
+(pairing), retest, and branch on what iOS asks for next.
