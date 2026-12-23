@@ -36,11 +36,14 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     enum class Result { OK, NEEDS_PAIRING, UNREACHABLE, FAILED }
 
     private val mutex = Mutex()
-    private var link: AirPlay2Link? = null
-    private var server: MediaServer? = null
-    private var timing: TimingServer? = null
-    private var event: AirPlay2EventChannel? = null
-    private var keepAlive: Job? = null
+    @Volatile private var link: AirPlay2Link? = null
+    @Volatile private var server: MediaServer? = null
+    @Volatile private var timing: TimingServer? = null
+    @Volatile private var event: AirPlay2EventChannel? = null
+    @Volatile private var keepAlive: Job? = null
+    // Bumped by every start()/stop(); an in-flight start publishes its session only if its generation
+    // still matches, so a stop during the handshake can't leave an orphaned (un-cleanable) session.
+    @Volatile private var generation = 0
 
     @Volatile private var mediaBase = ""   // http://<frame-ip>:<port>/slide.mp4
     @Volatile private var seq = 0          // bumped each loop so the TV refetches (cache-bust)
@@ -64,6 +67,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         if (firstJpeg == null) { onResult(Result.FAILED); return }
         clipSeconds = slideSeconds.coerceIn(5, 60)
         this.device = device
+        val myGen = generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 mutex.withLock {
@@ -95,6 +99,9 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         if (!l.setupStream(psi)) { cleanup(l, srv, tmr, ev); return@withLock Result.FAILED }
                         val status = l.playQueue(url())
                         if (status in 200..299) {
+                            // A stop()/new start() during the handshake invalidated this session: tear
+                            // down the locals we just built instead of publishing an orphan.
+                            if (myGen != generation) { cleanup(l, srv, tmr, ev); return@withLock Result.FAILED }
                             link = l; server = srv; timing = tmr; event = ev
                             Result.OK
                         } else { cleanup(l, srv, tmr, ev); Result.FAILED }
@@ -103,7 +110,8 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                     }
                 }
             }
-            if (result == Result.OK) startKeepAlive() else this@AirPlay2Caster.device = null
+            if (result == Result.OK && myGen == generation) startKeepAlive()
+            else this@AirPlay2Caster.device = null
             onResult(result)
         }
     }
@@ -114,13 +122,19 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         scope.launch {
             withContext(Dispatchers.IO) {
                 mutex.withLock {
-                    val srv = server ?: return@withLock
-                    link ?: return@withLock
-                    val bmp = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return@withLock
-                    // Update the served clip only; the per-loop re-queue (on itemPlayedToEnd) refetches
-                    // it, so the TV picks up the new slide at the next transition — no append backlog.
-                    srv.update(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
-                    Log.i("AirPlay2", "send(): slide bytes updated (shows at next loop)")
+                    try {
+                        val srv = server ?: return@withLock
+                        link ?: return@withLock
+                        val bmp = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return@withLock
+                        // Update the served clip only; the per-loop re-queue (on itemPlayedToEnd)
+                        // refetches it, so the TV picks up the new slide at the next transition.
+                        srv.update(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
+                        Log.i("AirPlay2", "send(): slide bytes updated (shows at next loop)")
+                    } catch (t: Throwable) {
+                        // Never let an encoder/OOM failure escape the coroutine — this app is the HOME
+                        // launcher, so an uncaught throw here would crash the whole frame.
+                        Log.w("AirPlay2", "send() failed", t)
+                    }
                 }
             }
         }
@@ -146,6 +160,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     }
 
     fun stop() {
+        generation++   // invalidate any in-flight start() so it can't publish an orphaned session
         keepAlive?.cancel(); keepAlive = null
         val l = link; val srv = server; val tmr = timing; val ev = event
         link = null; server = null; timing = null; event = null; device = null

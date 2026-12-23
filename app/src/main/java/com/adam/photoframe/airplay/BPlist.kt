@@ -109,6 +109,10 @@ object BPlist {
         val numObjects = readU64(data, n - 24).toInt()
         val topObject = readU64(data, n - 16).toInt()
         val offsetTableOffset = readU64(data, n - 8).toInt()
+        // Validate the trailer before allocating/indexing: a corrupt or hostile response could
+        // otherwise throw NegativeArraySize / OOM / ArrayIndexOutOfBounds here.
+        if (numObjects < 0 || offsetIntSize !in 1..8 || offsetTableOffset < 0 ||
+            offsetTableOffset.toLong() + numObjects.toLong() * offsetIntSize > n) return null
         val offsets = IntArray(numObjects) { readSized(data, offsetTableOffset + it * offsetIntSize, offsetIntSize).toInt() }
         return parse(data, offsets, refSize, topObject)
     }

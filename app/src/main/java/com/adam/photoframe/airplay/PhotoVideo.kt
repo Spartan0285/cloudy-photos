@@ -38,31 +38,34 @@ object PhotoVideo {
         }
         val pixels = IntArray(w * h)
         frame.getPixels(pixels, 0, w, 0, 0, w, h)
+        frame.recycle()   // ~8 MB at 1080p; done with it, don't wait on GC between slides
 
         val type = MediaFormat.MIMETYPE_VIDEO_AVC
-        val codec = MediaCodec.createEncoderByType(type)
-        val colorFormat = chooseColorFormat(codec, type)
-        val fmt = MediaFormat.createVideoFormat(type, w, h).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-            setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-        }
-        codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
-        val yuv = argbToYuv(pixels, w, h, colorFormat)
-
         val tmp = File.createTempFile("cloudycast", ".mp4")
-        val muxer = MediaMuxer(tmp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        var trackIndex = -1
-        var muxerStarted = false
-        val info = MediaCodec.BufferInfo()
-        val totalFrames = seconds * fps
-        val frameDurUs = 1_000_000L / fps
-        var frameIndex = 0
-        var inputDone = false
-        var outputDone = false
+        val codec = MediaCodec.createEncoderByType(type)
+        var muxer: MediaMuxer? = null
         try {
+            val colorFormat = chooseColorFormat(codec, type)
+            val fmt = MediaFormat.createVideoFormat(type, w, h).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            }
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            val yuv = argbToYuv(pixels, w, h, colorFormat)
+
+            muxer = MediaMuxer(tmp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val mux = muxer!!
+            var trackIndex = -1
+            var muxerStarted = false
+            val info = MediaCodec.BufferInfo()
+            val totalFrames = seconds * fps
+            val frameDurUs = 1_000_000L / fps
+            var frameIndex = 0
+            var inputDone = false
+            var outputDone = false
             while (!outputDone) {
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000)
@@ -81,27 +84,28 @@ object PhotoVideo {
                 }
                 val outIdx = codec.dequeueOutputBuffer(info, 10_000)
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    trackIndex = muxer.addTrack(codec.outputFormat); muxer.start(); muxerStarted = true
+                    trackIndex = mux.addTrack(codec.outputFormat); mux.start(); muxerStarted = true
                 } else if (outIdx >= 0) {
                     val out = codec.getOutputBuffer(outIdx)!!
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
                     if (info.size > 0 && muxerStarted) {
                         out.position(info.offset); out.limit(info.offset + info.size)
-                        muxer.writeSampleData(trackIndex, out, info)
+                        mux.writeSampleData(trackIndex, out, info)
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
                 }
             }
+            val bytes = tmp.readBytes()
+            Log.i(TAG, "photo->video ${w}x$h ${seconds}s@${fps} cf=$colorFormat -> ${bytes.size}B")
+            return bytes
         } finally {
             try { codec.stop() } catch (_: Exception) {}
             codec.release()
-            try { muxer.stop() } catch (_: Exception) {}
-            muxer.release()
+            try { muxer?.stop() } catch (_: Exception) {}
+            muxer?.release()
+            tmp.delete()   // always clean up the temp mp4, including on an encode failure
         }
-        val bytes = tmp.readBytes(); tmp.delete()
-        Log.i(TAG, "photo->video ${w}x$h ${seconds}s@${fps} cf=$colorFormat -> ${bytes.size}B")
-        return bytes
     }
 
     private fun chooseColorFormat(codec: MediaCodec, type: String): Int {
