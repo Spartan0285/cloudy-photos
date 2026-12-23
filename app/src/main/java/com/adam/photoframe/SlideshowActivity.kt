@@ -1019,11 +1019,12 @@ class SlideshowActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setBackgroundColor(0xFF0B0B0C.toInt())   // fully opaque — the content is on the TV, not here
             isClickable = true; isFocusable = true    // swallow taps so the slideshow behind isn't poked
-            setOnClickListener { caster.stop(); setCastOverlay(false) }
+            clipChildren = false; clipToPadding = false
         }
         val col = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            clipChildren = false; clipToPadding = false
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
@@ -1038,8 +1039,13 @@ class SlideshowActivity : AppCompatActivity() {
         }
         col.addView(castOverlayLabel)
         col.addView(android.widget.TextView(this).apply {
-            text = "Tap to stop"; setTextColor(0x80FFFFFF.toInt()); textSize = 14f
-            typeface = tfRegular; gravity = Gravity.CENTER; layoutParams = centered(6)
+            text = "Disconnect"; setTextColor(0xFFFFFFFF.toInt()); textSize = 16f
+            typeface = tfSemi; gravity = Gravity.CENTER
+            setPadding(dp(30), dp(12), dp(30), dp(13))
+            layoutParams = centered(26)
+            isClickable = true; isFocusable = true
+            setOnClickListener { caster.stop(); setCastOverlay(false) }
+            Glass.glassPill(this, false)          // liquid-glass pill over the dark cover
         })
         wrap.addView(col)
         return wrap
