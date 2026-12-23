@@ -81,11 +81,14 @@ class AirPlayActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         Brightness.apply(this, prefs)
-        tfReg = ResourcesCompat.getFont(this, R.font.sf_pro_text_regular)!!
-        tfMed = ResourcesCompat.getFont(this, R.font.sf_pro_text_medium)!!
-        tfSemi = ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold)!!
-        tfDispSemi = ResourcesCompat.getFont(this, R.font.sf_pro_display_semibold)!!
-        tfBold = ResourcesCompat.getFont(this, R.font.sf_pro_display_bold)!!
+        // Fall back to the default face instead of !! — a null font load would otherwise crash
+        // onCreate (and this app is the device HOME launcher).
+        val def = android.graphics.Typeface.DEFAULT
+        tfReg = ResourcesCompat.getFont(this, R.font.sf_pro_text_regular) ?: def
+        tfMed = ResourcesCompat.getFont(this, R.font.sf_pro_text_medium) ?: def
+        tfSemi = ResourcesCompat.getFont(this, R.font.sf_pro_text_semibold) ?: def
+        tfDispSemi = ResourcesCompat.getFont(this, R.font.sf_pro_display_semibold) ?: def
+        tfBold = ResourcesCompat.getFont(this, R.font.sf_pro_display_bold) ?: def
         setContentView(buildUi())
     }
 

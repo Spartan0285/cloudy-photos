@@ -29,6 +29,7 @@ class BrightnessSlider @JvmOverloads constructor(
     private val d = resources.displayMetrics.density
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFBF3E6.toInt() } // warm white
     private val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF2B01E.toInt() }  // amber
+    private val rayPaint = Paint(sunPaint).apply { strokeCap = Paint.Cap.ROUND }  // sun rays (hoisted out of onDraw)
     private val clip = Path()
     private val rect = RectF()
 
@@ -57,12 +58,12 @@ class BrightnessSlider @JvmOverloads constructor(
         val gap = w * 0.22f
         val rayLen = w * 0.10f
         canvas.drawCircle(cx, cy, core, sunPaint)
-        val ray = Paint(sunPaint).apply { strokeWidth = w * 0.045f; strokeCap = Paint.Cap.ROUND }
+        rayPaint.strokeWidth = w * 0.045f
         for (i in 0 until 8) {
             val a = Math.toRadians((i * 45).toDouble())
             val sx = cx + (gap * Math.cos(a)).toFloat(); val sy = cy + (gap * Math.sin(a)).toFloat()
             val ex = cx + ((gap + rayLen) * Math.cos(a)).toFloat(); val ey = cy + ((gap + rayLen) * Math.sin(a)).toFloat()
-            canvas.drawLine(sx, sy, ex, ey, ray)
+            canvas.drawLine(sx, sy, ex, ey, rayPaint)
         }
         canvas.restore()
     }

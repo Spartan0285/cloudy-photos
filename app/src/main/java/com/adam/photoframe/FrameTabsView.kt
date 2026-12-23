@@ -236,12 +236,21 @@ class FrameTabsView @JvmOverloads constructor(
         anim = ValueAnimator.ofFloat(animP, to).apply {
             duration = 300
             interpolator = ease
+            var cancelled = false
             addUpdateListener { animP = it.animatedValue as Float; applyProgress(animP) }
             addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(a: Animator) { animP = to; applyProgress(to) }
+                override fun onAnimationCancel(a: Animator) { cancelled = true }
+                // Don't snap to this animator's target if it was cancelled mid-flight (e.g. a quick
+                // expand→collapse) — otherwise the bar pops to the stale end state for a frame.
+                override fun onAnimationEnd(a: Animator) { if (!cancelled) { animP = to; applyProgress(to) } }
             })
             start()
         }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        anim?.cancel()   // don't let a running animator retain this view after detach
     }
 
     // ---- public API ----

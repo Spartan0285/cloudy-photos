@@ -14,8 +14,11 @@ object BlurUtil {
         // Downscale hard first; blur quality doesn't need resolution.
         val small = src.scale(80, (80f * src.height / src.width).toInt().coerceAtLeast(1), filter = true)
         val blurred = stackBlur(small.copy(Bitmap.Config.ARGB_8888, true), 24)
+        if (blurred !== small) small.recycle()   // the mutable copy is what stackBlur returns
         // Scale up to the view; the GPU will smooth it.
-        return blurred.scale(targetW.coerceAtLeast(1), targetH.coerceAtLeast(1), filter = true)
+        val out = blurred.scale(targetW.coerceAtLeast(1), targetH.coerceAtLeast(1), filter = true)
+        if (out !== blurred) blurred.recycle()
+        return out
     }
 
     private fun stackBlur(bitmap: Bitmap, radius: Int): Bitmap {

@@ -80,7 +80,7 @@ object MenuCard {
         return try {
             val src = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
             dv.draw(android.graphics.Canvas(src))
-            BlurUtil.blurredFill(src, w, h)
+            BlurUtil.blurredFill(src, w, h).also { src.recycle() }   // ~8 MB source; don't wait on GC
         } catch (_: Exception) { null }
     }
 

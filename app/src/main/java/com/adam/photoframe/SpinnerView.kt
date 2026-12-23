@@ -50,6 +50,18 @@ class SpinnerView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             val ca = cos(ang).toFloat(); val sa = sin(ang).toFloat()
             canvas.drawLine(cx + ca * inner, cy + sa * inner, cx + ca * outer, cy + sa * outer, paint)
         }
-        postInvalidateOnAnimation()
+        // Only keep the frame loop alive while actually shown, so a backgrounded window (another
+        // screen on top) doesn't spin at 60fps forever on this low-power frame.
+        if (isShown) postInvalidateOnAnimation()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (isShown) postInvalidateOnAnimation()   // resume when the window comes back
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (isShown) postInvalidateOnAnimation()
     }
 }

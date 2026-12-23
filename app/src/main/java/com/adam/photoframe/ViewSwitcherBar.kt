@@ -89,7 +89,10 @@ class ViewSwitcherBar @JvmOverloads constructor(
     private fun selectedPill(): android.graphics.drawable.Drawable =
         if (light) android.graphics.drawable.GradientDrawable().apply {
             setColor(0xFFFFFFFF.toInt()); cornerRadius = dp(40).toFloat()
-        } else ResourcesCompat.getDrawable(resources, R.drawable.tab_focus_pill, null)!!
+        } else ResourcesCompat.getDrawable(resources, R.drawable.tab_focus_pill, null)
+            ?: android.graphics.drawable.GradientDrawable().apply {
+                setColor(0x4D000000); cornerRadius = dp(40).toFloat()
+            }
 
     fun select(mode: Mode, notify: Boolean) {
         selected = mode
