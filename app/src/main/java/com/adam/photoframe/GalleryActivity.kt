@@ -36,7 +36,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import coil.imageLoader
 import coil.load
+import coil.request.ImageRequest
 import com.adam.photoframe.databinding.ActivityGalleryBinding
 import com.adam.photoframe.airplay.AirPlayDevice
 import kotlinx.coroutines.Dispatchers
@@ -1011,9 +1013,6 @@ class GalleryActivity : AppCompatActivity() {
         b.viewerAirplay.imageTintList = ColorStateList.valueOf(if (cast.casting) 0xFF0091FF.toInt() else Color.WHITE)
     }
 
-    private fun currentViewerBitmap(): Bitmap? =
-        (currentViewerImage() as? android.graphics.drawable.BitmapDrawable)?.bitmap
-
     private fun currentViewerJpeg(): ByteArray? {
         val p = visiblePhotos.getOrNull(b.pager.currentItem) ?: return null
         val f = ThumbStore.file(this, p.id)
@@ -1041,8 +1040,24 @@ class GalleryActivity : AppCompatActivity() {
                     delay(90)
                 }
             }
-        } else {
-            cast.sendPhoto(currentViewerBitmap(), null)
+        } else if (p != null) {
+            // Load the SAME medium derivative the viewer shows, as a software bitmap (allowHardware
+            // false — the canvas encoder draws on a software Canvas and can't read a HW bitmap). Hits
+            // Coil's cache when the page is already on screen, so the TV updates the moment you swipe.
+            val url = p.fallbackUri ?: p.uri
+            val wantId = p.id
+            val req = ImageRequest.Builder(this)
+                .data(url)
+                .allowHardware(false)
+                .size(1280)
+                .memoryCacheKey("${p.id}:disp")
+                .target(onSuccess = { d ->
+                    // Still on this page, still casting? (swipes can race.)
+                    if (cast.casting && visiblePhotos.getOrNull(b.pager.currentItem)?.id == wantId)
+                        cast.sendPhoto((d as? android.graphics.drawable.BitmapDrawable)?.bitmap, null)
+                })
+                .build()
+            imageLoader.enqueue(req)
         }
     }
 
