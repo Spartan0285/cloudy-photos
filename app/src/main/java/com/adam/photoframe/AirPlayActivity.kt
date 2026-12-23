@@ -10,11 +10,13 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -27,6 +29,7 @@ import com.adam.photoframe.airplay.AirPlay2Link
 import com.adam.photoframe.airplay.AirPlayDevice
 import com.adam.photoframe.airplay.AirPlayDiscovery
 import com.adam.photoframe.airplay.AirPlaySender
+import com.adam.photoframe.airplay.AirPlayStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -117,8 +120,8 @@ class AirPlayActivity : AppCompatActivity() {
         c.addView(bar)
 
         c.addView(footnote("Shows the frame\u2019s current photo on an Apple TV or other AirPlay receiver " +
-            "on your Wi\u2011Fi. Beta: works with receivers set to allow anyone on the network; newer Apple " +
-            "TVs that require pairing aren\u2019t supported yet."))
+            "on your Wi\u2011Fi. Beta: the first time you pick a TV it shows a 4\u2011digit code to enter here; " +
+            "after that it reconnects on its own."))
 
         c.addView(header("Receivers"))
         listGroup = groupOf(c)
@@ -262,48 +265,116 @@ class AirPlayActivity : AppCompatActivity() {
     // ---------------- Casting ----------------
 
     private var castJob: Job? = null
+    private var pairLink: AirPlay2Link? = null
 
+    private fun deviceId(device: AirPlayDevice): String = device.txt["deviceid"] ?: device.name
+
+    /**
+     * Tap a receiver: if we already hold its pairing, run pair-verify; otherwise ask the TV to show
+     * its code, prompt for it, and run the full PIN pair-setup. Verbose detail is in logcat (AirPlay2).
+     */
     private fun castTo(device: AirPlayDevice) {
         if (casting) return
         casting = true
-        // M1 PROBE (temporary): tap a receiver to run the AirPlay 2 transient pair-setup + an encrypted
-        // /info request, and report whether the encrypted channel came up. Verbose detail is in logcat
-        // under tag "AirPlay2". Replaces the dead legacy /photo cast while the real sender is built.
+        idleJob?.cancel()
+        val id = deviceId(device)
+        AirPlayStore.pairing(this, id)?.let { verifyOnly(device, id, it); return }
+
+        setStatus("Starting pairing with ${device.name}\u2026")
+        castJob?.cancel()
+        castJob = lifecycleScope.launch {
+            val link = AirPlay2Link(device.host ?: "", device.port)
+            val started = withContext(Dispatchers.IO) {
+                try { link.connect(); link.pairPinStart() }
+                catch (t: Throwable) { android.util.Log.w("AirPlay2", "pin-start failed", t); false }
+            }
+            if (!started) {
+                link.close(); casting = false
+                setStatus("Couldn\u2019t reach ${device.name}", error = true); return@launch
+            }
+            pairLink = link
+            promptPin(device, id)
+        }
+    }
+
+    private fun promptPin(device: AirPlayDevice, id: String) {
+        val field = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "0000"; setTextColor(LABEL); setHintTextColor(VALUE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f); letterSpacing = 0.3f
+            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
+            setPadding(dp(24), dp(10), dp(24), dp(10))
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Pair with ${device.name}")
+            .setMessage("Enter the 4\u2011digit code shown on the TV.")
+            .setView(field)
+            .setCancelable(true)
+            .setOnCancelListener { cancelPairing(null) }
+            .setNegativeButton("Cancel") { _, _ -> cancelPairing(null) }
+            .setPositiveButton("Pair") { _, _ ->
+                val pin = field.text?.toString()?.trim().orEmpty()
+                if (pin.length < 4) cancelPairing("Need the 4\u2011digit code") else completePairing(device, id, pin)
+            }
+            .show()
+    }
+
+    private fun cancelPairing(message: String?) {
+        pairLink?.close(); pairLink = null; casting = false
+        setStatus(message, error = message != null)
+    }
+
+    private fun completePairing(device: AirPlayDevice, id: String, pin: String) {
         setStatus("Pairing with ${device.name}\u2026")
+        castJob = lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val cid = AirPlayStore.clientId(this@AirPlayActivity)
+                val ltsk = AirPlayStore.clientLtsk(this@AirPlayActivity)
+                try {
+                    val creds = pairLink?.pairSetupPin(pin, cid, ltsk) ?: return@withContext false
+                    AirPlayStore.savePairing(this@AirPlayActivity, id, creds)
+                    pairLink?.close()
+                    // Verify on a fresh connection, exactly as a normal later session would.
+                    val vlink = AirPlay2Link(device.host ?: "", device.port)
+                    try { vlink.connect(); vlink.pairVerify(cid, ltsk, creds) } finally { vlink.close() }
+                } catch (t: Throwable) {
+                    android.util.Log.w("AirPlay2", "pairing error", t); false
+                } finally { pairLink?.close(); pairLink = null }
+            }
+            casting = false
+            if (!ok) AirPlayStore.forgetPairing(this@AirPlayActivity, id)
+            report(ok, device, paired = true)
+        }
+    }
+
+    private fun verifyOnly(device: AirPlayDevice, id: String, creds: com.adam.photoframe.airplay.PairCreds) {
+        setStatus("Connecting to ${device.name}\u2026")
         castJob?.cancel()
         castJob = lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 val link = AirPlay2Link(device.host ?: "", device.port)
                 try {
                     link.connect()
-                    link.transientPair() && link.probe()
+                    link.pairVerify(AirPlayStore.clientId(this@AirPlayActivity),
+                        AirPlayStore.clientLtsk(this@AirPlayActivity), creds)
                 } catch (t: Throwable) {
-                    android.util.Log.w("AirPlay2", "link error", t); false
+                    android.util.Log.w("AirPlay2", "verify error", t); false
                 } finally { link.close() }
             }
             casting = false
-            val msg = if (ok) "Paired + encrypted channel OK (M1) \u2014 ${device.name}"
-                      else "Pairing/probe failed \u2014 see logcat (AirPlay2)"
-            setStatus(msg, error = !ok)
-            android.widget.Toast.makeText(this@AirPlayActivity, msg, android.widget.Toast.LENGTH_SHORT).show()
+            if (!ok) AirPlayStore.forgetPairing(this@AirPlayActivity, id)
+            report(ok, device, paired = false)
         }
     }
 
-    private fun showPairingAlert(device: AirPlayDevice) {
-        IosAlert.show(
-            context = this,
-            light = light,
-            tfTitle = tfSemi,
-            tfBody = tfReg,
-            tfButton = tfSemi,
-            title = "Pairing required",
-            message = "${device.name} requires AirPlay pairing, which Cloudy doesn\u2019t support yet. " +
-                "Casting works with older Apple TVs, or when the receiver is set to allow access to " +
-                "anyone on the network (AirPlay settings \u2192 Allow Access).",
-            destructiveLabel = "OK",
-            destructiveColor = BLUE,
-            onConfirm = {}
-        )
+    private fun report(ok: Boolean, device: AirPlayDevice, paired: Boolean) {
+        val msg = when {
+            ok && paired -> "Paired & verified \u2014 ${device.name}"
+            ok -> "Connected \u2014 ${device.name}"
+            else -> "Couldn\u2019t pair with ${device.name} \u2014 check the code and try again"
+        }
+        setStatus(msg, error = !ok)
+        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     /**

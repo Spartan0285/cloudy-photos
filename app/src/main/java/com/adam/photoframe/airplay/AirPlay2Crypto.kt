@@ -1,8 +1,14 @@
 package com.adam.photoframe.airplay
 
+import org.bouncycastle.crypto.agreement.X25519Agreement
 import org.bouncycastle.crypto.modes.ChaCha20Poly1305
 import org.bouncycastle.crypto.params.AEADParameters
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.params.KeyParameter
+import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.X25519PublicKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -118,32 +124,41 @@ class Srp6aClient(private val username: String, private val password: String) {
     private lateinit var K: ByteArray
     private lateinit var M1: ByteArray
 
-    fun ephemeralA(): ByteArray = pad(A)
+    fun ephemeralA(): ByteArray = minimal(A)   // srptools/pyatv transmit the MINIMAL (unpadded) A
 
-    /** Given the server salt and public B, compute the shared key K and the client proof M1. */
+    /**
+     * Given the server salt and public B, compute the shared key K and the client proof M1 — matching
+     * srptools byte-for-byte: A/B are PADDED to len(N) only inside u, but MINIMAL everywhere else (M1,
+     * and S before hashing to K). Every hash-of-int term is fed as minimal big-endian, not fixed width.
+     */
     fun process(saltBytes: ByteArray, bBytes: ByteArray): ByteArray {
         salt = saltBytes
         B = BigInteger(1, bBytes)
         val x = BigInteger(1, h(salt, h((username + ":" + password).toByteArray(Charsets.UTF_8))))
-        val k = BigInteger(1, h(pad(N), pad(g)))
-        val u = BigInteger(1, h(pad(A), pad(B)))
+        val k = BigInteger(1, h(minimal(N), pad(g)))          // k = H(N | PAD(g)): N minimal, g padded
+        val u = BigInteger(1, h(pad(A), pad(B)))              // u = H(PAD(A) | PAD(B))
         val base = B.subtract(k.multiply(g.modPow(x, N)).mod(N)).mod(N)
         val S = base.modPow(a.add(u.multiply(x)), N)
-        K = h(pad(S))
-        // M1 = H( H(N) XOR H(g) | H(username) | salt | A | B | K )
-        val hn = h(pad(N)); val hg = h(pad(g))
-        val hng = ByteArray(hn.size) { (hn[it].toInt() xor hg[it].toInt()).toByte() }
-        M1 = h(hng, h(username.toByteArray(Charsets.UTF_8)), salt, pad(A), pad(B), K)
+        K = h(minimal(S))                                      // K = H(minimal S)
+        // M1 = H( minimal(H(N) XOR H(g)) | minimal(H(I)) | salt | minimal(A) | minimal(B) | K ).
+        val hng = minimal(BigInteger(1, h(minimal(N))).xor(BigInteger(1, h(minimal(g)))))
+        val hUser = minimal(BigInteger(1, h(username.toByteArray(Charsets.UTF_8))))
+        M1 = h(hng, hUser, salt, minimal(A), minimal(B), K)
         return M1
     }
 
     fun proofM1(): ByteArray = M1
     fun sessionKey(): ByteArray = K
 
-    /** Verify the server proof M2 = H(A | M1 | K). */
+    /** Verify the server proof HAMK = H(A | M1 | K) with A minimal (srptools). */
     fun verifyServer(m2: ByteArray): Boolean {
-        val expected = h(pad(A), M1, K)
+        val expected = h(minimal(A), M1, K)
         return expected.contentEquals(m2)
+    }
+
+    private fun minimal(v: BigInteger): ByteArray {
+        val b = v.toByteArray()   // may carry a leading 0x00 sign byte for positive values
+        return if (b.size > 1 && b[0].toInt() == 0) b.copyOfRange(1, b.size) else b
     }
 
     private fun pad(v: BigInteger): ByteArray {
@@ -227,5 +242,40 @@ class AirPlayCipher(private val writeKey: ByteArray, private val readKey: ByteAr
         var len = cipher.processBytes(input, 0, input.size, out, 0)
         len += cipher.doFinal(out, len)
         return if (len == out.size) out else out.copyOf(len)
+    }
+}
+
+/** Ed25519 long-term identity keys (HAP controller LTSK/LTPK). Seed is the 32-byte private key. */
+object Ed25519Util {
+    fun newSeed(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+    fun publicKey(seed: ByteArray): ByteArray =
+        Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
+    fun sign(seed: ByteArray, msg: ByteArray): ByteArray {
+        val s = Ed25519Signer()
+        s.init(true, Ed25519PrivateKeyParameters(seed, 0))
+        s.update(msg, 0, msg.size)
+        return s.generateSignature()
+    }
+    fun verify(publicKey: ByteArray, msg: ByteArray, sig: ByteArray): Boolean = try {
+        val s = Ed25519Signer()
+        s.init(false, Ed25519PublicKeyParameters(publicKey, 0))
+        s.update(msg, 0, msg.size)
+        s.verifySignature(sig)
+    } catch (_: Exception) { false }
+}
+
+/** X25519 ephemeral key agreement for HAP pair-verify. */
+object X25519Util {
+    /** A fresh ephemeral key pair → (private params, 32-byte public key). */
+    fun generate(): Pair<X25519PrivateKeyParameters, ByteArray> {
+        val priv = X25519PrivateKeyParameters(SecureRandom())
+        return priv to priv.generatePublicKey().encoded
+    }
+    fun shared(priv: X25519PrivateKeyParameters, peerPublic: ByteArray): ByteArray {
+        val agree = X25519Agreement()
+        agree.init(priv)
+        val out = ByteArray(agree.agreementSize)
+        agree.calculateAgreement(X25519PublicKeyParameters(peerPublic, 0), out, 0)
+        return out
     }
 }
