@@ -162,6 +162,7 @@ class SlideshowActivity : AppCompatActivity() {
         b = ActivitySlideshowBinding.inflate(layoutInflater)
         setContentView(b.root)
         b.root.silenceTapSounds()   // no system click sound on chrome taps
+        Glass.glassCircle(b.activityReactionCircle, false)   // frosted liquid-glass bubble for reactions (frame is dark)
         prefs = Prefs(this)
         repo = PhotoRepository(this)
         // One-time cache reset after a thumbnail-handling change, so stale wrong-oriented local
@@ -1572,7 +1573,7 @@ class SlideshowActivity : AppCompatActivity() {
             b.activityName.text = item.author ?: ""
             b.activityName.visibility = if (item.author.isNullOrBlank()) View.GONE else View.VISIBLE
             b.activityBody.text = item.body
-            b.activityBody.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (item.isEmoji) 46f else 26f)
+            b.activityBody.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (item.isEmoji) 40f else 24f)
             val ov = b.activityOverlay
             ov.animate().cancel()
             ov.visibility = View.VISIBLE
