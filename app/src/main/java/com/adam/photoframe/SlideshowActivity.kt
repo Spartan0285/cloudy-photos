@@ -887,6 +887,7 @@ class SlideshowActivity : AppCompatActivity() {
         apDiscovery = AirPlayDiscovery(this).also {
             it.start(object : AirPlayDiscovery.Listener {
                 override fun onDeviceFound(device: AirPlayDevice) {
+                    if (!device.isScreen) return   // screens only (Apple TV / Mac), not audio speakers
                     runOnUiThread { if (morphHost === host) { apDevices[device.name] = device; renderApList(list, morphGlass, footer) } }
                 }
                 override fun onDeviceLost(device: AirPlayDevice) {

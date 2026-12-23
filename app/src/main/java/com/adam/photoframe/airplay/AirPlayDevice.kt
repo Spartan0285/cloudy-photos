@@ -42,6 +42,24 @@ data class AirPlayDevice(
     /** True once we have enough to open an HTTP connection. */
     val isResolved: Boolean get() = !host.isNullOrEmpty() && port > 0
 
+    /**
+     * A video/photo receiver (Apple TV, Mac, AirPlay-capable TV) rather than an audio-only speaker
+     * (HomePod, AirPlay speaker). Judged from the TXT `model` and the `features` bitfield. Deliberately
+     * conservative: a device is hidden only when it clearly identifies as audio-only, so a real screen is
+     * never filtered out just because its TXT is sparse or uses an unexpected format.
+     */
+    val isScreen: Boolean
+        get() {
+            val model = (txt["model"] ?: txt["am"] ?: "")
+            if (model.startsWith("AudioAccessory", ignoreCase = true)) return false   // HomePod / HomePod mini
+            // features low word: bit 1 (0x2) = Photo, bit 9 (0x200) = Audio. Hide only affirmatively
+            // audio-only devices (audio yes, photo no); anything else (incl. no features) is kept.
+            val lowWord = (txt["features"] ?: txt["ft"])?.substringBefore(',')?.trim()?.removePrefix("0x")
+            val bits = lowWord?.toLongOrNull(16)
+            if (bits != null && (bits and 0x2L) == 0L && (bits and 0x200L) != 0L) return false
+            return true
+        }
+
     /** Base URL of the device's AirPlay HTTP server, or null if unresolved. */
     val baseUrl: String? get() = if (isResolved) "http://$host:$port" else null
 

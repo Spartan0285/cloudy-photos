@@ -367,6 +367,7 @@ class AirPlayActivity : AppCompatActivity() {
 
     private val discoveryListener = object : AirPlayDiscovery.Listener {
         override fun onDeviceFound(device: AirPlayDevice) {
+            if (!device.isScreen) return   // screens only (Apple TV / Mac), not audio speakers
             runOnUiThread {
                 devices[device.name] = device
                 renderList()
