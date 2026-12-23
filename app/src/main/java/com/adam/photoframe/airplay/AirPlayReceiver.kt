@@ -23,8 +23,10 @@ interface AirPlayReceiver {
     /** Observe incoming sessions / media. Callbacks may arrive on a background thread. */
     interface Listener {
         fun onStateChanged(state: State) {}
-        /** A still was received (JPEG bytes) — a future version would hand this to the slideshow. */
+        /** A still was received (JPEG bytes) — the slideshow shows it on the frame. */
         fun onPhotoReceived(jpeg: ByteArray) {}
+        /** The sender ended the AirPlay session (POST /stop) — e.g. dismiss the received-photo overlay. */
+        fun onSessionEnded() {}
         fun onError(message: String) {}
     }
 
@@ -44,14 +46,20 @@ interface AirPlayReceiver {
     val state: State
 
     companion object {
-        fun create(context: Context): AirPlayReceiver = StubAirPlayReceiver(context.applicationContext)
+        /**
+         * The live receiver: [AirPlayPhotoReceiver] — a pure-Kotlin legacy-AirPlay photo receiver
+         * (mDNS advertise + embedded HTTP server + `PUT /photo`). No NDK/FairPlay (that's only needed
+         * for mirroring/video — see `docs/airplay-research.md` §9).
+         */
+        fun create(context: Context): AirPlayReceiver = AirPlayPhotoReceiver(context.applicationContext)
     }
 }
 
 /**
- * Compile-ready placeholder. Advertising/serving are TODOs; this exists only so the package builds
- * and a future NDK-backed implementation has a stable Kotlin-facing seam.
+ * Original compile-only placeholder, kept for reference. Superseded by [AirPlayPhotoReceiver]; no
+ * longer returned by [AirPlayReceiver.create].
  */
+@Suppress("unused")
 internal class StubAirPlayReceiver(
     @Suppress("unused") private val appContext: Context,
 ) : AirPlayReceiver {

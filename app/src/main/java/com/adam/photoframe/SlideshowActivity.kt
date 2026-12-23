@@ -3,6 +3,7 @@ package com.adam.photoframe
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.PointF
 import android.net.wifi.WifiManager
 import android.os.Bundle
@@ -22,6 +23,7 @@ import android.widget.ImageView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.adam.photoframe.airplay.AirPlayDevice
+import com.adam.photoframe.airplay.AirPlayReceiver
 import com.adam.photoframe.airplay.AirPlaySender
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -74,6 +76,13 @@ class SlideshowActivity : AppCompatActivity() {
     @Volatile private var currentPhotoId: String? = null
     private var castBmpA: Bitmap? = null          // the live slide's bitmaps, so a fresh cast starts on it
     private var castBmpB: Bitmap? = null
+
+    // AirPlay RECEIVER (beta): the frame advertises itself as an AirPlay photo target; an incoming
+    // PUT /photo is shown full-screen over the slideshow. Fully self-contained and crash-safe (the
+    // frame is the HOME launcher) — see airplay/AirPlayPhotoReceiver.kt.
+    private var airplayReceiver: AirPlayReceiver? = null
+    private var receivedPhotoView: ImageView? = null
+    private val dismissReceivedRun = Runnable { dismissReceivedPhoto() }
 
     // AirPlay: the shared controller owns the caster, discovery, the connect/pair flow and the overlay.
     // This screen keeps its own morph receiver-list UI, which calls into the controller.
@@ -259,6 +268,7 @@ class SlideshowActivity : AppCompatActivity() {
         startWeatherLoop()
         refreshUpdateDot()
         b.wifiSignal.refresh()
+        startAirPlayReceiver()
     }
 
     private var updateJob: Job? = null
@@ -290,8 +300,75 @@ class SlideshowActivity : AppCompatActivity() {
         b.root.removeCallbacks(redimRun)   // don't let the 3-min re-dim fire while another screen is up
         player?.pause()
         cast.stopDiscovery()
+        stopAirPlayReceiver()
     }
-    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); b.root.removeCallbacks(redimRun); try { activeDialog?.dismiss() } catch (_: Exception) {}; releaseLocks(); player?.release(); player = null }
+    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); b.root.removeCallbacks(redimRun); try { activeDialog?.dismiss() } catch (_: Exception) {}; releaseLocks(); player?.release(); player = null; stopAirPlayReceiver() }
+
+    // ---------------- AirPlay receiver (incoming photos) ----------------
+
+    /** Advertise the frame as an AirPlay photo target and show incoming stills. Idempotent; any
+     *  failure is logged, never thrown (this Activity is the device launcher). */
+    private fun startAirPlayReceiver() {
+        if (airplayReceiver != null) return
+        try {
+            val rx = AirPlayReceiver.create(this)
+            airplayReceiver = rx
+            rx.start(
+                displayName = "Cloudy Photos",
+                features = setOf(AirPlayReceiver.Feature.PHOTO),
+                listener = object : AirPlayReceiver.Listener {
+                    override fun onPhotoReceived(jpeg: ByteArray) {
+                        val bmp = try { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }
+                            catch (t: Throwable) { Log.w("AirPlayRx", "jpeg decode failed", t); null } ?: return
+                        runOnUiThread { showReceivedPhoto(bmp) }
+                    }
+                    override fun onSessionEnded() { runOnUiThread { dismissReceivedPhoto() } }
+                    override fun onError(message: String) { Log.w("AirPlayRx", "receiver: $message") }
+                },
+            )
+        } catch (t: Throwable) {
+            Log.w("AirPlayRx", "start receiver failed", t)
+            airplayReceiver = null
+        }
+    }
+
+    private fun stopAirPlayReceiver() {
+        try { airplayReceiver?.stop() } catch (_: Throwable) {}
+        airplayReceiver = null
+        dismissReceivedPhoto()
+    }
+
+    /** Full-screen (fit, black bars) overlay of an AirPlay'd still, held over the slideshow until the
+     *  next still, a sender POST /stop, or an idle timeout, then faded away to reveal the slideshow. */
+    private fun showReceivedPhoto(bmp: Bitmap) {
+        val view = receivedPhotoView ?: ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundColor(0xFF000000.toInt())
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            alpha = 0f
+            b.root.addView(this)
+            receivedPhotoView = this
+        }
+        view.bringToFront()
+        view.setImageBitmap(bmp)
+        view.visibility = View.VISIBLE
+        view.animate().cancel()
+        view.animate().alpha(1f).setDuration(350).start()
+        b.root.removeCallbacks(dismissReceivedRun)
+        b.root.postDelayed(dismissReceivedRun, RECEIVED_PHOTO_HOLD_MS)
+        Log.i("AirPlayRx", "showing received photo ${bmp.width}x${bmp.height}")
+    }
+
+    private fun dismissReceivedPhoto() {
+        b.root.removeCallbacks(dismissReceivedRun)
+        val view = receivedPhotoView ?: return
+        view.animate().cancel()
+        view.animate().alpha(0f).setDuration(350).withEndAction {
+            view.visibility = View.GONE
+            view.setImageBitmap(null)
+        }.start()
+    }
 
     private fun acquireLocks() {
         releaseLocks()   // avoid leaking the previous locks if onCreate runs again (config-change recreate)
@@ -1666,5 +1743,7 @@ class SlideshowActivity : AppCompatActivity() {
 
     companion object {
         private val longDate = SimpleDateFormat("MMMM d, yyyy", Locale.getDefault())
+        /** How long an AirPlay'd still stays up with no further activity before the slideshow resumes. */
+        private const val RECEIVED_PHOTO_HOLD_MS = 2 * 60_000L
     }
 }

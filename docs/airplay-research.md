@@ -15,7 +15,8 @@ every option's license is still recorded below so the decision is informed, not 
 
 | Capability | Verdict | Why |
 |---|---|---|
-| **Receiver** — iPhone → frame (AirPlay photos/video) | **Hard but feasible** on this rooted frame, via a native C/C++ port (UxPlay/RPiPlay lineage). Mirroring is the hardest piece and the least certain. | Protocol is proprietary & encrypted; needs FairPlay handshake + bundled reverse-engineered keys + an H.264 decode path. Real work = NDK + GStreamer-equivalent, not a weekend. |
+| **Receiver — PHOTOS** — iPhone → frame (AirPlay a still) | **BUILT, pure-Kotlin, no NDK.** See [§9](#9-what-shipped-the-pure-kotlin-photo-receiver). Infrastructure proven end-to-end on the frame; the one open question (does *modern* iOS still use the simple path?) is a device test. | The photo API is the *legacy AirPlay-1* path — a raw-JPEG `PUT /photo`, historically unauthenticated. It is **not** what UxPlay/RPiPlay implement (those are mirroring). No FairPlay, no H.264, no crypto needed. |
+| **Receiver — MIRRORING/VIDEO** — iPhone → frame | **Hard, deferred** on this rooted frame, via a native C/C++ port (UxPlay/RPiPlay lineage). The hardest piece and least certain. | Protocol is proprietary & encrypted; needs FairPlay handshake + bundled reverse-engineered keys + an H.264 decode path. Real work = NDK + GStreamer-equivalent, not a weekend. |
 | **Sender** — frame → Apple TV (cast the slideshow) | **Partially feasible, photos-first.** Photo/still casting over the legacy HTTP `/photo` API is the realistic target; `/play` video and mirroring are much harder. | The legacy AirPlay HTTP API for photos is simple (an HTTP PUT). Modern Apple TVs increasingly require AirPlay 2 pairing (SRP/HKDF/Curve25519), which raises the bar. |
 
 Recommendation for v-next is in [§6](#6-recommendation-for-v-next).
@@ -241,11 +242,11 @@ silently. Casting therefore works today only against **legacy Apple TVs** or rec
 **AirPlay → Allow Access → Anyone on the Same Network / Everyone**. Implementing pairing itself
 (crib from the MIT `java-airplay-lib`) is the documented next step (§6 step 3) and is **not** done.
 
-### Still the documented next step: the receiver
-The **receiver** (iPhone → frame) remains the larger, later task: `airplay/AirPlayReceiver.kt` is
-still the untouched `StubAirPlayReceiver`. It needs the NDK port of the UxPlay/RPiPlay C core with a
-`MediaCodec` sink plus the FairPlay/AirPlay‑2 handshake (§2/§5) — a build‑system change, not a
-Gradle artifact. Scheduled last, as before.
+### The receiver — photos now built (see §9)
+The earlier "receiver = NDK port of UxPlay" framing conflated two very different jobs. **Photos** turn
+out to be the *easy, legacy* path and are now built in pure Kotlin — see [§9](#9-what-shipped-the-pure-kotlin-photo-receiver).
+Only **mirroring/video** still needs the UxPlay/RPiPlay NDK port with a `MediaCodec` sink plus the
+FairPlay/AirPlay‑2 handshake (§2/§5); that remains scheduled last.
 
 ## 8. Sources
 
@@ -258,3 +259,71 @@ Gradle artifact. Scheduled last, as before.
 - Unofficial AirPlay Protocol Specification — https://openairplay.github.io/airplay-spec/print.html · photos: https://openairplay.github.io/airplay-spec/photos/http_requests.html
 - AirPlay (Wikipedia, protocol/history) — https://en.wikipedia.org/wiki/AirPlay
 - Android `NsdManager` — https://developer.android.com/reference/android/net/nsd/NsdManager
+
+---
+
+## 9. What shipped: the pure-Kotlin photo receiver
+
+The **receiver** direction's *photo* path is now implemented and wired, **with no native code** — the
+research above (§2/§5) over-estimated this by assuming the receiver had to be an NDK port of UxPlay.
+
+### 9.1 The key correction
+UxPlay/RPiPlay are **mirroring + audio** receivers; they do **not** implement `PUT /photo` (verified by
+reading `raop_handlers.h` — the only image handling is cover-art inside `SET_PARAMETER`). AirPlaying a
+*still* from the Photos app uses the old **AirPlay-1 photo HTTP API** (openairplay spec §5.1): a plain
+`PUT /photo` whose body is the raw JPEG, headers `X-Apple-Session-ID` / `X-Apple-AssetKey` /
+`X-Apple-Transition`, answered with `200` + `Content-Length: 0`. No FairPlay, no H.264, no pairing
+crypto. So the credible photo-receiver is pure Kotlin on top of `NsdManager` + a tiny socket server.
+
+### 9.2 What was built
+- **`airplay/AirPlayPhotoReceiver.kt`** (new) — the concrete `AirPlayReceiver`:
+  - mDNS advertise of `_airplay._tcp` on **port 7000** via `NsdManager.registerService`, holding a
+    `WifiManager.MulticastLock` (this frame drops multicast otherwise — same reason as discovery).
+  - A **legacy TXT record set** chosen to present an un-paired, photo-capable receiver so iOS picks the
+    simple path: `features=0x2023` (Video|Photo|Slideshow|PhotoCaching, **no** FairPlay/AirPlay-2 bits),
+    `model=AppleTV2,1`, `srcvers=130.14`, `pw=false`, `protovers=1.0`.
+  - An embedded **raw-socket HTTP/1.1 server** (persistent-connection aware, binary-safe body reads)
+    handling `GET /server-info` (XML plist), `GET /info` (bplist), `PUT /photo` → `onPhotoReceived`,
+    `POST /stop` → `onSessionEnded`, `POST /reverse` (PTTH 101 upgrade), and benign acks for
+    `/playback-info` `/play` `/rate` `OPTIONS`. **Every request is logged** (tag `AirPlayRx`).
+  - `/pair-setup` `/pair-verify` `/fp-setup` `/auth-setup` are logged-loud + `403` — if iOS reaches
+    for these it means that iOS version refuses the simple path (see §9.4).
+  - **Crash-safe**: the app is the HOME launcher, so every socket/NSD call is wrapped; failures are
+    logged + surfaced via `onError`, never thrown.
+- **`airplay/AirPlayReceiver.kt`** — `create()` now returns `AirPlayPhotoReceiver` (the old
+  `StubAirPlayReceiver` is kept only for reference); added an `onSessionEnded()` listener callback.
+- **`SlideshowActivity.kt`** — starts the receiver in `onResume`, stops it in `onPause`/`onDestroy`; an
+  incoming JPEG is decoded and shown **full-screen (fit-center, black bars) over the slideshow** on a
+  programmatically-added overlay `ImageView`, held 2 min or until the next still / `POST /stop`, then
+  faded out to reveal the slideshow. No layout XML changes; self-contained.
+
+No new Gradle dependencies, no manifest changes (the existing `CHANGE_WIFI_MULTICAST_STATE` suffices;
+`targetSdk 30` means `NEARBY_WIFI_DEVICES` is not required).
+
+### 9.3 Verified on the frame (2026-12-23, device `192.168.68.140`)
+Everything **except the real-iPhone handshake** is confirmed working end-to-end:
+- `dns-sd -B _airplay._tcp` from a Mac on the LAN lists **"Cloudy Photos"** alongside the real Apple TVs.
+- `dns-sd -L` shows the exact TXT above, reachable at `:7000`.
+- `GET /server-info` → `200` with the legacy plist (logged).
+- `curl -X PUT --data-binary @test.jpg …/photo` → `200`; logcat shows `PHOTO received` →
+  `showing received photo`; a frame screenshot confirms the JPEG is **displayed full-screen**.
+
+So the receive→display pipeline is proven. What a curl client can't prove is step 9.4.
+
+### 9.4 The one open question — the on-device iPhone test
+Whether a **modern iPhone** (a) shows "Cloudy Photos" in its AirPlay picker and (b) uses the simple
+`PUT /photo` path vs. demanding AirPlay-2 pairing/FairPlay is **decided by iOS at runtime** and can only
+be answered by sending a photo from a real device while watching `adb logcat -s AirPlayRx`:
+- **Best case** — logs show `GET /server-info`/`/info` then `PUT /photo`: **done**, photos work as-is.
+- **Pairing case** — logs show `/pair-setup` or `/fp-setup`: that iOS refuses the legacy path. Next step
+  is to implement HAP pair-setup/pair-verify (server side) + PlayFair `fp-setup` — all doable in pure
+  Kotlin (the sender already has the primitives in `AirPlay2Crypto.kt`: SRP/HKDF/X25519/Ed25519/
+  ChaCha20-Poly1305; only a server-role SRP and the PlayFair static-key blob would be new). Still no NDK.
+
+**Tuning knobs** (one place, top of `AirPlayPhotoReceiver.kt`): `FEATURES`, `MODEL`, `SRCVERS`. If the
+frame doesn't appear in the picker or iOS demands pairing, these are the first things to experiment with
+(e.g. a newer `model`/`srcvers`, or adding/removing feature bits).
+
+### 9.5 Still out of scope (unchanged)
+Screen **mirroring**, **video** (`/play` streaming), and the **FairPlay + H.264-decode** path — the
+large native effort of §2/§5. Not started; no stubs beyond the loud-logged 403s above.
