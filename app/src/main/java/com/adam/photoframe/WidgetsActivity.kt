@@ -78,6 +78,7 @@ class WidgetsActivity : AppCompatActivity() {
     private var newsHeadlines: List<WidgetData.Headline> = emptyList()
     private var newsIndex = 0
     private val newsRotate = Runnable { rotateNews() }
+    private var activeSheet: Dialog? = null   // the open action/text sheet, dismissed on destroy
 
     // ---- edit mode (jiggle + flip-to-settings) ----
     private var editMode = false
@@ -149,6 +150,9 @@ class WidgetsActivity : AppCompatActivity() {
         // Catch any delayed poll a coroutine re-queued after onPause, so it can't fire against a dead
         // Activity (which would run view code post-destroy and pin the Activity + its backdrop bitmap).
         mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
+        // Dismiss an open sheet so IdleReturn finishing this screen (or a config change) can't leak its
+        // window.
+        try { activeSheet?.dismiss() } catch (_: Exception) {}; activeSheet = null
         super.onDestroy()
     }
 
@@ -720,6 +724,7 @@ class WidgetsActivity : AppCompatActivity() {
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             }
         }
+        activeSheet = dialog
         dialog.show()
     }
 
@@ -792,6 +797,7 @@ class WidgetsActivity : AppCompatActivity() {
             }
             setOnShowListener { field.requestFocus() }
         }
+        activeSheet = dialog
         dialog.show()
     }
 

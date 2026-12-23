@@ -85,6 +85,7 @@ class SlideshowActivity : AppCompatActivity() {
     private var lastInteraction = 0L
     private val wakeMs = 3 * 60_000L
     private val redimRun = Runnable { applyBrightness() }
+    private var activeDialog: android.app.Dialog? = null   // open Wi-Fi password sheet, dismissed on destroy
 
     // Manual navigation: a swipe sends +1 (next) / -1 (prev); the slideshow wait resumes on it.
     private var slideIndex = 0
@@ -292,7 +293,7 @@ class SlideshowActivity : AppCompatActivity() {
         player?.pause()
         apDiscovery?.stop(); apDiscovery = null
     }
-    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); b.root.removeCallbacks(redimRun); releaseLocks(); player?.release(); player = null }
+    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); b.root.removeCallbacks(redimRun); try { activeDialog?.dismiss() } catch (_: Exception) {}; releaseLocks(); player?.release(); player = null }
 
     private fun acquireLocks() {
         releaseLocks()   // avoid leaking the previous locks if onCreate runs again (config-change recreate)
@@ -827,6 +828,7 @@ class SlideshowActivity : AppCompatActivity() {
             }
             setOnShowListener { field.requestFocus() }
         }
+        activeDialog = dialog
         dialog.show()
     }
 
