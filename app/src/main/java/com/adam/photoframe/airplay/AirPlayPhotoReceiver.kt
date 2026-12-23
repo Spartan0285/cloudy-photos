@@ -11,7 +11,11 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * A pure-Kotlin AirPlay **photo** receiver — no NDK, no FairPlay, no H.264. The frame advertises
@@ -54,6 +58,19 @@ internal class AirPlayPhotoReceiver(
     @Volatile private var running = false
     /** Open client connections, so [stop] can tear reverse-channel sockets down. */
     private val conns = CopyOnWriteArrayList<Socket>()
+    /** The client's long-term Ed25519 public key from the last pair-setup, reused in pair-verify
+     *  step 0 if that step's body omits it. */
+    @Volatile private var lastClientEdPub: ByteArray? = null
+
+    /** Per-connection pair-verify state: the AES-CTR cipher (its keystream must continue across the
+     *  two pair-verify requests on one connection) plus the two X25519 public keys for signature
+     *  verification in step 0. */
+    private class RxConn {
+        var pvCipher: Cipher? = null
+        var ourCurvePub: ByteArray? = null
+        var clientCurvePub: ByteArray? = null
+        var clientEdPub: ByteArray? = null
+    }
 
     override fun start(
         displayName: String,
@@ -209,6 +226,7 @@ internal class AirPlayPhotoReceiver(
         val inp = c.getInputStream()
         val out = c.getOutputStream()
         val peer = c.inetAddress?.hostAddress
+        val conn = RxConn()
         while (running && !c.isClosed) {
             val requestLine = readAsciiLine(inp) ?: return   // EOF → client hung up
             if (requestLine.isEmpty()) continue
@@ -230,7 +248,7 @@ internal class AirPlayPhotoReceiver(
             Log.i(TAG, "<= $method $path  from $peer  ct=${headers["content-type"]} len=$contentLength" +
                 (headers["x-apple-session-id"]?.let { "  session=$it" } ?: ""))
 
-            val keepOpen = dispatch(method, path, headers, body, out)
+            val keepOpen = dispatch(method, path, headers, body, out, conn)
             if (!keepOpen) return
         }
     }
@@ -242,6 +260,7 @@ internal class AirPlayPhotoReceiver(
         headers: Map<String, String>,
         body: ByteArray,
         out: OutputStream,
+        conn: RxConn,
     ): Boolean {
         val path = rawPath.substringBefore('?')
         return when {
@@ -291,13 +310,19 @@ internal class AirPlayPhotoReceiver(
                 true
             }
 
-            // If iOS reaches for these, it chose the AirPlay-2 path and the simple photo path is NOT
-            // available on this iOS without a full pairing/FairPlay implementation. Logged loudly so a
-            // device test is conclusive. We reject so iOS fails fast rather than hanging.
-            path == "/pair-setup" || path == "/pair-verify" || path == "/fp-setup" ||
-                path == "/fp-setup2" || path == "/auth-setup" || path == "/pair-pin-start" -> {
-                Log.w(TAG, "!! iOS requested AirPlay-2 handshake endpoint: $method $path " +
-                    "(len=${body.size}) — simple photo path unavailable; see docs/airplay-research.md §9")
+            // AirPlay-2 transient pairing (the path a modern iPhone takes — see research doc §10/§11).
+            // pair-setup: client sends its 32-byte Ed25519 pub; we return ours.
+            method == "POST" && path == "/pair-setup" -> { handlePairSetup(body, out); true }
+            // pair-verify: step 1 (first byte 0x01) = X25519 key exchange + our signature; step 0
+            // (first byte 0x00) = verify the client's signature. After this the session is paired.
+            method == "POST" && path == "/pair-verify" -> { handlePairVerify(body, out, conn); true }
+
+            // Not yet implemented — if iOS reaches these it wants FairPlay (fp-setup) or the SRP PIN
+            // flow. Logged loudly + 403'd so the next device test is conclusive (research doc §11).
+            path == "/fp-setup" || path == "/fp-setup2" || path == "/auth-setup" ||
+                path == "/pair-pin-start" || path == "/pair-add" || path == "/pair-list" -> {
+                Log.w(TAG, "!! iOS requested unimplemented handshake endpoint: $method $path " +
+                    "(len=${body.size}) — see docs/airplay-research.md §11")
                 writeStatus(out, 403)
                 true
             }
@@ -353,6 +378,80 @@ internal class AirPlayPhotoReceiver(
         </plist>
     """.trimIndent()
 
+    // ---------------- AirPlay-2 transient pairing (Curve25519 / Ed25519 / AES-CTR) ----------------
+
+    /**
+     * `POST /pair-setup` (octet-stream, 32-byte body = the client's long-term Ed25519 public key).
+     * Respond with THIS receiver's 32-byte Ed25519 public key. (Transient pairing — no SRP, no PIN;
+     * we don't persist the client key beyond [lastClientEdPub] for the verify step.)
+     */
+    private fun handlePairSetup(body: ByteArray, out: OutputStream) {
+        if (body.size >= 32) lastClientEdPub = body.copyOf(32)
+        val ourEdPub = Ed25519Util.publicKey(ed25519Seed())
+        Log.i(TAG, "pair-setup: returning our Ed25519 pub (clientEdPub ${if (body.size >= 32) "stored" else "absent"})")
+        writeBody(out, 200, "application/octet-stream", ourEdPub)
+    }
+
+    /**
+     * `POST /pair-verify` — two steps, keyed by the first body byte.
+     *  Step 1 (0x01): body = flags(4) ‖ client X25519 pub(32) [‖ client Ed25519 pub(32)]. We make an
+     *   ephemeral X25519 pair, ECDH, derive AES-128-CTR key/IV = SHA512("Pair-Verify-AES-Key"/"-IV" ‖
+     *   shared)[:16], Ed25519-sign (ourCurvePub ‖ clientCurvePub), AES-CTR-encrypt that signature, and
+     *   return ourCurvePub(32) ‖ encryptedSig(64). The AES cipher is kept on [conn] for step 0.
+     *  Step 0 (0x00): body = flags(4) ‖ encrypted client signature(64). We continue the same CTR stream
+     *   to decrypt, best-effort Ed25519-verify it, and return 200 (empty). Verification is non-fatal —
+     *   this is a private receiver, and replying 200 lets iOS proceed so we can observe the next step.
+     */
+    private fun handlePairVerify(body: ByteArray, out: OutputStream, conn: RxConn) {
+        try {
+            val step = if (body.isNotEmpty()) body[0].toInt() and 0xFF else -1
+            if (step == 1) {
+                if (body.size < 4 + 32) { Log.w(TAG, "pair-verify step1 too short (${body.size})"); writeStatus(out, 400); return }
+                val clientCurvePub = body.copyOfRange(4, 36)
+                val clientEdPub = if (body.size >= 68) body.copyOfRange(36, 68) else lastClientEdPub
+                val (ourPriv, ourCurvePub) = X25519Util.generate()
+                val shared = X25519Util.shared(ourPriv, clientCurvePub)
+                val aesKey = sha512("Pair-Verify-AES-Key".toByteArray(Charsets.US_ASCII), shared).copyOf(16)
+                val aesIv = sha512("Pair-Verify-AES-IV".toByteArray(Charsets.US_ASCII), shared).copyOf(16)
+                val signature = Ed25519Util.sign(ed25519Seed(), ourCurvePub + clientCurvePub)
+                val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                    init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(aesIv))
+                }
+                val encSig = cipher.update(signature)
+                conn.pvCipher = cipher
+                conn.ourCurvePub = ourCurvePub
+                conn.clientCurvePub = clientCurvePub
+                conn.clientEdPub = clientEdPub
+                Log.i(TAG, "pair-verify step1: X25519 exchange ok, signed+sealed (clientEdPub ${if (clientEdPub != null) "known" else "unknown"})")
+                writeBody(out, 200, "application/octet-stream", ourCurvePub + encSig)
+            } else {
+                // Step 0: decrypt + best-effort verify the client's signature.
+                val cipher = conn.pvCipher
+                if (cipher != null && body.size >= 4 + 64) {
+                    val clientSig = cipher.update(body.copyOfRange(4, 68))
+                    val edPub = conn.clientEdPub
+                    val ourPub = conn.ourCurvePub; val cliPub = conn.clientCurvePub
+                    val ok = if (edPub != null && ourPub != null && cliPub != null)
+                        Ed25519Util.verify(edPub, cliPub + ourPub, clientSig) else null
+                    Log.i(TAG, "pair-verify step0: client signature ${when (ok) { true -> "VERIFIED"; false -> "mismatch (accepting anyway)"; null -> "unverifiable (accepting)" }}")
+                } else {
+                    Log.w(TAG, "pair-verify step0 without step1 state or short body (${body.size})")
+                }
+                conn.pvCipher = null
+                writeStatus(out, 200)   // paired; let iOS proceed to the next request
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "pair-verify failed: ${t.message}")
+            writeStatus(out, 500)
+        }
+    }
+
+    private fun sha512(vararg parts: ByteArray): ByteArray {
+        val md = MessageDigest.getInstance("SHA-512")
+        for (p in parts) md.update(p)
+        return md.digest()
+    }
+
     // ---------------- Low-level HTTP I/O (binary-safe) ----------------
 
     private fun writeStatus(out: OutputStream, code: Int, extra: String = "") {
@@ -375,7 +474,8 @@ internal class AirPlayPhotoReceiver(
 
     private fun statusText(code: Int): String = when (code) {
         200 -> "200 OK"; 400 -> "400 Bad Request"; 403 -> "403 Forbidden"
-        404 -> "404 Not Found"; 501 -> "501 Not Implemented"; else -> "$code Status"
+        404 -> "404 Not Found"; 500 -> "500 Internal Server Error"
+        501 -> "501 Not Implemented"; else -> "$code Status"
     }
 
     /** Read one CRLF/LF-terminated ASCII line (header/request line). Returns null at EOF. */
