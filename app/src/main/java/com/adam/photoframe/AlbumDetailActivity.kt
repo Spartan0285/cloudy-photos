@@ -52,7 +52,10 @@ class AlbumDetailActivity : AppCompatActivity() {
     private var mediaFilter = MediaFilter.ALL
     private var comments: List<AlbumComment> = emptyList()
 
-    private val selected = linkedSetOf<Int>()
+    // Keyed by stable Photo.id, NOT grid position: the album refreshes from the network in the
+    // background and re-sorts/adds items, which would otherwise shift what each position points at and
+    // hide the wrong photos.
+    private val selected = linkedSetOf<String>()
     private var selectMode = false
 
     private lateinit var gridAdapter: GridAdapter
@@ -61,6 +64,10 @@ class AlbumDetailActivity : AppCompatActivity() {
     private val tfReg by lazy { androidx.core.content.res.ResourcesCompat.getFont(this, R.font.sf_pro_text_regular) }
 
     private fun applyFilter() {
+        // If the viewer is open, remember which photo is showing so a background album refresh
+        // (which re-sorts/adds items) can't silently slide the pager onto a different photo.
+        val anchorId = if (b.viewer.visibility == View.VISIBLE)
+            visiblePhotos.getOrNull(b.pager.currentItem)?.id else null
         visiblePhotos = when (mediaFilter) {
             MediaFilter.ALL -> photos
             MediaFilter.PHOTOS -> photos.filter { !it.isVideo }
@@ -68,6 +75,10 @@ class AlbumDetailActivity : AppCompatActivity() {
         }
         gridAdapter.notifyDataSetChanged()
         viewerAdapter.notifyDataSetChanged()
+        if (anchorId != null) {
+            val idx = visiblePhotos.indexOfFirst { it.id == anchorId }
+            if (idx >= 0 && idx != b.pager.currentItem) b.pager.setCurrentItem(idx, false)
+        }
     }
 
     private fun showFilterMenu() {
@@ -270,7 +281,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             val p = visiblePhotos[position]
             bindThumb(h.thumb, p)
             val hidden = prefs.isHidden(p.id)
-            val isSel = selected.contains(position)
+            val isSel = selected.contains(p.id)
             h.hiddenIcon.visibility = if (hidden && !selectMode) View.VISIBLE else View.GONE
             h.check.visibility = if (selectMode) View.VISIBLE else View.GONE
             h.check.setImageResource(if (isSel) R.drawable.ic_check_circle else R.drawable.ic_circle_empty)
@@ -297,6 +308,7 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     /** Natural width of the "Select" pill, captured once so the morph can return to it. */
     private var selectPillWidth = 0
+    private var selectAnim: android.animation.ValueAnimator? = null
 
     private fun enterSelectMode() {
         selectMode = true
@@ -323,6 +335,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             selectPillWidth = btn.width.takeIf { it > 0 }
                 ?: run { btn.measure(0, 0); btn.measuredWidth }
         }
+        selectAnim?.cancel()   // don't let a prior morph's end-listener fight this one over the width
         val from = btn.width.takeIf { it > 0 } ?: selectPillWidth
         val to = if (toClose) dp(44) else selectPillWidth
         if (toClose) {
@@ -330,7 +343,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         } else {
             btn.text = "Select"; btn.typeface = tfReg; btn.setPadding(dp(18), 0, dp(18), 0)
         }
-        android.animation.ValueAnimator.ofInt(from, to).apply {
+        selectAnim = android.animation.ValueAnimator.ofInt(from, to).apply {
             duration = 260
             interpolator = zoomEase
             addUpdateListener { va ->
@@ -361,13 +374,14 @@ class AlbumDetailActivity : AppCompatActivity() {
     }
 
     private fun toggleSel(pos: Int) {
-        if (!selected.add(pos)) selected.remove(pos)
+        val id = visiblePhotos.getOrNull(pos)?.id ?: return
+        if (!selected.add(id)) selected.remove(id)
         gridAdapter.notifyItemChanged(pos)
     }
 
     private fun applyHidden(hidden: Boolean) {
         if (selected.isEmpty()) { exitSelectMode(); return }
-        selected.forEach { i -> visiblePhotos.getOrNull(i)?.let { prefs.setHidden(it.id, hidden) } }
+        selected.forEach { id -> prefs.setHidden(id, hidden) }
         exitSelectMode()
     }
 

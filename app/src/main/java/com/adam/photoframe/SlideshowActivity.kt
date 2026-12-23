@@ -288,10 +288,11 @@ class SlideshowActivity : AppCompatActivity() {
         super.onPause()
         slideshowJob?.cancel()
         activityJob?.cancel(); b.activityOverlay.visibility = View.GONE
+        b.root.removeCallbacks(redimRun)   // don't let the 3-min re-dim fire while another screen is up
         player?.pause()
         apDiscovery?.stop(); apDiscovery = null
     }
-    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); releaseLocks(); player?.release(); player = null }
+    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); b.root.removeCallbacks(redimRun); releaseLocks(); player?.release(); player = null }
 
     private fun acquireLocks() {
         releaseLocks()   // avoid leaking the previous locks if onCreate runs again (config-change recreate)

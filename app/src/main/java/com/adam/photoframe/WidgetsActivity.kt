@@ -145,6 +145,12 @@ class WidgetsActivity : AppCompatActivity() {
         mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
         stopJiggle(); editAnim?.cancel()   // never leave the infinite jiggle animators running (e.g. Frame tab calls finish() mid-edit)
     }
+    override fun onDestroy() {
+        // Catch any delayed poll a coroutine re-queued after onPause, so it can't fire against a dead
+        // Activity (which would run view code post-destroy and pin the Activity + its backdrop bitmap).
+        mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
+        super.onDestroy()
+    }
 
     // ---------------- backdrop (last frame photo, blurred + dimmed) ----------------
 
@@ -496,7 +502,7 @@ class WidgetsActivity : AppCompatActivity() {
 
     private fun scheduleNewsRotation() {
         newsHandler.removeCallbacks(newsRotate)
-        if (newsHeadlines.size < 2) return
+        if (newsHeadlines.size < 2 || isDestroyed || isFinishing) return
         newsHandler.postDelayed(newsRotate, prefs.widgetNewsRotateSec.coerceAtLeast(5) * 1000L)
     }
 
@@ -587,7 +593,7 @@ class WidgetsActivity : AppCompatActivity() {
             applyGlass(mlbCard)
 
             // Poll live games so the frame updates during the game.
-            if (live && !DEV_MOCK_LIVE) mlbHandler.postDelayed(mlbRefresh, 20_000L)
+            if (live && !DEV_MOCK_LIVE && !isDestroyed && !isFinishing) mlbHandler.postDelayed(mlbRefresh, 20_000L)
         }
     }
 
@@ -1072,6 +1078,7 @@ class WidgetsActivity : AppCompatActivity() {
 
     private fun scheduleNews() {
         newsHandler.removeCallbacks(newsRefresh)
+        if (isDestroyed || isFinishing) return
         val ms = prefs.widgetNewsIntervalMin.coerceAtLeast(5) * 60_000L
         newsHandler.postDelayed(newsRefresh, ms)
     }
