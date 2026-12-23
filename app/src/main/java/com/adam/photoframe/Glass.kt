@@ -193,6 +193,18 @@ object Glass {
         view.background = pill(light)
         view.foreground = if (light) null
             else GlassEdgeDrawable(view.resources.displayMetrics.density, -1f, 0.5f)
+        liftGlass(view)
+    }
+
+    /** The kit's glass drop shadow (--ios-glass-shadow's 0 6px 22px rgb(0 0 0 / .10)) as native view
+     *  elevation, so floating chrome lifts off the photo behind it like real iOS Liquid Glass. */
+    private fun liftGlass(view: android.view.View) {
+        val d = view.resources.displayMetrics.density
+        view.elevation = d * 7f
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            view.outlineSpotShadowColor = 0x33000000
+            view.outlineAmbientShadowColor = 0x1A000000
+        }
     }
 
     /**
@@ -206,5 +218,6 @@ object Glass {
         view.background = circle(light)
         view.foreground = if (light) null
             else GlassEdgeDrawable(view.resources.displayMetrics.density, -1f, 0.5f)
+        liftGlass(view)
     }
 }
