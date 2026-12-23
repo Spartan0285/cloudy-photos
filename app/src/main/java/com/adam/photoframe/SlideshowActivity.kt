@@ -73,6 +73,10 @@ class SlideshowActivity : AppCompatActivity() {
     private var videoMuted = true
     // The id of the photo/video currently on screen, for the double-tap "open in Library" gesture.
     @Volatile private var currentPhotoId: String? = null
+    private var castBmpA: Bitmap? = null          // the live slide's bitmaps, so a fresh cast starts on it
+    private var castBmpB: Bitmap? = null
+    private var castOverlay: View? = null         // dark "Playing on <TV>" cover shown while casting
+    private var castOverlayLabel: android.widget.TextView? = null
 
     // AirPlay (beta): one cast session, kept fed with the current slide; a discovery that runs only
     // while the receiver card is open; the receiver tentatively picked in that card.
@@ -956,7 +960,7 @@ class SlideshowActivity : AppCompatActivity() {
     private fun updateAirplayFooter(footer: android.widget.TextView) {
         if (caster.casting) {
             footer.text = "Stop AirPlay"; footer.setTextColor(0xFFFF383C.toInt()); footer.alpha = 1f
-            footer.setOnClickListener { caster.stop(); updateAirplayFooter(footer) }
+            footer.setOnClickListener { caster.stop(); setCastOverlay(false); updateAirplayFooter(footer) }
         } else {
             footer.text = "Start AirPlay"; footer.setTextColor(0xFF0091FF.toInt())
             val dev = apSelected ?: apDevices.values.firstOrNull { it.isResolved }
@@ -980,8 +984,61 @@ class SlideshowActivity : AppCompatActivity() {
                 AirPlay2Caster.Result.FAILED -> "${device.name} didn\u2019t accept the photo (HTTP) \u2014 see logcat"
             }
             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
-            if (result == AirPlay2Caster.Result.OK) dismissMorph()
+            if (result == AirPlay2Caster.Result.OK) {
+                setCastOverlay(true, device.name)
+                caster.sendSlide(castBmpA, castBmpB)   // start on the current full-res slide at once
+                dismissMorph()
+            }
         }
+    }
+
+    /** iOS-style AirPlay cover on the frame while casting: the content is on the TV, not here. The
+     *  slideshow keeps running behind it to feed the stream; a tap stops the cast. */
+    private fun setCastOverlay(on: Boolean, name: String? = null) {
+        if (on) {
+            val ov = castOverlay ?: buildCastOverlay().also { castOverlay = it; b.root.addView(it) }
+            castOverlayLabel?.text = "Playing on ${name?.takeUnless { it.isBlank() } ?: "Apple TV"}"
+            ov.bringToFront()
+            ov.visibility = View.VISIBLE
+            ov.animate().cancel(); ov.alpha = 0f
+            ov.animate().alpha(1f).setDuration(320).start()
+        } else {
+            val ov = castOverlay ?: return
+            ov.animate().cancel()
+            ov.animate().alpha(0f).setDuration(280).withEndAction { ov.visibility = View.GONE }.start()
+        }
+    }
+
+    private fun buildCastOverlay(): View {
+        val wrap = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundColor(0xF00B0B0C.toInt())   // near-black, like the iOS AirPlay screen
+            isClickable = true; isFocusable = true    // swallow taps so the slideshow behind isn't poked
+            setOnClickListener { caster.stop(); setCastOverlay(false) }
+        }
+        val col = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+        col.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_airplay)
+            setColorFilter(0xFFFFFFFF.toInt())
+            layoutParams = android.widget.LinearLayout.LayoutParams(dp(92), dp(92))
+        })
+        castOverlayLabel = android.widget.TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 22f; typeface = tfRegular
+            gravity = Gravity.CENTER; setPadding(dp(28), dp(26), dp(28), dp(6))
+        }
+        col.addView(castOverlayLabel)
+        col.addView(android.widget.TextView(this).apply {
+            text = "Tap to stop"; setTextColor(0x80FFFFFF.toInt()); textSize = 14f
+            typeface = tfRegular; gravity = Gravity.CENTER
+        })
+        wrap.addView(col)
+        return wrap
     }
 
     /** JPEG for the current slide to cast: the cached thumb for the shown photo (null when none yet). */
@@ -1274,10 +1331,12 @@ class SlideshowActivity : AppCompatActivity() {
             applyInfo(items[0])   // caption comes from the primary photo
             prefs.lastFrameId = items[0].id   // Widgets screen uses the last shown photo as its backdrop
             currentPhotoId = items[0].id      // double-tap opens this exact photo in the Library
+            castBmpA = bmps[0]; castBmpB = bmps.getOrNull(1)     // remember the live slide for a fresh cast
             if (caster.casting) {                                // keep the AirPlay receiver on the live slide
-                val jb = currentCastJpeg()
-                Log.i("AirPlay2", "slide advance -> cast id=${items[0].id} jpeg=${jb?.size ?: -1}")
-                caster.send(jb)
+                Log.i("AirPlay2", "slide advance -> cast id=${items[0].id} two=${bmps.size == 2}")
+                caster.sendSlide(bmps[0], bmps.getOrNull(1))
+            } else if (castOverlay?.visibility == View.VISIBLE) {
+                setCastOverlay(false)                            // cast ended elsewhere → drop the cover
             }
             startActivityOverlay(items)
             if (topBarUp) applyChromeGlass(fade = true)

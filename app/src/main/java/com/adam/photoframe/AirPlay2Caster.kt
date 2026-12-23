@@ -1,6 +1,7 @@
 package com.adam.photoframe
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
 import com.adam.photoframe.airplay.AirPlay2EventChannel
@@ -98,7 +99,9 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                             // segments in the background while the rest of the handshake runs.
                             lv = LiveHls()
                             val server = lv!!
-                            enc = CanvasEncoder(onSegment = { i, b, dur -> server.addSegment(i, b, dur) })
+                            val kenBurns = try { Prefs(ctx).transition == 0 } catch (_: Exception) { true }
+                            enc = CanvasEncoder(slideSeconds = slideSeconds, kenBurns = kenBurns,
+                                onSegment = { i, b, dur -> server.addSegment(i, b, dur) })
                             val hp = server.start()
                             enc!!.start(bmp)
                             mediaBase = "http://${l.localIp}:$hp/live.m3u8"; seq = 0
@@ -140,6 +143,35 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         }
     }
 
+    /**
+     * Swap the live slide to [a] (single) or [a]+[b] (2-up, split 50/50 on the TV). Preferred over
+     * [send]: it hands the encoder the full-res bitmaps so Ken Burns and the 2-up split stay crisp.
+     */
+    fun sendSlide(a: Bitmap?, b: Bitmap?) {
+        val first = a ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                mutex.withLock {
+                    try {
+                        link ?: return@withLock
+                        val enc = encoder
+                        if (enc != null) {
+                            enc.setSlide(first, b)
+                            Log.i("AirPlay2", "sendSlide(): live slide swapped two=${b != null}")
+                        } else {
+                            val srv = server ?: return@withLock
+                            srv.update(PhotoVideo.encode(first, seconds = clipSeconds), "video/mp4")
+                            Log.i("AirPlay2", "sendSlide(): clip bytes updated (shows at next loop)")
+                        }
+                    } catch (t: Throwable) {
+                        // Never crash the HOME launcher from here.
+                        Log.w("AirPlay2", "sendSlide() failed", t)
+                    }
+                }
+            }
+        }
+    }
+
     /** Swap the slide: re-encode to video, update the served bytes, and re-queue so the TV refetches. */
     fun send(jpeg: ByteArray?) {
         val j = jpeg ?: return
@@ -153,7 +185,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                             // Live canvas: cross-fade the running stream to the new slide in place —
                             // no re-queue, no reload, the TV just sees the stream's content change.
                             val bmp = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return@withLock
-                            enc.setSlide(bmp)
+                            enc.setSlide(bmp, null)
                             Log.i("AirPlay2", "send(): live slide swapped")
                         } else {
                             val srv = server ?: return@withLock

@@ -3,11 +3,13 @@ package com.adam.photoframe.airplay
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.util.Log
+import kotlin.random.Random
 
 /**
  * A continuously-running H.264 encoder for the AirPlay live-canvas. Unlike [PhotoVideo] (which encodes
@@ -16,16 +18,21 @@ import android.util.Log
  * [setSlide] is called. The encoded access units are packetized by [TsMuxer] into the live HLS
  * segments [LiveHls] serves, so the TV sees one unbroken stream and slide changes appear in place.
  *
+ * It mirrors the frame's look: a single photo gets a slow Ken Burns pan/zoom over a blurred fill, and a
+ * 2-up pair is split 50/50 across the (landscape) TV, each half centre-cropped and gently panning.
+ *
  * ByteBuffer (YUV420) input, reusing [PhotoVideo]'s colour conversion. Frames are paced to wall-clock
- * time (PTS = elapsed real time) so the live stream tracks real time even if the frame hiccups. While
- * a slide is static the composited YUV is cached, so the steady state is cheap on this weak hardware;
- * only the brief cross-fade window does per-frame compositing.
+ * time (PTS = elapsed real time) so the live stream tracks real time even if the frame hiccups. When
+ * Ken Burns is off and no cross-fade is in flight the composited YUV is cached, so a static slide costs
+ * almost nothing; Ken Burns recomposites every frame (that is the motion).
  */
 class CanvasEncoder(
     private val width: Int = 1280,
     private val height: Int = 720,
     private val fps: Int = 12,
     private val bitRate: Int = 6_000_000,
+    private val slideSeconds: Int = 10,
+    private val kenBurns: Boolean = true,
     onSegment: (index: Int, bytes: ByteArray, durationSec: Double) -> Unit,
 ) {
     private val w = width - width % 2
@@ -36,18 +43,31 @@ class CanvasEncoder(
     private val canvas = Canvas(composite)
     private val pixels = IntArray(w * h)
     private val fitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val matrix = Matrix()
 
     @Volatile private var codec: MediaCodec? = null
     private var colorFormat = 0
 
-    // Current + outgoing slide and the cross-fade clock.
-    @Volatile private var curSlide: Bitmap? = null
-    @Volatile private var prevSlide: Bitmap? = null
-    @Volatile private var fadeStartMs = 0L
-    private val fadeMs = 420L
+    /** One shown slide: 1 photo (+ blurred fill) or a 2-up pair, plus its own Ken Burns drift/clock. */
+    private class Slide(
+        val a: Bitmap, val b: Bitmap?, val bg: Bitmap?,
+        val startMs: Long,
+        val driftAx: Float, val driftAy: Float, val driftBx: Float, val driftBy: Float,
+    ) {
+        fun recycle() {
+            try { a.recycle() } catch (_: Exception) {}
+            try { b?.recycle() } catch (_: Exception) {}
+            try { bg?.recycle() } catch (_: Exception) {}
+        }
+    }
 
-    @Volatile private var cachedYuv: ByteArray? = null     // reused while the slide is static
-    @Volatile private var dirty = true                      // recompose needed (new slide / mid-fade)
+    @Volatile private var cur: Slide? = null
+    @Volatile private var prev: Slide? = null
+    @Volatile private var fadeStartMs = 0L
+    private val fadeMs = 600L
+
+    @Volatile private var cachedYuv: ByteArray? = null     // reused while the slide is static (no Ken Burns)
+    @Volatile private var dirty = true
 
     @Volatile private var running = false
     private var thread: Thread? = null
@@ -73,18 +93,26 @@ class CanvasEncoder(
             throw t
         }
         codec = c
-        curSlide = first; dirty = true
+        cur = buildSlide(first, null)
+        dirty = true
         running = true
         thread = Thread({ loop() }, "airplay-canvas").apply { isDaemon = true; start() }
-        Log.i(TAG, "canvas encoder started ${w}x$h @${fps}fps")
+        Log.i(TAG, "canvas encoder started ${w}x$h @${fps}fps kenBurns=$kenBurns")
     }
 
-    /** Cross-fade to [next]. Called from the cast path on each slide change; returns at once. */
-    fun setSlide(next: Bitmap) {
-        prevSlide = curSlide
-        curSlide = next
+    /**
+     * Cross-fade to a new slide: [a] alone (single, blurred fill) or [a]+[b] split 50/50 (2-up).
+     * Owns copies of the bitmaps so it is safe against the caller recycling/reusing the originals.
+     * Called from the cast path on each slide change; returns at once.
+     */
+    fun setSlide(a: Bitmap, b: Bitmap?) {
+        val next = buildSlide(a, b)
+        val old = prev
+        prev = cur
+        cur = next
         fadeStartMs = System.currentTimeMillis()
         dirty = true
+        old?.recycle()   // the slide from two swaps ago; its fade finished long before now
     }
 
     fun stop() {
@@ -94,8 +122,11 @@ class CanvasEncoder(
         try { c?.stop() } catch (_: Exception) {}
         try { c?.release() } catch (_: Exception) {}
         try { composite.recycle() } catch (_: Exception) {}
+        cur?.recycle(); prev?.recycle(); cur = null; prev = null
         Log.i(TAG, "canvas encoder stopped")
     }
+
+    // ---- compositing -------------------------------------------------------------------------
 
     private fun loop() {
         val c = codec ?: return
@@ -105,9 +136,10 @@ class CanvasEncoder(
         var nextFrameMs = 0L
         try {
             while (running) {
-                // Pace to wall-clock so PTS tracks real time (live).
+                // Pace to wall-clock so PTS tracks real time (live). If compositing can't keep up the
+                // sleep is simply skipped — the stream stays live at a lower frame rate.
                 val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
-                if (elapsedMs < nextFrameMs) { Thread.sleep((nextFrameMs - elapsedMs).coerceIn(1, frameDurMs)); }
+                if (elapsedMs < nextFrameMs) Thread.sleep((nextFrameMs - elapsedMs).coerceIn(1, frameDurMs))
                 nextFrameMs += frameDurMs
                 val ptsUs = (System.nanoTime() - startNanos) / 1000L
 
@@ -120,7 +152,6 @@ class CanvasEncoder(
                 }
                 drain(c, info, endOfStream = false)
             }
-            // flush the tail
             val inIdx = c.dequeueInputBuffer(10_000)
             if (inIdx >= 0) c.queueInputBuffer(inIdx, 0, 0,
                 (System.nanoTime() - startNanos) / 1000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -135,11 +166,7 @@ class CanvasEncoder(
         while (true) {
             val outIdx = c.dequeueOutputBuffer(info, if (endOfStream) 10_000 else 0)
             if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) { if (!endOfStream) return else continue }
-            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                // SPS/PPS also arrive here via outputFormat csd-0/csd-1 on some devices; we instead
-                // capture them from the CODEC_CONFIG buffer below, which is universal.
-                continue
-            }
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue   // SPS/PPS taken from CODEC_CONFIG below
             if (outIdx < 0) return
             val out = c.getOutputBuffer(outIdx)!!
             out.position(info.offset); out.limit(info.offset + info.size)
@@ -155,33 +182,107 @@ class CanvasEncoder(
         }
     }
 
-    /** Compose the current frame (static slide, or a cross-fade) into YUV, caching the static case. */
+    /** Compose the current frame (static slide, or a cross-fade), caching the static non-motion case. */
     private fun composeFrame(): ByteArray {
-        val fading = prevSlide != null && (System.currentTimeMillis() - fadeStartMs) < fadeMs
-        if (!fading && !dirty) cachedYuv?.let { return it }           // steady state: reuse
+        val fading = prev != null && (System.currentTimeMillis() - fadeStartMs) < fadeMs
+        if (!kenBurns && !fading && !dirty) cachedYuv?.let { return it }   // steady state: reuse
 
         canvas.drawColor(Color.BLACK)
         if (fading) {
             val t = ((System.currentTimeMillis() - fadeStartMs).toFloat() / fadeMs).coerceIn(0f, 1f)
-            prevSlide?.let { drawFit(it, (255 * (1f - t)).toInt()) }
-            curSlide?.let { drawFit(it, (255 * t).toInt()) }
+            prev?.let { drawSlide(it, (255 * (1f - t)).toInt()) }
+            cur?.let { drawSlide(it, (255 * t).toInt()) }
         } else {
-            prevSlide = null
-            curSlide?.let { drawFit(it, 255) }
+            prev = null
+            cur?.let { drawSlide(it, 255) }
         }
         composite.getPixels(pixels, 0, w, 0, 0, w, h)
         val yuv = PhotoVideo.argbToYuv(pixels, w, h, colorFormat)
-        if (!fading) { cachedYuv = yuv; dirty = false }               // cache once the fade settles
+        if (!kenBurns && !fading) { cachedYuv = yuv; dirty = false }
         return yuv
     }
 
-    private fun drawFit(src: Bitmap, alpha: Int) {
-        val scale = minOf(w.toFloat() / src.width, h.toFloat() / src.height)
-        val dw = src.width * scale; val dh = src.height * scale
-        val left = (w - dw) / 2f; val top = (h - dh) / 2f
-        fitPaint.alpha = alpha
-        canvas.drawBitmap(src, null, RectF(left, top, left + dw, top + dh), fitPaint)
+    /** Ken Burns progress for a slide: 0 at its start, easing to 1 over the slide interval. */
+    private fun progress(s: Slide): Float {
+        if (!kenBurns) return 0f
+        val p = ((System.currentTimeMillis() - s.startMs).toFloat() / (slideSeconds * 1000f)).coerceIn(0f, 1f)
+        return p * p * (3f - 2f * p)   // smoothstep ease-in-out
     }
 
-    companion object { private const val TAG = "AirPlay2" }
+    private fun drawSlide(s: Slide, alpha: Int) {
+        val e = progress(s)
+        if (s.b == null) {
+            s.bg?.let { if (!it.isRecycled) { fitPaint.alpha = alpha; canvas.drawBitmap(it, null, FULL, fitPaint) } }
+            drawKenBurns(s.a, 0f, 0f, w.toFloat(), h.toFloat(), crop = false, e, s.driftAx, s.driftAy, ZOOM_SINGLE, alpha)
+        } else {
+            val half = w / 2f
+            drawKenBurns(s.a, 0f, 0f, half, h.toFloat(), crop = true, e, s.driftAx, s.driftAy, ZOOM_HALF, alpha)
+            drawKenBurns(s.b, half, 0f, w.toFloat(), h.toFloat(), crop = true, e, s.driftBx, s.driftBy, ZOOM_HALF, alpha)
+        }
+    }
+
+    /** Draw [src] into dest rect with centre-crop (crop) or fit, plus a Ken Burns zoom+drift by ease [e]. */
+    private fun drawKenBurns(
+        src: Bitmap, dl: Float, dt: Float, dr: Float, db: Float,
+        crop: Boolean, e: Float, driftX: Float, driftY: Float, zoom: Float, alpha: Int,
+    ) {
+        if (src.isRecycled) return
+        val dw = dr - dl; val dh = db - dt
+        val base = if (crop) maxOf(dw / src.width, dh / src.height) else minOf(dw / src.width, dh / src.height)
+        val scale = base * (1f + zoom * e)
+        val sw = src.width * scale; val sh = src.height * scale
+        val cx = dl + dw / 2f + driftX * e
+        val cy = dt + dh / 2f + driftY * e
+        matrix.reset(); matrix.postScale(scale, scale); matrix.postTranslate(cx - sw / 2f, cy - sh / 2f)
+        val save = canvas.save()
+        canvas.clipRect(dl, dt, dr, db)
+        fitPaint.alpha = alpha
+        try { canvas.drawBitmap(src, matrix, fitPaint) } catch (_: Exception) {}
+        canvas.restoreToCount(save)
+    }
+
+    // ---- slide construction (owns its bitmaps) -----------------------------------------------
+
+    private fun buildSlide(a: Bitmap, b: Bitmap?): Slide {
+        val now = System.currentTimeMillis()
+        return if (b == null) {
+            Slide(copyScaled(a, COPY_LONG), null, blurFill(a), now,
+                rnd(DRIFT), rnd(DRIFT * 0.7f), 0f, 0f)
+        } else {
+            Slide(copyScaled(a, HALF_LONG), copyScaled(b, HALF_LONG), null, now,
+                rnd(DRIFT), rnd(DRIFT * 0.7f), rnd(DRIFT), rnd(DRIFT * 0.7f))
+        }
+    }
+
+    private fun rnd(span: Float) = (Random.nextFloat() - 0.5f) * span
+
+    /** An owned ARGB_8888 copy of [src] scaled so its long side is at most [maxLong]. Never aliases src. */
+    private fun copyScaled(src: Bitmap, maxLong: Int): Bitmap {
+        val s = minOf(1f, maxLong.toFloat() / maxOf(src.width, src.height))
+        val nw = maxOf(1, (src.width * s).toInt()); val nh = maxOf(1, (src.height * s).toInt())
+        val out = Bitmap.createScaledBitmap(src, nw, nh, true)
+        return if (out === src) src.copy(Bitmap.Config.ARGB_8888, false) else out
+    }
+
+    /** A soft, darkened blurred-fill background (down- then up-sampled), matching the frame's look. */
+    private fun blurFill(src: Bitmap): Bitmap {
+        val small = Bitmap.createScaledBitmap(src, 80, 45, true)
+        val bg = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bg)
+        c.drawBitmap(small, null, FULL, fitPaint)      // upscale a tiny image → cheap blur
+        c.drawColor(0x66000000)                        // darken so the sharp photo reads on top
+        if (small !== src) small.recycle()
+        return bg
+    }
+
+    companion object {
+        private const val TAG = "AirPlay2"
+        private const val ZOOM_SINGLE = 0.10f
+        private const val ZOOM_HALF = 0.08f
+        private const val DRIFT = 44f            // px of pan over a slide
+        private const val COPY_LONG = 1280       // cap for a single photo copy
+        private const val HALF_LONG = 760        // cap for each half of a 2-up
+    }
+
+    private val FULL = RectF(0f, 0f, w.toFloat(), h.toFloat())
 }
