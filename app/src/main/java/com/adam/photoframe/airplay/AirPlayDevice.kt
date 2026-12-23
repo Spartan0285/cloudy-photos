@@ -50,14 +50,14 @@ data class AirPlayDevice(
      */
     val isScreen: Boolean
         get() {
+            // Model is the reliable signal: the audio-only AirPlay families are HomePod (AudioAccessory*)
+            // and AirPort Express (AirPort*); everything else (Apple TV, Mac, AirPlay-capable TVs) is a
+            // screen. The features bitfield does NOT carry a dependable photo/screen bit across tvOS
+            // versions — modern Apple TVs clear the legacy photo bit, so testing it hides real screens.
             val model = (txt["model"] ?: txt["am"] ?: "")
-            if (model.startsWith("AudioAccessory", ignoreCase = true)) return false   // HomePod / HomePod mini
-            // features low word: bit 1 (0x2) = Photo, bit 9 (0x200) = Audio. Hide only affirmatively
-            // audio-only devices (audio yes, photo no); anything else (incl. no features) is kept.
-            val lowWord = (txt["features"] ?: txt["ft"])?.substringBefore(',')?.trim()?.removePrefix("0x")
-            val bits = lowWord?.toLongOrNull(16)
-            if (bits != null && (bits and 0x2L) == 0L && (bits and 0x200L) != 0L) return false
-            return true
+            val audioOnly = model.startsWith("AudioAccessory", ignoreCase = true) ||
+                model.startsWith("AirPort", ignoreCase = true)
+            return !audioOnly
         }
 
     /** Base URL of the device's AirPlay HTTP server, or null if unresolved. */
