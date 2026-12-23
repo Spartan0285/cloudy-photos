@@ -516,11 +516,13 @@ internal class AirPlayPhotoReceiver(
         /** Service instance name; also used by [AirPlayDiscovery] to filter the frame's own ad out. */
         const val SERVICE_NAME = "Cloudy Photos"
 
-        // ---- Advertisement tuning knobs (see class doc & docs/airplay-research.md §9/§10) ----
-        // UxPlay's proven-listed AirPlay-2 record: a modern iPhone only shows receivers advertising a
-        // rich features value + pk/pi. features = 0x5A7FFFF7 (low) , 0x1E (high) as the two-word TXT.
-        private const val FEATURES = "0x5A7FFFF7,0x1E"
-        private const val FEATURES_LOW = 0x5A7FFFF7L
+        // ---- Advertisement tuning knobs (see class doc & docs/airplay-research.md §9/§10/§11.1) ----
+        // Base on UxPlay's proven-listed AirPlay-2 record (features 0x5A7FFFF7,0x1E + pk/pi), but with
+        // the FairPlay/auth bits CLEARED so iOS hopefully skips /fp-setup and uses PUT /photo directly
+        // (Option A experiment, §11.1): bit2 VideoFairPlay 0x4, bit12 FPSAPv2.5 0x1000, bit14
+        // Authentication4 0x4000 → mask 0x5004. 0x5A7FFFF7 & ~0x5004 = 0x5A7FAFF3.
+        private const val FEATURES = "0x5A7FAFF3,0x1E"
+        private const val FEATURES_LOW = 0x5A7FAFF3L
         private const val FEATURES_HIGH = 0x1EL
         private val FEATURES_64 = (FEATURES_HIGH shl 32) or FEATURES_LOW
         private const val MODEL = "AppleTV3,2"
