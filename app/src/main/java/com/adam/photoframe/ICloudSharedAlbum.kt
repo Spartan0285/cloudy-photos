@@ -532,17 +532,25 @@ object ICloudSharedAlbum {
 
     private fun openPost(url: URL, json: String): HttpURLConnection {
         val conn = url.openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.instanceFollowRedirects = false
-        conn.connectTimeout = 15000
-        conn.readTimeout = 20000
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "text/plain")
-        conn.setRequestProperty("Accept", "*/*")
-        conn.setRequestProperty("Origin", "https://www.icloud.com")
-        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15")
-        conn.outputStream.use { it.write(json.toByteArray()) }
-        return conn
+        try {
+            conn.requestMethod = "POST"
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 15000
+            conn.readTimeout = 20000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "text/plain")
+            conn.setRequestProperty("Accept", "*/*")
+            conn.setRequestProperty("Origin", "https://www.icloud.com")
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15")
+            // getOutputStream() triggers connect(); on flaky Wi-Fi it throws. Disconnect before
+            // rethrowing so a failed POST doesn't leak a socket/fd — on a 24/7 frame these would
+            // otherwise accumulate until all networking stalls.
+            conn.outputStream.use { it.write(json.toByteArray()) }
+            return conn
+        } catch (t: Throwable) {
+            conn.disconnect()
+            throw t
+        }
     }
 
     private fun readBody(conn: HttpURLConnection): String {

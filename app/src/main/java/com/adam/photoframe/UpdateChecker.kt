@@ -36,22 +36,23 @@ object UpdateChecker {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "CloudyPhotos")
             }
-            if (conn.responseCode != 200) { conn.disconnect(); return@withContext null }
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-            val json = JSONObject(text)
-            val tag = json.optString("tag_name").removePrefix("v").removePrefix("V").trim()
-            if (tag.isEmpty() || !isNewer(tag, currentVersion)) return@withContext null
-            val assets = json.optJSONArray("assets") ?: return@withContext null
-            var apk: String? = null
-            var size = 0L
-            for (i in 0 until assets.length()) {
-                val a = assets.optJSONObject(i) ?: continue
-                if (a.optString("name").endsWith(".apk", true)) {
-                    apk = a.optString("browser_download_url"); size = a.optLong("size"); break
+            try {
+                if (conn.responseCode != 200) return@withContext null
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(text)
+                val tag = json.optString("tag_name").removePrefix("v").removePrefix("V").trim()
+                if (tag.isEmpty() || !isNewer(tag, currentVersion)) return@withContext null
+                val assets = json.optJSONArray("assets") ?: return@withContext null
+                var apk: String? = null
+                var size = 0L
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    if (a.optString("name").endsWith(".apk", true)) {
+                        apk = a.optString("browser_download_url"); size = a.optLong("size"); break
+                    }
                 }
-            }
-            apk?.let { Update(tag, it, json.optString("body"), size) }
+                apk?.let { Update(tag, it, json.optString("body"), size) }
+            } finally { conn.disconnect() }   // also runs if the read throws mid-stream
         } catch (e: Exception) { null }
     }
 
@@ -64,34 +65,42 @@ object UpdateChecker {
                 connectTimeout = 15000; readTimeout = 60000; instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "CloudyPhotos")
             }
-            if (conn.responseCode != 200) { conn.disconnect(); return@withContext null }
-            val total = conn.contentLengthLong
-            onProgress?.invoke(0)
-            conn.inputStream.use { input ->
-                out.outputStream().use { output ->
-                    val buf = ByteArray(64 * 1024); var read = 0L; var n: Int; var lastPct = -1
-                    while (input.read(buf).also { n = it } >= 0) {
-                        output.write(buf, 0, n); read += n
-                        if (total > 0) {
-                            val pct = ((read * 100) / total).toInt()
-                            if (pct != lastPct) { lastPct = pct; onProgress?.invoke(pct) }
-                        } else onProgress?.invoke(-1)
+            try {
+                if (conn.responseCode != 200) return@withContext null
+                val total = conn.contentLengthLong
+                onProgress?.invoke(0)
+                conn.inputStream.use { input ->
+                    out.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024); var read = 0L; var n: Int; var lastPct = -1
+                        while (input.read(buf).also { n = it } >= 0) {
+                            output.write(buf, 0, n); read += n
+                            if (total > 0) {
+                                val pct = ((read * 100) / total).toInt()
+                                if (pct != lastPct) { lastPct = pct; onProgress?.invoke(pct) }
+                            } else onProgress?.invoke(-1)
+                        }
                     }
                 }
-            }
-            conn.disconnect()
-            out
+                out
+            } finally { conn.disconnect() }   // also runs if the stream read throws mid-download
         } catch (e: Exception) { null }
     }
 
     /** Launches the system package installer for [apk]. User confirms the install. */
     fun install(ctx: Context, apk: File) {
-        val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.updates", apk)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Guard FileProvider + startActivity: on a stripped AOSP frame with no package-installer UI
+        // (ActivityNotFoundException) or an unmapped provider path (IllegalArgumentException), an
+        // uncaught throw here crashes the HOME launcher. Fail soft and leave the badge for a retry.
+        try {
+            val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.updates", apk)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        } catch (t: Throwable) {
+            android.util.Log.w("UpdateChecker", "install prompt failed", t)
         }
-        ctx.startActivity(intent)
     }
 
     /**
@@ -106,13 +115,23 @@ object UpdateChecker {
             listOf("su", "-c", cmd.joinToString(" "))
         )
         for (full in forms) {
+            var p: Process? = null
             try {
-                val p = ProcessBuilder(full).redirectErrorStream(true).start()
-                val out = p.inputStream.bufferedReader().use { it.readText() }
-                val code = p.waitFor()
-                if (code == 0 && !out.contains("not permitted") && !out.contains("not found") &&
+                p = ProcessBuilder(full).redirectErrorStream(true).start()
+                try { p.outputStream.close() } catch (_: Exception) {}   // we send no stdin
+                // Read on a daemon thread so a hung `su` (e.g. waiting on an interactive grant) can't
+                // block readText() forever; bound the whole call to 10s.
+                val sb = StringBuilder()
+                val reader = Thread {
+                    try { p!!.inputStream.bufferedReader().forEachLine { sb.append(it).append('\n') } }
+                    catch (_: Exception) {}
+                }.apply { isDaemon = true; start() }
+                if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) { p.destroyForcibly(); continue }
+                reader.join(1000)
+                val out = sb.toString()
+                if (p.exitValue() == 0 && !out.contains("not permitted") && !out.contains("not found") &&
                     !out.contains("invalid uid")) return out
-            } catch (_: Exception) { /* try next form */ }
+            } catch (_: Exception) { try { p?.destroyForcibly() } catch (_: Exception) {} }
         }
         return null
     }

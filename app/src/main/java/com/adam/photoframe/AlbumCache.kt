@@ -20,7 +20,15 @@ object AlbumCache {
     } catch (_: Throwable) { emptyList() }
 
     fun save(ctx: Context, token: String, list: List<Photo>) {
-        try { file(ctx, token).writeText(PhotoJson.encode(list)) } catch (_: Throwable) {}
+        // Write a temp file then atomically rename, so a concurrent load() (the album refreshes in the
+        // background on every open) or a power cut mid-write can't read/leave a half-written JSON that
+        // decodes to an empty album.
+        try {
+            val dst = file(ctx, token)
+            val tmp = File(dst.parentFile, "${dst.name}.tmp")
+            tmp.writeText(PhotoJson.encode(list))
+            if (!tmp.renameTo(dst)) { dst.delete(); tmp.renameTo(dst) }
+        } catch (_: Throwable) {}
     }
 
     /** Delete every cached album list (e.g. to force a re-fetch after the photo metadata format changes). */
