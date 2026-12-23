@@ -43,8 +43,10 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     private var keepAlive: Job? = null
 
     @Volatile private var mediaBase = ""   // http://<frame-ip>:<port>/slide.mp4
-    @Volatile private var seq = 0          // bumped per slide so the TV refetches (cache-bust)
+    @Volatile private var seq = 0          // bumped each loop so the TV refetches (cache-bust)
     @Volatile private var lastRequeue = 0L
+    @Volatile private var clipSeconds = 10 // clip length ≈ the frame's slide interval, so the one
+                                           // unavoidable reload blink lands at the slide transition
 
     private fun url() = "$mediaBase?v=$seq"
 
@@ -54,12 +56,13 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
 
     private fun idOf(device: AirPlayDevice) = device.txt["deviceid"] ?: device.name
 
-    fun start(device: AirPlayDevice, firstJpeg: ByteArray?, onResult: (Result) -> Unit) {
+    fun start(device: AirPlayDevice, firstJpeg: ByteArray?, slideSeconds: Int, onResult: (Result) -> Unit) {
         stop()
         val id = idOf(device)
         val creds = AirPlayStore.pairing(ctx, id)
         if (creds == null) { onResult(Result.NEEDS_PAIRING); return }
         if (firstJpeg == null) { onResult(Result.FAILED); return }
+        clipSeconds = slideSeconds.coerceIn(5, 60)
         this.device = device
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -76,7 +79,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         val shared = l.verifyShared ?: run { l.close(); return@withLock Result.UNREACHABLE }
                         val bmp = BitmapFactory.decodeByteArray(firstJpeg, 0, firstJpeg.size)
                             ?: run { cleanup(l, srv, tmr, null); return@withLock Result.FAILED }
-                        val p = srv.start(PhotoVideo.encode(bmp), "video/mp4")
+                        val p = srv.start(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
                         mediaBase = "http://${l.localIp}:$p/slide.mp4"; seq = 0
                         val tp = tmr.start()
                         val eventPort = l.setupSession(tp)
@@ -112,12 +115,12 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
             withContext(Dispatchers.IO) {
                 mutex.withLock {
                     val srv = server ?: return@withLock
-                    val l = link ?: return@withLock
+                    link ?: return@withLock
                     val bmp = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return@withLock
-                    seq++
-                    srv.update(PhotoVideo.encode(bmp), "video/mp4")
-                    Log.i("AirPlay2", "send(): new slide queued ${url()}")
-                    try { l.playQueue(url()) } catch (_: Exception) {}
+                    // Update the served clip only; the per-loop re-queue (on itemPlayedToEnd) refetches
+                    // it, so the TV picks up the new slide at the next transition — no append backlog.
+                    srv.update(PhotoVideo.encode(bmp, seconds = clipSeconds), "video/mp4")
+                    Log.i("AirPlay2", "send(): slide bytes updated (shows at next loop)")
                 }
             }
         }

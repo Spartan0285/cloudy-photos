@@ -967,7 +967,7 @@ class SlideshowActivity : AppCompatActivity() {
 
     private fun startAirplay(device: AirPlayDevice, footer: android.widget.TextView) {
         footer.text = "Connecting\u2026"; footer.setOnClickListener(null); footer.alpha = 1f
-        caster.start(device, currentCastJpeg()) { result ->
+        caster.start(device, currentCastJpeg(), prefs.slideSeconds) { result ->
             updateAirplayFooter(footer)
             val msg = when (result) {
                 AirPlay2Caster.Result.OK -> "Showing on ${device.name}"
