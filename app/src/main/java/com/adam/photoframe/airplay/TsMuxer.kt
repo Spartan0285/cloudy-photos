@@ -62,7 +62,8 @@ class TsMuxer(private val onSegment: (index: Int, bytes: ByteArray, durationSec:
     // ---- TS packet writers ----
 
     private fun writePat() {
-        val sect = ByteArray(0x0d)
+        // 16 bytes: table_id + 2 length bytes + 13 body bytes (section_length = 13, incl. the 4 CRC).
+        val sect = ByteArray(16)
         sect[0] = 0x00                      // table_id (PAT)
         sect[1] = 0xB0.toByte(); sect[2] = 0x0D   // section_syntax=1, length=13
         sect[3] = 0x00; sect[4] = 0x01      // transport_stream_id
@@ -70,7 +71,7 @@ class TsMuxer(private val onSegment: (index: Int, bytes: ByteArray, durationSec:
         sect[6] = 0x00; sect[7] = 0x00      // section_number, last
         sect[8] = 0x00; sect[9] = 0x01      // program_number 1
         sect[10] = (0xE0 or (pmtPid shr 8)).toByte(); sect[11] = (pmtPid and 0xFF).toByte()  // program_map_PID
-        putCrc(sect, 8)                     // CRC over bytes 0..8 (then written at [9..12]? see below)
+        putCrc(sect, 12)                    // CRC over bytes [0..11], written at [12..15]
         writeSection(0x0000, sect, ::ccPatGet, ::ccPatSet)
     }
 
@@ -112,11 +113,10 @@ class TsMuxer(private val onSegment: (index: Int, bytes: ByteArray, durationSec:
         val pts = (ptsUs * 90 / 1000) and 0x1FFFFFFFFL      // 33-bit, 90kHz
         val pesHeader = java.io.ByteArrayOutputStream(32)
         pesHeader.write(byteArrayOf(0x00, 0x00, 0x01, 0xE0.toByte()))  // start code + stream_id (video)
-        // PES_packet_length: 0 is allowed for video (unbounded). Marker flags: PTS only.
-        val headerFields = byteArrayOf(0x80.toByte(), 0x80.toByte(), 0x05) // '10', PTS_DTS=10, hdr_len=5
-        val lenField = 3 + 5 + es.size                      // not used when 0; we set 0 below
-        pesHeader.write(byteArrayOf(((lenField shr 8) and 0xFF).toByte(), (lenField and 0xFF).toByte()))
-        pesHeader.write(headerFields)
+        // PES_packet_length = 0 (unbounded) — required for video, whose access units routinely exceed
+        // the 16-bit length field (a 720p IDR is tens of KB). Flags byte then PTS-only.
+        pesHeader.write(byteArrayOf(0x00, 0x00))
+        pesHeader.write(byteArrayOf(0x80.toByte(), 0x80.toByte(), 0x05)) // '10', PTS_DTS=10, hdr_len=5
         pesHeader.write(encodePts(0x2, pts))
         val pes = java.io.ByteArrayOutputStream(es.size + 32)
         pes.write(pesHeader.toByteArray()); pes.write(es)

@@ -56,17 +56,22 @@ class CanvasEncoder(
     fun start(first: Bitmap) {
         val type = MediaFormat.MIMETYPE_VIDEO_AVC
         val c = MediaCodec.createEncoderByType(type)
-        colorFormat = PhotoVideo.chooseColorFormat(c, type)
-        val fmt = MediaFormat.createVideoFormat(type, w, h).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)          // ~1s IDR → ~1s HLS segments
-            setInteger(MediaFormat.KEY_BITRATE_MODE,
-                android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+        try {
+            colorFormat = PhotoVideo.chooseColorFormat(c, type)
+            val fmt = MediaFormat.createVideoFormat(type, w, h).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)      // ~1s IDR → ~1s HLS segments
+                setInteger(MediaFormat.KEY_BITRATE_MODE,
+                    android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            }
+            c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            c.start()
+        } catch (t: Throwable) {
+            try { c.release() } catch (_: Exception) {}           // don't leak a half-open codec
+            throw t
         }
-        c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        c.start()
         codec = c
         curSlide = first; dirty = true
         running = true
