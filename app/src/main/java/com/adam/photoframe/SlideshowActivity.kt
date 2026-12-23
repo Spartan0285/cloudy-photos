@@ -562,7 +562,7 @@ class SlideshowActivity : AppCompatActivity() {
      *  dropdowns use one definition and can never drift. (The Frame keeps its own live glass + scale +
      *  dismiss engine; only the row/title DNA is shared.) */
     private fun choiceRow(label: String, checked: Boolean, onTap: () -> Unit): View =
-        MenuCard.row(this, label, checked, onTap)
+        MenuCard.row(this, label, checked, onTap = onTap)   // Frame stays dark (light defaults false)
 
     /** Footer mirroring the Wi-Fi card's: a hairline divider then "Slideshow Settings\u2026", left-aligned
      *  to the label column, opening Settings scrolled to the Slideshow section. */

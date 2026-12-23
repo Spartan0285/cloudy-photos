@@ -334,7 +334,7 @@ class GalleryActivity : AppCompatActivity() {
 
     private fun showFilterMenu() {
         val filters = MediaFilter.values()
-        MenuCard.show(b.filterChip, filters.map { it.label }, filters.indexOf(mediaFilter)) { i ->
+        MenuCard.show(b.filterChip, filters.map { it.label }, filters.indexOf(mediaFilter), light = prefs.lightMode, backdrop = MenuCard.captureBackdrop(this@GalleryActivity)) { i ->
             mediaFilter = filters[i]
             b.filterChip.setColorFilter(
                 if (mediaFilter == MediaFilter.ALL) android.graphics.Color.WHITE

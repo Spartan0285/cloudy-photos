@@ -518,7 +518,7 @@ class SettingsActivity : AppCompatActivity() {
         row.addView(valWrap, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         row.isClickable = true
         row.setOnClickListener {
-            MenuCard.show(valWrap, items, picker.selectedItemPosition, widthDp = 230, title = label) { i ->
+            MenuCard.show(valWrap, items, picker.selectedItemPosition, widthDp = 230, title = label, light = light, backdrop = MenuCard.captureBackdrop(this@SettingsActivity)) { i ->
                 picker.selectedItemPosition = i
                 value.text = items.getOrElse(i) { "" }
                 onPick(i)

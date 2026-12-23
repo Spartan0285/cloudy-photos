@@ -72,7 +72,7 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun showFilterMenu() {
         val filters = MediaFilter.values()
-        MenuCard.show(b.filterChip, filters.map { it.label }, filters.indexOf(mediaFilter)) { i ->
+        MenuCard.show(b.filterMoreBar, filters.map { it.label }, filters.indexOf(mediaFilter), light = prefs.lightMode, backdrop = MenuCard.captureBackdrop(this@AlbumDetailActivity)) { i ->
             mediaFilter = filters[i]
             b.filterChip.setColorFilter(
                 if (mediaFilter == MediaFilter.ALL) Theme.icon(prefs.lightMode)
@@ -745,7 +745,7 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun showMore() {
         val items = listOf("View Comments", "Remove Album")
-        MenuCard.show(b.moreBtn, items) { which ->
+        MenuCard.show(b.filterMoreBar, items, light = prefs.lightMode, backdrop = MenuCard.captureBackdrop(this@AlbumDetailActivity)) { which ->
             when (which) {
                 0 -> showComments()
                 else -> confirmRemoveAlbum()

@@ -30,23 +30,25 @@ object MenuCard {
      * The single definition of a menu row, shared by the browse-screen dropdowns ([show]) and the
      * Frame's live-glass choice morph (`SlideshowActivity.choiceRow`) so the two can never drift.
      */
-    fun row(ctx: android.content.Context, label: String, checked: Boolean, onTap: () -> Unit): View {
+    fun row(ctx: android.content.Context, label: String, checked: Boolean, light: Boolean = false, onTap: () -> Unit): View {
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
         val reg = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_regular) } catch (_: Exception) { null }
+        val fg = Theme.label(light)
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(11), dp(16), dp(11))
-            background = ContextCompat.getDrawable(ctx, R.drawable.menu_row)
+            background = ContextCompat.getDrawable(ctx,
+                if (light) R.drawable.menu_row_light else R.drawable.menu_row)
             isSoundEffectsEnabled = false
         }
         row.addView(ImageView(ctx).apply {
             if (checked) setImageResource(R.drawable.ic_check)
-            imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            imageTintList = android.content.res.ColorStateList.valueOf(fg)
         }, LinearLayout.LayoutParams(dp(24), dp(24)))
         row.addView(TextView(ctx).apply {
-            text = label; setTextColor(Color.WHITE); reg?.let { typeface = it }
+            text = label; setTextColor(fg); reg?.let { typeface = it }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
@@ -54,19 +56,36 @@ object MenuCard {
         return row
     }
 
-    /** The menu heading: white 20sp semibold at the card's standard title inset. Shared with the Frame. */
-    fun titleView(ctx: android.content.Context, text: String): TextView {
+    /** The menu heading: 20sp semibold at the card's standard title inset (white dark / near-black light). */
+    fun titleView(ctx: android.content.Context, text: String, light: Boolean = false): TextView {
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
         val semi = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_semibold) } catch (_: Exception) { null }
         return TextView(ctx).apply {
-            this.text = text; setTextColor(Color.WHITE); semi?.let { typeface = it }
+            this.text = text; setTextColor(Theme.label(light)); semi?.let { typeface = it }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             setPadding(dp(18), dp(14), dp(18), dp(6))
         }
     }
 
-    fun show(anchor: View, labels: List<String>, selected: Int = -1, widthDp: Int = 260, title: String? = null, onPick: (Int) -> Unit) {
+    /**
+     * A full-screen blurred snapshot of what's on screen right now, for the live liquid-metal glass to
+     * refract (pass as [show]'s `backdrop`). The browse screens are static while a menu is open, so one
+     * capture at open is enough. Returns null if the window isn't laid out yet.
+     */
+    fun captureBackdrop(activity: Activity): android.graphics.Bitmap? {
+        val dv = activity.window?.decorView ?: return null
+        val w = dv.width; val h = dv.height
+        if (w <= 0 || h <= 0) return null
+        return try {
+            val src = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            dv.draw(android.graphics.Canvas(src))
+            BlurUtil.blurredFill(src, w, h)
+        } catch (_: Exception) { null }
+    }
+
+    fun show(anchor: View, labels: List<String>, selected: Int = -1, widthDp: Int = 260, title: String? = null,
+             light: Boolean = false, backdrop: android.graphics.Bitmap? = null, onPick: (Int) -> Unit) {
         val ctx = anchor.context
         val root = (ctx as? Activity)?.findViewById<ViewGroup>(android.R.id.content)
             ?: (anchor.rootView as? ViewGroup) ?: return
@@ -74,44 +93,48 @@ object MenuCard {
         fun dp(v: Int) = (v * d).toInt()
         val radius = dp(22).toFloat()
 
-        // Card: same frosted-glass fill + rim + radius as the slideshow morph card.
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
+        val host = FrameLayout(ctx)
+        lateinit var dismiss: () -> Unit
+        host.addView(View(ctx).apply { setOnClickListener { dismiss() } },
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Content column: the shared title + rows.
+        val contentCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        title?.let {
+            contentCol.addView(titleView(ctx, it, light), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        labels.forEachIndexed { i, label ->
+            contentCol.addView(row(ctx, label, i == selected, light) { onPick(i); dismiss() },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        // Card: a frosted base fill + rim, with an optional LIVE liquid-metal glass layer that refracts
+        // the [backdrop] (the same Glass.apply the Frame uses). Null backdrop → static frosted card.
+        val glassLayer = if (backdrop != null) ImageView(ctx) else null
+        val card = FrameLayout(ctx).apply {
             background = GradientDrawable().apply {
-                setColor(0xF21F1F22.toInt()); cornerRadius = radius
-                setStroke(dp(1).coerceAtLeast(1), 0x26FFFFFF)
+                setColor(if (light) 0xF2FFFFFF.toInt() else 0xF21F1F22.toInt()); cornerRadius = radius
+                setStroke(dp(1).coerceAtLeast(1), if (light) 0x1A000000 else 0x26FFFFFF)
             }
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
             }
             elevation = dp(16).toFloat()
-            // No outer padding: rows run edge-to-edge (clipped to the rounded card) exactly like the
-            // Frame's morph card, so the row inset matches everywhere.
             alpha = 0f
-        }
-
-        val host = FrameLayout(ctx)
-        lateinit var dismiss: () -> Unit
-        host.addView(View(ctx).apply { setOnClickListener { dismiss() } },
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        title?.let {
-            card.addView(titleView(ctx, it), LinearLayout.LayoutParams(
+            glassLayer?.let { addView(it, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)) }
+            addView(contentCol, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        labels.forEachIndexed { i, label ->
-            card.addView(row(ctx, label, i == selected) { onPick(i); dismiss() },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
 
-        // Position the card just below the anchor with its right edge aligned to the anchor's.
+        // Pin the card's TOP-RIGHT to the anchor's top-right so it grows OUT of the toolbar's footprint
+        // (the whole pill becomes the card) — exactly like the Frame's openMorph.
         val al = IntArray(2); anchor.getLocationInWindow(al)
         val rl = IntArray(2); root.getLocationInWindow(rl)
         val ax = al[0] - rl[0]; val ay = al[1] - rl[1]
         val cardW = dp(widthDp)
-        // Pin the card's TOP-RIGHT to the anchor's top-right (not below it) so it grows out of the
-        // toolbar itself — the toolbar's footprint becomes the card — exactly like the Frame's morph.
         host.addView(card, FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = (ax + anchor.width - cardW).coerceIn(dp(8), (root.width - cardW - dp(8)).coerceAtLeast(dp(8)))
             topMargin = ay
@@ -128,9 +151,10 @@ object MenuCard {
                 .alpha(0f).setDuration(180).setInterpolator(ease)
                 .withEndAction { (host.parent as? ViewGroup)?.removeView(host) }.start()
         }
-        // Grow out of the toolbar (scale up from its footprint, top-right pivot) while the toolbar
-        // fades out — the toolbar becomes the card, exactly like the slideshow's openMorph.
+        // Grow out of the toolbar (scale up from its footprint, top-right pivot) while the toolbar fades
+        // out — the toolbar becomes the card. The glass refracts the backdrop at full size, then scales.
         card.post {
+            glassLayer?.let { Glass.apply(it, backdrop, radius) }
             card.pivotX = card.width.toFloat(); card.pivotY = 0f
             card.scaleX = anchor.width.coerceAtLeast(1).toFloat() / card.width.coerceAtLeast(1)
             card.scaleY = anchor.height.coerceAtLeast(1).toFloat() / card.height.coerceAtLeast(1)
