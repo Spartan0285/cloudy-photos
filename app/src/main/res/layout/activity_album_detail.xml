@@ -244,13 +244,13 @@
                 android:contentDescription="Mute or unmute" />
         </LinearLayout>
 
-        <LinearLayout
+        <!-- FrameLayout (not a weighted row) so the count stays centered on screen no matter how many
+             buttons the toolbar holds: back pins left, the toolbar pins right, the count centers in the bar. -->
+        <FrameLayout
             android:id="@+id/viewerBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="top"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
             android:paddingStart="12dp"
             android:paddingEnd="20dp"
             android:paddingTop="16dp">
@@ -258,25 +258,34 @@
                 android:id="@+id/viewerBack"
                 android:layout_width="44dp"
                 android:layout_height="44dp"
+                android:layout_gravity="start|center_vertical"
                 android:padding="13dp"
                 android:background="@drawable/circle_glass"
                 android:src="@drawable/ic_chevron_left"
                 android:contentDescription="Back" />
             <TextView
                 android:id="@+id/viewerCount"
-                android:layout_width="0dp"
-                android:layout_weight="1"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_gravity="center"
                 android:gravity="center"
                 android:textColor="@color/white"
                 android:textSize="16sp"
                 android:fontFamily="@font/sf_pro_text_semibold"
                 android:text="" />
-            <!-- Unified glass toolbar (info + hide) via the shared GlassToolbar; morphs into the info card. -->
+            <!-- Unified glass toolbar (AirPlay + info + hide) via the shared GlassToolbar; morphs into the info card. -->
             <com.adam.photoframe.GlassToolbar
                 android:id="@+id/viewerActions"
                 android:layout_width="wrap_content"
-                android:layout_height="44dp">
+                android:layout_height="44dp"
+                android:layout_gravity="end|center_vertical">
+                <ImageView
+                    android:id="@+id/viewerAirplay"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:padding="11dp"
+                    android:src="@drawable/ic_airplay"
+                    android:contentDescription="AirPlay" />
                 <ImageView
                     android:id="@+id/viewerInfo"
                     android:layout_width="44dp"
@@ -292,7 +301,7 @@
                     android:src="@drawable/ic_eye_slash"
                     android:contentDescription="Hide or show this photo" />
             </com.adam.photoframe.GlassToolbar>
-        </LinearLayout>
+        </FrameLayout>
 
         <!-- Tap-catcher + photo-info card (date taken / camera / source album); morphs in from the i button -->
         <View

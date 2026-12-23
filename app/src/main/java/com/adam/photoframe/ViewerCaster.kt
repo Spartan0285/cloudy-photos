@@ -1,0 +1,210 @@
+package com.adam.photoframe
+
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import coil.imageLoader
+import coil.request.ImageRequest
+import com.adam.photoframe.airplay.AirPlayDevice
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Browse-and-cast glue shared by the full-screen viewers (Library grid + Album). Adds an AirPlay
+ * button that opens a dark liquid-glass receiver dropdown, then streams whatever page you're viewing
+ * to the TV with NO cover — the TV follows your swipes. Wraps [CastController]; the host just supplies
+ * the current photo and (for a video page) the player's TextureView.
+ *
+ * Host wiring: button `setOnClickListener { onAirplayClick() }` + `updateButton()` once in setup;
+ * `onPageChanged()` from onPageSelected; `onBackPressed()` first in the activity's back handler;
+ * `teardown()` from closeViewer and onDestroy.
+ */
+class ViewerCaster(
+    private val act: AppCompatActivity,
+    private val root: ViewGroup,
+    private val airplayBtn: ImageView,
+    private val slideSeconds: Int,
+    private val currentPhoto: () -> Photo?,
+    private val currentTexture: () -> TextureView?,
+) {
+    private val cast = CastController(act, root)
+    private var pump: Job? = null
+    private var picker: View? = null
+
+    val casting: Boolean get() = cast.casting
+
+    private fun dp(v: Int) = (v * act.resources.displayMetrics.density).toInt()
+
+    fun onAirplayClick() { if (cast.casting) stop() else showPicker() }   // a second tap dismisses the dropdown
+
+    fun updateButton() {
+        airplayBtn.imageTintList = android.content.res.ColorStateList.valueOf(
+            if (cast.casting) 0xFF0091FF.toInt() else Color.WHITE)
+    }
+
+    /** Call from onPageSelected (after the video sync), so the TV follows the swipe. */
+    fun onPageChanged() = castCurrentPage()
+
+    fun stop() { cast.stop(); pump?.cancel(); cast.stopDiscovery(); updateButton(); dismissPicker() }
+
+    /** First line of the activity's back handler: true = consumed (the dropdown was open). */
+    fun onBackPressed(): Boolean { if (picker != null) { dismissPicker(); return true }; return false }
+
+    /** From closeViewer / onDestroy: leaving the browse context ends the cast. */
+    fun teardown() { dismissPicker(); if (cast.casting) stop() }
+
+    private fun jpeg(): ByteArray? {
+        val p = currentPhoto() ?: return null
+        val f = ThumbStore.file(act, p.id)
+        return try { if (f.exists() && f.length() > 0) f.readBytes() else null } catch (_: Throwable) { null }
+    }
+
+    /** Push the current page to the TV: a photo bitmap, or (for a video) start the frame pump. */
+    private fun castCurrentPage() {
+        if (!cast.casting) return
+        pump?.cancel()
+        val p = currentPhoto()
+        cast.endVideo()
+        if (p != null && p.isVideo) {
+            val texture = currentTexture() ?: return
+            pump = act.lifecycleScope.launch(Dispatchers.Default) {
+                while (isActive && cast.casting) {
+                    try {
+                        val tw = texture.width; val th = texture.height
+                        if (texture.isAvailable && tw > 0 && th > 0) {
+                            val s = 720f / maxOf(tw, th)
+                            val capb = texture.getBitmap(maxOf(2, (tw * s).toInt()), maxOf(2, (th * s).toInt()))
+                            if (capb != null) { cast.sendVideoFrame(capb); capb.recycle() }
+                        }
+                    } catch (_: Throwable) {}
+                    delay(90)
+                }
+            }
+        } else if (p != null) {
+            // Load the SAME medium derivative the viewer shows, as a software bitmap (allowHardware
+            // false — the canvas encoder draws on a software Canvas and can't read a HW bitmap). Hits
+            // Coil's cache when the page is already on screen, so the TV updates the moment you swipe.
+            val url = p.fallbackUri ?: p.uri
+            val wantId = p.id
+            val req = ImageRequest.Builder(act)
+                .data(url).allowHardware(false).size(1280)
+                .memoryCacheKey("${p.id}:disp")
+                .target(onSuccess = { d ->
+                    if (cast.casting && currentPhoto()?.id == wantId)   // swipes can race
+                        cast.sendPhoto((d as? android.graphics.drawable.BitmapDrawable)?.bitmap, null)
+                })
+                .build()
+            act.imageLoader.enqueue(req)
+        }
+    }
+
+    /** Dark liquid-glass receiver dropdown anchored under the AirPlay button (no Android dialog). */
+    private fun showPicker() {
+        if (picker != null) { dismissPicker(); return }
+        val scrim = FrameLayout(act).apply {
+            layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+            isClickable = true; isFocusable = true
+            setOnClickListener { dismissPicker() }
+        }
+        val card = android.widget.LinearLayout(act).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(8), dp(10), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat(); setColor(0xF21C1C1E.toInt()); setStroke(dp(1), 0x26FFFFFF)
+            }
+            elevation = dp(18).toFloat(); clipToOutline = true
+            isClickable = true   // taps inside the card don't fall through to the scrim
+        }
+        card.addView(android.widget.TextView(act).apply {
+            text = "AirPlay"; setTextColor(0x99FFFFFF.toInt())
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(14), dp(2), dp(14), dp(8)); letterSpacing = 0.02f
+        })
+        val listHolder = android.widget.LinearLayout(act).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        card.addView(listHolder)
+        fun render() {
+            listHolder.removeAllViews()
+            if (cast.devices.isEmpty()) listHolder.addView(statusRow("Searching for receivers\u2026"))
+            else for (d in cast.devices.values) listHolder.addView(deviceRow(d) {
+                if (cast.casting && cast.castingName == d.name) { stop(); dismissPicker() }
+                else cast.connect(d, jpeg(), slideSeconds,
+                    onState = { render() },
+                    onConnected = { updateButton(); castCurrentPage(); dismissPicker() },
+                    onFailed = { android.widget.Toast.makeText(act, it, android.widget.Toast.LENGTH_SHORT).show(); render() },
+                    showOverlay = false)
+            })
+        }
+        val lp = FrameLayout.LayoutParams(dp(300), WRAP).apply {
+            gravity = Gravity.TOP or Gravity.END; marginEnd = dp(12); topMargin = dp(64)
+        }
+        scrim.addView(card, lp)
+        root.addView(scrim)
+        picker = scrim
+        // Anchor the card just under the AirPlay button, growing from its top-right corner.
+        root.post {
+            val a = IntArray(2); airplayBtn.getLocationInWindow(a)
+            val r = IntArray(2); root.getLocationInWindow(r)
+            lp.topMargin = (a[1] - r[1]) + airplayBtn.height + dp(6)
+            card.layoutParams = lp
+            card.pivotX = card.width.toFloat(); card.pivotY = 0f
+            card.scaleX = 0.9f; card.scaleY = 0.9f; card.alpha = 0f
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(160).start()
+        }
+        cast.startDiscovery { render() }
+        render()
+    }
+
+    private fun dismissPicker() {
+        if (!cast.casting) cast.stopDiscovery()
+        picker?.let { root.removeView(it) }
+        picker = null
+    }
+
+    private fun statusRow(text: String) = android.widget.TextView(act).apply {
+        this.text = text; setTextColor(0xB3FFFFFF.toInt()); setPadding(dp(16), dp(14), dp(16), dp(14))
+    }
+
+    private fun deviceRow(d: AirPlayDevice, onTap: () -> Unit): View {
+        val castingThis = cast.casting && cast.castingName == d.name
+        val connecting = cast.connecting == d.name
+        return android.widget.LinearLayout(act).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14)); isEnabled = d.isResolved
+            background = ContextCompat.getDrawable(context, R.drawable.menu_row)
+            isSoundEffectsEnabled = false
+            val lead: View = if (connecting) android.widget.ProgressBar(act).apply {
+                isIndeterminate = true
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            } else ImageView(act).apply {
+                setImageResource(R.drawable.ic_airplay)
+                imageTintList = android.content.res.ColorStateList.valueOf(if (castingThis) 0xFF0091FF.toInt() else Color.WHITE)
+            }
+            addView(lead, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(android.widget.TextView(act).apply {
+                text = d.name
+                setTextColor(if (castingThis) 0xFF0091FF.toInt() else Color.WHITE)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f)
+            }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+            setOnClickListener {
+                if (!d.isResolved || cast.connecting != null) return@setOnClickListener
+                onTap()
+            }
+        }
+    }
+
+    private companion object {
+        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+    }
+}

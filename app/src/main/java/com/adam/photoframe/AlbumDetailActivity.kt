@@ -216,10 +216,12 @@ class AlbumDetailActivity : AppCompatActivity() {
         seekHandler.removeCallbacks(seekTick)
         viewerPlayer?.release()
         viewerPlayer = null
+        viewerCast.teardown()
     }
 
     override fun onBackPressed() {
         when {
+            viewerCast.onBackPressed() -> {}   // the receiver dropdown was open; just close it
             b.viewer.visibility == View.VISIBLE -> closeViewer()
             selectMode -> toggleSelectMode()
             canZoom -> playFadeOutThenFinish()
@@ -389,6 +391,13 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private lateinit var viewerAdapter: ViewerAdapter
 
+    // ---- AirPlay: browse-and-cast from the album viewer (the TV follows what you're viewing; no cover) ----
+    private val viewerCast by lazy {
+        ViewerCaster(this, b.root, b.viewerAirplay, prefs.slideSeconds,
+            currentPhoto = { visiblePhotos.getOrNull(b.pager.currentItem) },
+            currentTexture = { currentVideoVH?.playerView?.videoSurfaceView as? android.view.TextureView })
+    }
+
     // ---- Video playback in the viewer (shared ExoPlayer attached to the current video page) ----
     private var viewerPlayer: ExoPlayer? = null
     private var currentVideoVH: ViewerAdapter.VH? = null
@@ -505,12 +514,14 @@ class AlbumDetailActivity : AppCompatActivity() {
         }
         b.viewerInfo.setOnClickListener { toggleInfoCard() }
         b.viewerInfoScrim.setOnClickListener { hideInfoCard() }
+        b.viewerAirplay.setOnClickListener { viewerCast.onAirplayClick() }
+        viewerCast.updateButton()
         b.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 hideInfoCard()   // the card is about the photo we're leaving
                 updateViewerChrome(); idle.reset()
                 // Views may not be laid out yet right after setCurrentItem; post so the VH exists.
-                b.pager.post { syncVideoForPage(position) }
+                b.pager.post { syncVideoForPage(position); viewerCast.onPageChanged() }
             }
         })
     }
@@ -696,6 +707,7 @@ class AlbumDetailActivity : AppCompatActivity() {
     private fun closeViewer() {
         hideInfoCard()
         detachVideo()
+        viewerCast.teardown()   // leaving the browse context ends the cast
         val cur = b.pager.currentItem
         val dr = currentViewerImage() ?: zoomDrawable
         val target = findThumbRect(cur)
@@ -729,11 +741,10 @@ class AlbumDetailActivity : AppCompatActivity() {
                 setOnClickListener { toggleViewerBars() }
             }
             // Video surface, overlaid on the poster image; attached to the shared player only while
-            // this page is the current one. No built-in controls — we use our own glass pill.
-            val playerView = PlayerView(ctx).apply {
+            // this page is the current one. No built-in controls — we use our own glass pill. Inflated
+            // (not new PlayerView(ctx)) so it's a texture_view, which AirPlay can capture via getBitmap().
+            val playerView = (LayoutInflater.from(ctx).inflate(R.layout.viewer_video, parent, false) as PlayerView).apply {
                 layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setBackgroundColor(Color.BLACK)
                 setShutterBackgroundColor(Color.TRANSPARENT)   // let the poster show until first frame
                 visibility = View.GONE
