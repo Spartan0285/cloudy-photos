@@ -1125,16 +1125,25 @@ class GalleryActivity : AppCompatActivity() {
         return android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14)); isEnabled = d.isResolved
-            addView(ImageView(this@GalleryActivity).apply {
+            background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_row)
+            isSoundEffectsEnabled = false
+            val lead: View = if (connecting) android.widget.ProgressBar(this@GalleryActivity).apply {
+                isIndeterminate = true
+                indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
+            } else ImageView(this@GalleryActivity).apply {
                 setImageResource(R.drawable.ic_airplay)
                 imageTintList = ColorStateList.valueOf(if (casting) 0xFF0091FF.toInt() else Color.WHITE)
-            }, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
+            }
+            addView(lead, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
             addView(android.widget.TextView(this@GalleryActivity).apply {
-                text = if (connecting) "${d.name}\u2026" else d.name
+                text = d.name
                 setTextColor(if (casting) 0xFF0091FF.toInt() else Color.WHITE)
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f)
             }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
-            if (d.isResolved) setOnClickListener { onTap() }
+            setOnClickListener {
+                if (!d.isResolved || cast.connecting != null) return@setOnClickListener
+                onTap()
+            }
         }
     }
 
