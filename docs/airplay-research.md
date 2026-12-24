@@ -443,3 +443,44 @@ handler bug. Two ways forward:
   for this private, non-distributed gift, per §0). ~200–400 lines incl. the constant blobs. After it,
   a further unknown remains: whether iOS then sends `PUT /photo` (done) or a `SETUP` with an `ekey` to
   FairPlay-decrypt (the mirroring path). Recommend trying Option A first, then B if A fails.
+
+### 11.2 Device-test round 4 — Option A worked for FairPlay, but photo hand-off still fails
+Option A shipped (features trimmed to `0x5A7FAFF3,0x1E`). Result on-device:
+- The frame **still appears** in the picker (trim didn't cost visibility). ✓
+- iOS **no longer requests `/fp-setup`** — the FairPlay trim worked. ✓
+- Pairing **fully succeeds**: `pair-setup` → `pair-verify` step1 → step0 **signature VERIFIED** (reused
+  across taps; iOS caches the pairing and jumps straight to `pair-verify`). ✓
+- **Then iOS gives up.** Connection-level logging (tag `AirPlayRx` `DIAG:`) shows iOS opens 2–4 TCP
+  connections per attempt, runs `pair-verify` on one, and **closes every connection having sent zero
+  further bytes** — no `GET /info`, no `PUT /photo`, no `/fp-setup`, and **no encrypted frames**. The
+  iPhone shows "Unable to Connect".
+
+**Verdict:** iOS reopens sockets but does **not** open an encrypted control channel or send anything
+after a successful pair-verify — it aborts client-side. This is **not** one more endpoint to implement;
+iOS has decided, post-authentication, that it will not proceed, based on state it already holds (the
+cached plaintext `/info` and/or the fact that our raw-MFi pair-verify doesn't seed the HAP-style
+encrypted session iOS expects from an AirPlay-2 device). Nothing we can respond to is sent.
+
+## 12. Where the pure-Kotlin photo receiver lands (the ceiling)
+
+**Working, verified on-device, pure Kotlin, no NDK:** mDNS discovery, iOS-picker **visibility**, and the
+full **pairing** handshake (`pair-setup` + `pair-verify`, Curve25519/Ed25519/AES-CTR) — iOS
+cryptographically accepts the frame. FairPlay is avoidable (feature-bit trim). The receive→display
+pipeline itself works (proven by `curl PUT /photo` → full-screen on the frame, §9.3).
+
+**The gap:** after pairing, modern iOS does not fall back to the legacy `PUT /photo`; it expects the
+full AirPlay-2 **post-pairing session** (encrypted control channel seeded by the pairing, then an
+AirPlay-2 `SETUP`/stream negotiation) exactly as a real Apple TV does it, and aborts when the frame
+isn't that. Closing that gap is **not** incremental — it is a substantial reverse-engineering effort on
+the hardest, most version-fragile part of AirPlay-2. The reference receivers (UxPlay/RPiPlay) are large
+C projects and target **mirroring**, not the Photos-app still-photo path, so they aren't even a drop-in
+map for photos. Realistically this is the **ceiling of the lightweight pure-Kotlin approach**.
+
+**Options from here:**
+- **Stop at the documented beta (recommended):** the receiver is shipped in v1.081 — it appears in the
+  AirPlay picker and completes pairing. It can't finish a photo yet; that's a known beta limitation.
+- **Low-confidence cheap experiment:** enrich `/info` with a real `displays`/`audioFormats` block (like
+  a real Apple TV) in case iOS aborts on missing capabilities. Low expectation — iOS already paired on
+  the minimal `/info` and doesn't re-request it — but it's a one-file change if worth a shot.
+- **Full effort:** build out the AirPlay-2 encrypted control channel + session SETUP to match a real
+  Apple TV. Large, uncertain, version-fragile; a real project, not a session's work.
