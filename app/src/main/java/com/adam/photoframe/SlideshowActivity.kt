@@ -77,10 +77,12 @@ class SlideshowActivity : AppCompatActivity() {
     private var castBmpA: Bitmap? = null          // the live slide's bitmaps, so a fresh cast starts on it
     private var castBmpB: Bitmap? = null
 
-    // AirPlay RECEIVER (beta): the frame advertises itself as an AirPlay photo target; an incoming
-    // PUT /photo is shown full-screen over the slideshow. Fully self-contained and crash-safe (the
-    // frame is the HOME launcher) — see airplay/AirPlayPhotoReceiver.kt.
-    private var airplayReceiver: AirPlayReceiver? = null
+    // AirPlay RECEIVER: the frame advertises itself as a full AirPlay-2 receiver ("Cloudy Photos")
+    // via the ported PhairPlay subsystem (mDNS + RTSP + HomeKit pairing + native FairPlay). An
+    // incoming still is shown full-screen over the slideshow; screen mirroring and AirPlay video-URL
+    // playback decode onto an overlay Surface. Crash-safe (the frame is the HOME launcher) — see
+    // airplay/AirPlayReceiverHost.kt and the com.phairplay.* port.
+    private var airplayHost: com.adam.photoframe.airplay.AirPlayReceiverHost? = null
     private var receivedPhotoView: ImageView? = null
     private val dismissReceivedRun = Runnable { dismissReceivedPhoto() }
 
@@ -306,35 +308,29 @@ class SlideshowActivity : AppCompatActivity() {
 
     // ---------------- AirPlay receiver (incoming photos) ----------------
 
-    /** Advertise the frame as an AirPlay photo target and show incoming stills. Idempotent; any
-     *  failure is logged, never thrown (this Activity is the device launcher). */
+    /** Advertise the frame as a full AirPlay-2 receiver ("Cloudy Photos") and display incoming
+     *  photos / video / screen-mirroring. Idempotent; any failure is logged, never thrown (this
+     *  Activity is the device launcher). Drives the ported PhairPlay receiver via AirPlayReceiverHost. */
     private fun startAirPlayReceiver() {
-        if (airplayReceiver != null) return
+        if (airplayHost != null) return
         try {
-            val rx = AirPlayReceiver.create(this)
-            airplayReceiver = rx
-            rx.start(
-                displayName = "Cloudy Photos",
-                features = setOf(AirPlayReceiver.Feature.PHOTO),
-                listener = object : AirPlayReceiver.Listener {
-                    override fun onPhotoReceived(jpeg: ByteArray) {
-                        val bmp = try { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }
-                            catch (t: Throwable) { Log.w("AirPlayRx", "jpeg decode failed", t); null } ?: return
-                        runOnUiThread { showReceivedPhoto(bmp) }
-                    }
-                    override fun onSessionEnded() { runOnUiThread { dismissReceivedPhoto() } }
-                    override fun onError(message: String) { Log.w("AirPlayRx", "receiver: $message") }
-                },
+            val host = com.adam.photoframe.airplay.AirPlayReceiverHost(
+                activity = this,
+                root = b.root,
+                onPhoto = { bmp -> showReceivedPhoto(bmp) },
+                onPhotoCleared = { dismissReceivedPhoto() }
             )
+            airplayHost = host
+            host.start()
         } catch (t: Throwable) {
             Log.w("AirPlayRx", "start receiver failed", t)
-            airplayReceiver = null
+            airplayHost = null
         }
     }
 
     private fun stopAirPlayReceiver() {
-        try { airplayReceiver?.stop() } catch (_: Throwable) {}
-        airplayReceiver = null
+        try { airplayHost?.stop() } catch (_: Throwable) {}
+        airplayHost = null
         dismissReceivedPhoto()
     }
 

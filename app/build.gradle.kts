@@ -13,7 +13,10 @@ val releaseKeystore = rootProject.file("keystore/release.jks")
 
 android {
     namespace = "com.adam.photoframe"
-    compileSdk = 34
+    compileSdk = 35
+    // NDK for the AirPlay receiver's native FairPlay (libplayfair.so) + ALAC (libalac.so),
+    // ported from PhairPlay. Pinned to the toolchain verified to build on this machine.
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.adam.photoframe"
@@ -21,8 +24,16 @@ android {
         targetSdk = 30
         versionCode = 12
         versionName = "1.081"
-        // RK3326 frames are 32-bit ARM
+        // RK3326 / Allwinner A133 frames are 32-bit ARM; arm64 kept for other hardware.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
+    }
+
+    // Native AirPlay FairPlay/ALAC (ported from PhairPlay, RPiPlay-lineage) → libplayfair.so + libalac.so.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -52,6 +63,8 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+        // The ported PhairPlay receiver uses experimental coroutine APIs.
+        freeCompilerArgs += listOf("-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi")
     }
     buildFeatures {
         viewBinding = true
@@ -86,6 +99,11 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 
     // AirPlay 2 sender crypto: ChaCha20-Poly1305 (javax only has it on API 28+, minSdk is 24), plus a
-    // dependable SRP/HKDF primitive set. Android-safe BouncyCastle build (jdk15to18).
+    // dependable SRP/HKDF primitive set. Android-safe BouncyCastle build (jdk15to18). The ported
+    // PhairPlay receiver (Ed25519/X25519 pairing) uses the same org.bouncycastle.crypto.* classes.
     implementation("org.bouncycastle:bcprov-jdk15to18:1.78.1")
+
+    // Binary property lists — AirPlay 2 receiver handshake payloads (GET /info, SETUP). Used by the
+    // ported PhairPlay receiver's PlistCodec. Pure-Java, no transitive Android deps.
+    implementation("com.googlecode.plist:dd-plist:1.28")
 }
