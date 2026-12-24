@@ -91,6 +91,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         }
         scroll.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(scroll)
+        scroll.silenceTapSounds()   // back button + rows make no system click tone
 
         // Top bar: circular back button + centered title.
         val bar = FrameLayout(this).apply { setPadding(dp(10), dp(6), dp(10), dp(10)) }
@@ -239,7 +240,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
                 progress.visibility = View.GONE; status.visibility = View.GONE
                 btn.visibility = View.VISIBLE; later.visibility = View.VISIBLE
                 busy = false; idle.reset()
-                android.widget.Toast.makeText(ctx, "Download failed \u2014 check Wi\u2011Fi", android.widget.Toast.LENGTH_LONG).show()
+                IosToast.show(ctx, "Download failed \u2014 check Wi\u2011Fi")
                 return@launch
             }
             progress.isIndeterminate = true; status.text = "Installing\u2026"
@@ -385,11 +386,11 @@ class SoftwareUpdateActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginStart = dp(5); gravity = Gravity.CENTER_VERTICAL })
         row.isClickable = true
         row.setOnClickListener {
-            android.app.TimePickerDialog(this, { _, hh, _ ->
+            IosTimePicker.show(this, label, get(), 0, showMinute = false) { hh, _ ->
                 if (label == "Install from") updStartH = hh else updEndH = hh
                 value.text = fmtHour(hh)
                 persist()
-            }, get(), 0, false).show()
+            }
         }
         addRow(group, row)
     }

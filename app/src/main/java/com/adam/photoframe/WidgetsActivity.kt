@@ -21,7 +21,6 @@ import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.lifecycleScope
@@ -716,6 +715,7 @@ class WidgetsActivity : AppCompatActivity() {
             background = GradientDrawable().apply { cornerRadius = dpf(16f); setColor(0xF22C2C2E.toInt()) }
             setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(MP, WC).apply { topMargin = dp(8) })
+        outer.silenceTapSounds()   // sheet buttons make no system click tone
         dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
             setContentView(outer)
             window?.apply {
@@ -785,6 +785,7 @@ class WidgetsActivity : AppCompatActivity() {
         col.addView(panel, LinearLayout.LayoutParams(MP, WC))
         col.addView(kb, LinearLayout.LayoutParams(MP, WC))
 
+        col.silenceTapSounds()   // field sheet + keys make no system click tone
         dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
             setContentView(col)
             window?.apply {

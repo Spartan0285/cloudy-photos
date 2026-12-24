@@ -302,7 +302,7 @@ class SlideshowActivity : AppCompatActivity() {
         cast.stopDiscovery()
         stopAirPlayReceiver()
     }
-    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); b.root.removeCallbacks(redimRun); try { activeDialog?.dismiss() } catch (_: Exception) {}; releaseLocks(); player?.release(); player = null; stopAirPlayReceiver() }
+    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); if (CastState.isCasting) try { cast.stop() } catch (_: Throwable) {}; b.root.removeCallbacks(redimRun); try { activeDialog?.dismiss() } catch (_: Exception) {}; releaseLocks(); player?.release(); player = null; stopAirPlayReceiver() }
 
     // ---------------- AirPlay receiver (incoming photos) ----------------
 
@@ -886,6 +886,7 @@ class SlideshowActivity : AppCompatActivity() {
             orientation = android.widget.LinearLayout.VERTICAL
             addView(panel, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(kb, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            silenceTapSounds()   // Cancel/Join + keys make no system click tone
         }
         dialog = android.app.Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
             setContentView(col)
@@ -1012,8 +1013,7 @@ class SlideshowActivity : AppCompatActivity() {
         return row
     }
 
-    private fun toast(msg: String) =
-        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+    private fun toast(msg: String) = IosToast.show(this, msg)
 
     /** JPEG for the current slide to cast: the cached thumb for the shown photo (null when none yet). */
     private fun currentCastJpeg(): ByteArray? {

@@ -18,7 +18,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.doOnLayout
 import java.io.File
@@ -408,7 +407,7 @@ class AlbumDetailActivity : AppCompatActivity() {
     // ---- Video playback in the viewer (shared ExoPlayer attached to the current video page) ----
     private var viewerPlayer: ExoPlayer? = null
     @Volatile private var castVideoAspect: Float? = null   // current clip w/h, read by the cast pump thread
-    private var currentVideoVH: ViewerAdapter.VH? = null
+    @Volatile private var currentVideoVH: ViewerAdapter.VH? = null   // also read by the off-main cast pump
     private var videoMuted = true
     private var seekDragging = false
     private val seekHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -498,7 +497,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         val pl = ensureViewerPlayer()
         vh.playerView.player = pl
         // Letterbox bars match the photo pages' themed background (white at rest in light mode).
-        vh.playerView.setBackgroundColor(viewerRestBg())
+        vh.playerView.setBackgroundColor(viewerBgTarget())
         vh.playerView.visibility = View.VISIBLE
         currentVideoVH = vh
         videoMuted = true
@@ -715,7 +714,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         // them by z-order alone. Hide the whole toolbar row while the viewer owns the screen.
         b.gridToolbar.visibility = View.GONE
         // Fresh viewer: at-rest theme (white bg in light mode), chrome styled to match, strip bound.
-        viewerZoomed = false
+        viewerZoomed = false; viewerImmersive = false
         setViewerBg(viewerRestBg())
         styleViewerChrome()
         b.viewerBar.visibility = View.VISIBLE; b.viewerBar.alpha = 1f
@@ -743,7 +742,7 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun closeViewer() {
         hideInfoCard()
-        bgAnim?.cancel(); viewerZoomed = false
+        bgAnim?.cancel(); viewerZoomed = false; viewerImmersive = false
         detachVideo()
         viewerCast.teardown()   // leaving the browse context ends the cast
         val cur = b.pager.currentItem
@@ -786,7 +785,7 @@ class AlbumDetailActivity : AppCompatActivity() {
                 // Rest the photo in the band between the top toolbar and the bottom filmstrip.
                 insetTop = dp(72).toFloat(); insetBottom = dp(96).toFloat()
                 onZoomChanged = { z -> onViewerZoomChanged(z) }
-                setOnClickListener { toggleViewerBars() }
+                setOnClickListener { onViewerTap() }
             }
             // Video surface, overlaid on the poster image; attached to the shared player only while
             // this page is the current one. No built-in controls — we use our own glass pill. Inflated
@@ -796,7 +795,7 @@ class AlbumDetailActivity : AppCompatActivity() {
                 setBackgroundColor(Color.BLACK)
                 setShutterBackgroundColor(Color.TRANSPARENT)   // let the poster show until first frame
                 visibility = View.GONE
-                setOnClickListener { toggleViewerBars() }
+                setOnClickListener { onViewerTap() }
             }
             // iOS-style loading wheel shown until the full photo arrives (so it's never a black screen).
             val spinner = SpinnerView(ctx).apply {
@@ -805,6 +804,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             val root = FrameLayout(ctx).apply {
                 layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
                 addView(img); addView(playerView); addView(spinner)
+                silenceTapSounds()   // viewer page taps (incl. the immersive toggle) make no click tone
             }
             return VH(root, img, spinner, playerView)
         }
@@ -850,17 +850,33 @@ class AlbumDetailActivity : AppCompatActivity() {
         }
     }
 
-    private fun toggleViewerBars() = showViewerChrome(b.viewerBar.visibility != View.VISIBLE)
+    /** A tap toggles distraction-free immersive viewing; while zoomed it just peeks the controls. */
+    private fun onViewerTap() {
+        if (viewerZoomed) {
+            showViewerChrome(b.viewerBar.visibility != View.VISIBLE)
+            return
+        }
+        viewerImmersive = !viewerImmersive
+        styleViewerChrome()
+        animateViewerBg(viewerBgTarget())
+        showViewerChrome(!viewerImmersive)
+        currentVideoVH?.playerView?.setBackgroundColor(viewerBgTarget())
+    }
 
     // ---------------- Full-screen viewer: theme + zoom state ----------------
     // At rest the viewer follows the app theme (white in light mode); pinch-to-zoom drops the
     // background to black and fades the chrome away, and zooming back out restores the theme.
     private var viewerZoomed = false
+    // Distraction-free mode: a tap drops the viewer to a black background with no chrome and HOLDS it
+    // across swipes (tap again to restore), so photos can be browsed on black with nothing in the way.
+    private var viewerImmersive = false
     private var viewerBgColor = Color.BLACK
     private var bgAnim: ValueAnimator? = null
 
-    private fun viewerChromeLight() = prefs.lightMode && !viewerZoomed
+    private fun viewerDark() = viewerZoomed || viewerImmersive
+    private fun viewerChromeLight() = prefs.lightMode && !viewerDark()
     private fun viewerRestBg() = if (prefs.lightMode) Color.WHITE else Color.BLACK
+    private fun viewerBgTarget() = if (viewerDark()) Color.BLACK else viewerRestBg()
 
     private fun styleViewerChrome() {
         val light = viewerChromeLight()
@@ -919,16 +935,12 @@ class AlbumDetailActivity : AppCompatActivity() {
     private fun onViewerZoomChanged(zoomed: Boolean) {
         if (zoomed == viewerZoomed) return
         viewerZoomed = zoomed
-        if (zoomed) {
-            hideInfoCard()
-            styleViewerChrome()
-            animateViewerBg(Color.BLACK)
-            showViewerChrome(false)
-        } else {
-            styleViewerChrome()
-            animateViewerBg(viewerRestBg())
-            showViewerChrome(true)
-        }
+        if (zoomed) hideInfoCard()
+        // Zoom and immersive share the dark state, so zooming out returns to whichever immersive was.
+        styleViewerChrome()
+        animateViewerBg(viewerBgTarget())
+        showViewerChrome(!viewerDark())
+        currentVideoVH?.playerView?.setBackgroundColor(viewerBgTarget())
     }
 
     private fun loadFilmThumb(index: Int, sizePx: Int, cb: (android.graphics.Bitmap?) -> Unit) {
@@ -962,24 +974,16 @@ class AlbumDetailActivity : AppCompatActivity() {
             val d = if (c.time > 0) fmt.format(java.util.Date(c.time)) + "\n" else ""
             "$d${c.text}"
         }
-        AlertDialog.Builder(this)
-            .setTitle("Comments")
-            .setMessage(text)
-            .setPositiveButton("Close", null)
-            .show()
+        IosAlert.showMessage(this, "Comments", text)
     }
 
     private fun confirmRemoveAlbum() {
-        AlertDialog.Builder(this)
-            .setTitle("Remove ${b.albumTitle.text}?")
-            .setMessage("Its photos will stop showing on the frame. You can add it back any time.")
-            .setPositiveButton("Remove") { _, _ ->
-                val tok = ICloudSharedAlbum.extractToken(link)
-                prefs.icloudAlbums = prefs.icloudAlbums.filter { ICloudSharedAlbum.extractToken(it) != tok }
-                finish()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        IosAlert.confirm(this, "Remove ${b.albumTitle.text}?",
+            "Its photos will stop showing on the frame. You can add it back any time.", "Remove") {
+            val tok = ICloudSharedAlbum.extractToken(link)
+            prefs.icloudAlbums = prefs.icloudAlbums.filter { ICloudSharedAlbum.extractToken(it) != tok }
+            finish()
+        }
     }
 
     private fun goImmersive() {

@@ -19,6 +19,7 @@ import android.view.Window
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.res.ResourcesCompat
 
 /**
  * A single reusable iOS 26/27-style "liquid glass" confirmation alert: a centred, very-rounded,
@@ -28,6 +29,28 @@ import android.widget.TextView
  * card locally (Glass.glow is dark-only). Themed via [Theme] + the caller's [light] flag.
  */
 object IosAlert {
+
+    /**
+     * Convenience confirm: loads SF Pro + the light/dark flag itself, so a caller can replace a stock
+     * AlertDialog with a single line. Cancel dismisses; [onConfirm] runs on the action button. The
+     * action is iOS red when [destructive], otherwise the standard blue.
+     */
+    fun confirm(
+        context: Context,
+        title: String,
+        message: String,
+        confirmLabel: String,
+        destructive: Boolean = true,
+        onConfirm: () -> Unit,
+    ) {
+        val semi = ResourcesCompat.getFont(context, R.font.sf_pro_text_semibold) ?: Typeface.DEFAULT
+        val reg = ResourcesCompat.getFont(context, R.font.sf_pro_text_regular) ?: Typeface.DEFAULT
+        val light = Prefs(context).lightMode
+        val red = if (light) 0xFFFF3B30.toInt() else 0xFFFF453A.toInt()
+        val blue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
+        show(context, light, semi, reg, semi, title, message, confirmLabel,
+            destructiveColor = if (destructive) red else blue, onConfirm = onConfirm)
+    }
 
     /**
      * Shows the alert. [onConfirm] runs when the destructive action is tapped (after the dismiss
@@ -138,6 +161,7 @@ object IosAlert {
         val container = FrameLayout(context)
         val cardLp = FrameLayout.LayoutParams(dpi(270f), WRAP_CONTENT, Gravity.CENTER)
         container.addView(card, cardLp)
+        container.silenceTapSounds()   // no system click tone on the card's buttons
 
         dialog.setContentView(container)
         dialog.setCanceledOnTouchOutside(false)
@@ -153,6 +177,101 @@ object IosAlert {
         card.scaleY = 1.12f
         dialog.setOnShowListener {
             card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200L).start()
+        }
+        dialog.show()
+    }
+
+    /**
+     * Single-button informational card (e.g. a comments list). The body scrolls if it's long and the
+     * one full-width action ([closeLabel]) just dismisses. Loads SF Pro + the light flag itself.
+     */
+    fun showMessage(
+        context: Context,
+        title: String,
+        message: String,
+        closeLabel: String = "Close",
+    ) {
+        val semi = ResourcesCompat.getFont(context, R.font.sf_pro_text_semibold) ?: Typeface.DEFAULT
+        val reg = ResourcesCompat.getFont(context, R.font.sf_pro_text_regular) ?: Typeface.DEFAULT
+        val light = Prefs(context).lightMode
+        val d = context.resources.displayMetrics.density
+        fun dp(v: Float) = v * d
+        fun dpi(v: Float) = dp(v).toInt()
+        val hairPx = dp(0.5f).coerceAtLeast(1f).toInt()
+        val radius = dp(28f)
+        val labelColor = Theme.label(light)
+        val subtleColor = Theme.subtle(light)
+        val blue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
+        val separator = if (light) 0x26000000 else 0x33FFFFFF
+
+        val dialog = Dialog(context)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = if (light) lightCard(radius) else Glass.glow(radius)
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
+            }
+            clipToOutline = true
+        }
+
+        val textBlock = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpi(18f), dpi(20f), dpi(18f), dpi(16f))
+        }
+        textBlock.addView(TextView(context).apply {
+            text = title; typeface = semi; setTextColor(labelColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
+        })
+        val body = TextView(context).apply {
+            text = message; typeface = reg; setTextColor(subtleColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); gravity = Gravity.START
+            setLineSpacing(dp(2f), 1f)
+        }
+        val scroll = android.widget.ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(body)
+        }
+        textBlock.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dpi(10f) })
+        card.addView(textBlock, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        card.addView(View(context).apply { setBackgroundColor(separator) },
+            LinearLayout.LayoutParams(MATCH_PARENT, hairPx))
+
+        val closeBtn = TextView(context).apply {
+            text = closeLabel; typeface = semi; setTextColor(blue)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
+            background = pressedBg(radius, true, light)
+        }
+        card.addView(closeBtn, LinearLayout.LayoutParams(MATCH_PARENT, dpi(44f)))
+
+        closeBtn.setOnClickListener {
+            card.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(140L)
+                .withEndAction { try { dialog.dismiss() } catch (_: Exception) {} }.start()
+        }
+
+        val container = FrameLayout(context)
+        container.addView(card, FrameLayout.LayoutParams(dpi(280f), WRAP_CONTENT, Gravity.CENTER))
+        container.silenceTapSounds()
+        dialog.setContentView(container)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(MATCH_PARENT, MATCH_PARENT)
+            setDimAmount(0.45f)
+        }
+
+        val maxH = (context.resources.displayMetrics.heightPixels * 0.55f).toInt()
+        card.alpha = 0f; card.scaleX = 1.12f; card.scaleY = 1.12f
+        dialog.setOnShowListener {
+            card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200L).start()
+            // Cap the scroll area so a long comment list doesn't push the card off-screen.
+            if (maxH > 0 && scroll.height > maxH) {
+                scroll.layoutParams = scroll.layoutParams.apply { height = maxH }
+                scroll.requestLayout()
+            }
         }
         dialog.show()
     }
@@ -251,6 +370,7 @@ object IosAlert {
 
         val container = FrameLayout(context)
         container.addView(card, FrameLayout.LayoutParams(dpi(270f), WRAP_CONTENT, Gravity.CENTER))
+        container.silenceTapSounds()   // no system click tone on the card's buttons / field
         dialog.setContentView(container)
         dialog.setCanceledOnTouchOutside(false)
         dialog.setOnCancelListener { onCancel() }

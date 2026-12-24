@@ -22,8 +22,6 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.lifecycleScope
@@ -559,7 +557,7 @@ class SettingsActivity : AppCompatActivity() {
         addRow(group, row)
     }
 
-    /** A row showing a time like "10:00 PM" that opens a TimePickerDialog to change it. */
+    /** A row showing a time like "10:00 PM" that opens the iOS-style time picker to change it. */
     private fun timeRow(group: LinearLayout, label: String, get: () -> Pair<Int, Int>, onPick: (Int, Int) -> Unit) {
         val row = rowBase()
         row.addView(labelView(label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -573,8 +571,9 @@ class SettingsActivity : AppCompatActivity() {
         row.isClickable = true
         row.setOnClickListener {
             val (h, m) = get()
-            android.app.TimePickerDialog(this,
-                { _, hh, mm -> onPick(hh, mm); value.text = fmtTime(hh, mm) }, h, m, false).show()
+            IosTimePicker.show(this, label, h, m, showMinute = true) { hh, mm ->
+                onPick(hh, mm); value.text = fmtTime(hh, mm)
+            }
         }
         addRow(group, row)
     }
@@ -718,43 +717,34 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun confirmClearCache() {
-        AlertDialog.Builder(this)
-            .setTitle("Clear photo cache?")
-            .setMessage("Cached photos will be removed from the frame. They\u2019ll re-download as you view them.")
-            .setPositiveButton("Clear") { _, _ ->
-                lifecycleScope.launch {
-                    withContext(Dispatchers.IO) { Storage.clearCache(applicationContext) }
-                    Toast.makeText(this@SettingsActivity, "Photo cache cleared", Toast.LENGTH_SHORT).show()
-                    refreshStorageRow()
-                }
+        IosAlert.confirm(this, "Clear photo cache?",
+            "Cached photos will be removed from the frame. They\u2019ll re-download as you view them.", "Clear") {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { Storage.clearCache(applicationContext) }
+                IosToast.show(this@SettingsActivity, "Photo cache cleared")
+                refreshStorageRow()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     /** Full reset: clears cached photos AND the stored photo lists, forcing a fresh fetch from the
      *  shared albums. Fixes display glitches caused by stale cached metadata (e.g. wrong orientation,
      *  a video mislabeled as a photo). Heavier than Clear — everything re-downloads. */
     private fun confirmRebuildLibrary() {
-        AlertDialog.Builder(this)
-            .setTitle("Rebuild library?")
-            .setMessage("Clears all cached photos and photo lists, then re-downloads everything from " +
+        IosAlert.confirm(this, "Rebuild library?",
+            "Clears all cached photos and photo lists, then re-downloads everything from " +
                 "your shared albums. Use this if photos show wrong (e.g. wrong orientation). It may take " +
-                "a minute over Wi-Fi.")
-            .setPositiveButton("Rebuild") { _, _ ->
-                lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        Storage.clearCache(applicationContext)
-                        AlbumCache.clearAll(applicationContext)
-                        runCatching { java.io.File(applicationContext.filesDir, "playlist_cache.json").delete() }
-                    }
-                    Toast.makeText(this@SettingsActivity, "Rebuilding library\u2026 photos will reload",
-                        Toast.LENGTH_LONG).show()
-                    refreshStorageRow()
+                "a minute over Wi-Fi.", "Rebuild") {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    Storage.clearCache(applicationContext)
+                    AlbumCache.clearAll(applicationContext)
+                    runCatching { java.io.File(applicationContext.filesDir, "playlist_cache.json").delete() }
                 }
+                IosToast.show(this@SettingsActivity, "Rebuilding library\u2026 photos will reload")
+                refreshStorageRow()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     // A hand-built TextView control (not a stock Button) so it matches the app's other rows: no
@@ -881,16 +871,12 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun confirmRemove(link: String, name: String?) {
-        AlertDialog.Builder(this)
-            .setTitle("Remove ${name ?: "this album"}?")
-            .setMessage("Its photos will stop showing on the frame. You can add it back any time.")
-            .setPositiveButton("Remove") { _, _ ->
-                val tok = ICloudSharedAlbum.extractToken(link)
-                prefs.icloudAlbums = prefs.icloudAlbums.filter { ICloudSharedAlbum.extractToken(it) != tok }
-                onAlbumsChanged()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        IosAlert.confirm(this, "Remove ${name ?: "this album"}?",
+            "Its photos will stop showing on the frame. You can add it back any time.", "Remove") {
+            val tok = ICloudSharedAlbum.extractToken(link)
+            prefs.icloudAlbums = prefs.icloudAlbums.filter { ICloudSharedAlbum.extractToken(it) != tok }
+            onAlbumsChanged()
+        }
     }
 
     private fun onAlbumsChanged() { renderAlbums(); refreshMeta() }
@@ -947,7 +933,7 @@ class SettingsActivity : AppCompatActivity() {
                     prefs.weatherPlace = place; prefs.weatherLat = resolved.lat; prefs.weatherLon = resolved.lon
                     finish()
                 } else {
-                    Toast.makeText(this@SettingsActivity, "Couldn't find \u201C$place\u201D", Toast.LENGTH_LONG).show()
+                    IosToast.show(this@SettingsActivity, "Couldn't find \u201C$place\u201D")
                 }
             }
         } else {

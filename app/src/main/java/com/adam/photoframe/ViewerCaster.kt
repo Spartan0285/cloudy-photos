@@ -158,7 +158,7 @@ class ViewerCaster(
                 else cast.connect(d, jpeg(), slideSeconds,
                     onState = { render() },
                     onConnected = { updateButton(); castCurrentPage(); dismissPicker() },
-                    onFailed = { android.widget.Toast.makeText(act, it, android.widget.Toast.LENGTH_SHORT).show(); render() },
+                    onFailed = { IosToast.show(act, it); render() },
                     showOverlay = false)
             })
         }

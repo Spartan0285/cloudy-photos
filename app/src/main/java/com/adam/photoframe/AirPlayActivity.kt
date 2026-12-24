@@ -369,7 +369,7 @@ class AirPlayActivity : AppCompatActivity() {
             else -> "Couldn\u2019t pair with ${device.name} \u2014 check the code and try again"
         }
         setStatus(msg, error = !ok)
-        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+        IosToast.show(this, msg)
     }
 
     /**

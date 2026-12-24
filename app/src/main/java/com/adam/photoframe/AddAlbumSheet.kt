@@ -46,6 +46,7 @@ object AddAlbumSheet {
         } else {
             dialog.setContentView(view)
         }
+        view.silenceTapSounds()   // paste / add / remove taps make no system click tone
 
         val widthPx = (minOf(560f * dm.density, dm.widthPixels * 0.92f)).toInt()
         dialog.window?.apply {
@@ -77,6 +78,7 @@ object AddAlbumSheet {
                     refreshList()
                     onChanged()
                 }
+                row.silenceTapSounds()
                 albumList.addView(row)
             }
         }

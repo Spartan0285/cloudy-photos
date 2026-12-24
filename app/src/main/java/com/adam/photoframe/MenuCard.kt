@@ -136,7 +136,7 @@ object MenuCard {
 
         val host = FrameLayout(ctx)
         lateinit var dismiss: () -> Unit
-        host.addView(View(ctx).apply { setOnClickListener { dismiss() } },
+        host.addView(View(ctx).apply { isSoundEffectsEnabled = false; setOnClickListener { dismiss() } },
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // Content column: the shared title + rows.
