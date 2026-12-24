@@ -215,6 +215,20 @@ class MirrorStreamServer(
         // and announced the new size out of band (issue #30).
         val oldSize = pictureConfig.sps?.let { H264SpsParser.parseResolution(it) }
         val newSize = H264SpsParser.parseResolution(sps)
+        // Same-resolution config resend: iOS re-sends config records — sometimes with slightly
+        // different bytes (e.g. VUI/timing) — WITHOUT a real size change, e.g. when a portrait
+        // video appears over the home screen during mirroring. The exact-bytes fast path above
+        // misses those, so without this they fall through to a full decoder teardown→rebuild→
+        // wait-for-keyframe, which thrashes the pipeline and freezes a mirrored video. Keep the
+        // running decoder whenever the surface is unchanged and the picture size is identical;
+        // just refresh the cached SPS/PPS so later comparisons track the latest config bytes.
+        if (d != null && d.isHealthy && surface === configuredSurface &&
+            oldSize != null && newSize != null && oldSize == newSize) {
+            pictureConfig.configure(sps, pps)
+            Logger.d("Mirror: config record re-sent at same size " +
+                "${newSize.first}x${newSize.second} — keeping decoder (no rebuild)")
+            return
+        }
         if (oldSize != null && newSize != null && oldSize != newSize) {
             StreamStats.videoSpsChanges.incrementAndGet()
             Logger.i("Mirror: the sender sent a new configuration — the picture size changed " +
