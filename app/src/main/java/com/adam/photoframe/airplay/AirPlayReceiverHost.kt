@@ -4,13 +4,13 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -50,9 +50,9 @@ class AirPlayReceiverHost(
 
     private var receiver: PhairReceiver? = null
 
-    /** Black backing (letterbox bars) that holds the decode TextureView while a video/mirror runs. */
+    /** Black backing (letterbox bars) that holds the decode SurfaceView while a video/mirror runs. */
     private var videoContainer: FrameLayout? = null
-    private var videoView: TextureView? = null
+    private var videoView: SurfaceView? = null
     @Volatile private var videoSurface: Surface? = null
 
     private val ui = Handler(Looper.getMainLooper())
@@ -144,29 +144,33 @@ class AirPlayReceiverHost(
                     if (root.getChildAt(i)?.tag == OVERLAY_TAG) root.removeViewAt(i)
                 }
             }
-            val tv = TextureView(activity).apply {
+            val tv = SurfaceView(activity).apply {
                 // Centred in the black container and sized to the source aspect (see applyAspectFit),
                 // so the decoder fills it with no stretch and the container shows as letterbox bars.
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
-                // Opaque + sized (no presentation matrix): a non-opaque, matrix-transformed TextureView
-                // decodes frames (present= climbs) but fails to recomposite on the frame's Mali GPU —
-                // the video looks frozen. An opaque, plainly-sized TextureView repaints reliably.
-                isOpaque = true
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                        videoSurface = Surface(st)
+                // A SurfaceView composites the decoder's output on its own display layer, which the
+                // frame's Allwinner A133 / Mali GPU draws reliably — a TextureView decoded frames
+                // (present= climbed) but never recomposited to the display here. ZOrderOnTop lifts
+                // that layer above the slideshow (which lives in the ordinary view hierarchy); it also
+                // sits above the still-photo overlay, which is fine because a photo force-hides this.
+                setZOrderOnTop(true)
+                holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(h: SurfaceHolder) {
+                        videoSurface = h.surface
                         applyAspectFit()
-                        Log.i(TAG, "video surface available ${width}x$height")
+                        Log.i(TAG, "video surface created")
                     }
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
-                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        val old = videoSurface; videoSurface = null
-                        runCatching { old?.release() }
-                        return true
+                    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
+                        videoSurface = h.surface
+                        Log.i(TAG, "video surface changed ${width}x$height")
                     }
-                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-                }
+                    override fun surfaceDestroyed(h: SurfaceHolder) {
+                        // The holder owns the Surface; just drop our reference so the decoder's
+                        // surface-change check (MirrorStreamServer) re-attaches to the next one.
+                        videoSurface = null
+                    }
+                })
             }
             // Black backing gives genuine letterbox/pillarbox bars (not slideshow bleed-through).
             val container = FrameLayout(activity).apply {
@@ -187,7 +191,7 @@ class AirPlayReceiverHost(
         ui.removeCallbacks(aspectTick)
         val c = videoContainer ?: return
         runCatching { root.removeView(c) }
-        runCatching { videoSurface?.release() }
+        // The SurfaceView's holder owns its Surface and releases it on detach; just drop our ref.
         videoSurface = null
         videoView = null
         videoContainer = null
@@ -206,18 +210,18 @@ class AirPlayReceiverHost(
     private fun hideVideo() {
         ui.removeCallbacks(aspectTick)
         val c = videoContainer ?: return
-        // GONE reveals the slideshow and releases input; keep the view attached (so the Surface
-        // survives for the next session — detaching would destroy and rebuild it). A later still or
-        // video brings the appropriate overlay back to the front.
+        // GONE reveals the slideshow and releases input. The SurfaceView's Surface is torn down with
+        // it; the next session's showVideo re-creates it and the decoder re-attaches (MirrorStream
+        // Server polls for a changed live surface). The view itself stays in the tree for reuse.
         c.visibility = View.GONE
     }
 
     /**
-     * Sizes the decode [TextureView] to the source aspect ratio (the authoritative SPS size from
+     * Sizes the decode [SurfaceView] to the source aspect ratio (the authoritative SPS size from
      * [StreamStats]) centred in the full-screen black container, so the decoder fills it without
      * stretching and the remainder reads as genuine black letterbox/pillarbox bars. Sizing the view
-     * (rather than applying a scale matrix to a full-bleed view) is what the frame's GPU repaints
-     * reliably. Matches PhairPlay's SurfaceView-with-aspect behaviour.
+     * (rather than applying a scale matrix to a full-bleed view) keeps the picture undistorted while
+     * the SurfaceView's own display layer composites reliably. Matches PhairPlay's behaviour.
      */
     private fun applyAspectFit() {
         val tv = videoView ?: return
