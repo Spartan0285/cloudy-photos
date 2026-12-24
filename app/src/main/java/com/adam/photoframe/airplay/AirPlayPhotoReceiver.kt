@@ -70,6 +70,8 @@ internal class AirPlayPhotoReceiver(
         var ourCurvePub: ByteArray? = null
         var clientCurvePub: ByteArray? = null
         var clientEdPub: ByteArray? = null
+        /** Set once pair-verify step 0 succeeds — for diagnosing what iOS does next. */
+        var verified = false
     }
 
     override fun start(
@@ -212,10 +214,11 @@ internal class AirPlayPhotoReceiver(
         while (running) {
             val c = try { s.accept() } catch (_: Throwable) { break }
             conns.add(c)
+            Log.i(TAG, "DIAG: accept from ${c.inetAddress?.hostAddress}:${c.port} -> local :${c.localPort}")
             Thread({
                 try { handleConnection(c) }
-                catch (t: Throwable) { Log.w(TAG, "conn error: ${t.message}") }
-                finally { conns.remove(c); try { c.close() } catch (_: Throwable) {} }
+                catch (t: Throwable) { Log.w(TAG, "DIAG: conn error from ${c.inetAddress?.hostAddress}: ${t.message}") }
+                finally { conns.remove(c); try { c.close() } catch (_: Throwable) {}; Log.i(TAG, "DIAG: conn closed ${c.inetAddress?.hostAddress}") }
             }, "airplay-rx-conn").apply { isDaemon = true }.start()
         }
     }
@@ -228,10 +231,21 @@ internal class AirPlayPhotoReceiver(
         val peer = c.inetAddress?.hostAddress
         val conn = RxConn()
         while (running && !c.isClosed) {
-            val requestLine = readAsciiLine(inp) ?: return   // EOF → client hung up
+            val requestLine = readAsciiLine(inp)
+            if (requestLine == null) {   // EOF → client hung up
+                if (conn.verified) Log.i(TAG, "DIAG: client closed connection after pair-verify with no further request")
+                return
+            }
             if (requestLine.isEmpty()) continue
             val parts = requestLine.split(' ')
-            if (parts.size < 2) return
+            // DIAG: a valid request line is "METHOD PATH HTTP/1.x". Anything else after a successful
+            // pair-verify is most likely an *encrypted* AirPlay-2 control frame — capture its bytes.
+            if (parts.size < 2 || parts.getOrNull(2)?.let { it.startsWith("HTTP") || it.startsWith("RTSP") } != true) {
+                val raw = requestLine.toByteArray(Charsets.ISO_8859_1)
+                Log.w(TAG, "DIAG: non-HTTP request after verified=${conn.verified} (${raw.size}B): " +
+                    raw.take(48).joinToString(" ") { "%02x".format(it.toInt() and 0xFF) })
+                return
+            }
             val method = parts[0]
             val path = parts[1]
 
@@ -438,6 +452,7 @@ internal class AirPlayPhotoReceiver(
                     Log.w(TAG, "pair-verify step0 without step1 state or short body (${body.size})")
                 }
                 conn.pvCipher = null
+                conn.verified = true
                 writeStatus(out, 200)   // paired; let iOS proceed to the next request
             }
         } catch (t: Throwable) {
