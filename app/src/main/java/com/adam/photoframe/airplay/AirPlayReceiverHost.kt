@@ -3,7 +3,11 @@ package com.adam.photoframe.airplay
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import android.view.TextureView
@@ -11,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.phairplay.airplay.PhotoImageType
+import com.phairplay.airplay.StreamStats
 import com.phairplay.service.ProtocolState
 import com.phairplay.airplay.AirPlayReceiver as PhairReceiver
 
@@ -25,8 +30,10 @@ import com.phairplay.airplay.AirPlayReceiver as PhairReceiver
  *  - gives it a display name of **"Cloudy Photos"** (the only mDNS advertisement — the old
  *    receiver is no longer started, so the frame advertises exactly once),
  *  - routes an AirPlay'd still photo to [onPhoto] → `SlideshowActivity.showReceivedPhoto`,
- *  - provides a full-screen [TextureView] overlay as the decode Surface for screen mirroring and
- *    AirPlay video-URL playback, shown over the slideshow for the duration of the session.
+ *  - provides a full-screen decode Surface for screen mirroring and AirPlay video-URL playback,
+ *    shown over the slideshow for the session, **aspect-fit with black letterbox/pillarbox bars**
+ *    (the decoded source size — e.g. a 590×1280 portrait phone mirror — is scaled to fit the
+ *    800×1280 frame without stretching, reading the authoritative SPS size from [StreamStats]).
  *
  * Crash-safety is absolute: this Activity is the device HOME launcher, so every call into the
  * receiver and every view/surface operation is wrapped — a receiver failure must never take the
@@ -43,9 +50,20 @@ class AirPlayReceiverHost(
 
     private var receiver: PhairReceiver? = null
 
-    /** The decode Surface for mirroring / video-URL mode — a TextureView kept attached while running. */
+    /** Black backing (letterbox bars) that holds the decode TextureView while a video/mirror runs. */
+    private var videoContainer: FrameLayout? = null
     private var videoView: TextureView? = null
     @Volatile private var videoSurface: Surface? = null
+
+    private val ui = Handler(Looper.getMainLooper())
+
+    /** Re-applies the aspect-fit matrix a few times a second while a video session is on screen. */
+    private val aspectTick = object : Runnable {
+        override fun run() {
+            applyAspectFit()
+            ui.postDelayed(this, ASPECT_REFRESH_MS)
+        }
+    }
 
     /** Start the receiver. Idempotent; any failure is logged, never thrown. */
     fun start() {
@@ -108,21 +126,24 @@ class AirPlayReceiverHost(
     // ─── Overlay management (main thread) ────────────────────────────────────
 
     private fun ensureVideoView() {
-        if (videoView != null) return
+        if (videoContainer != null) return
         activity.runOnUiThread {
-            if (videoView != null) return@runOnUiThread
+            if (videoContainer != null) return@runOnUiThread
             val tv = TextureView(activity).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                // Kept attached and VISIBLE so its SurfaceTexture exists before RECORD arrives;
-                // sits behind the slideshow until a video session brings it to the front.
-                visibility = View.VISIBLE
+                // Transparent so the black container shows through as letterbox bars where the
+                // aspect-fit matrix leaves the scaled texture short of the full surface.
+                isOpaque = false
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                         videoSurface = Surface(st)
+                        applyAspectFit()
                         Log.i(TAG, "video surface available ${width}x$height")
                     }
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                        applyAspectFit()
+                    }
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                         val old = videoSurface; videoSurface = null
                         runCatching { old?.release() }
@@ -131,34 +152,68 @@ class AirPlayReceiverHost(
                     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                 }
             }
-            // index 0 = behind the slideshow and the received-photo overlay.
-            runCatching { root.addView(tv, 0) }
+            // Black backing gives genuine letterbox/pillarbox bars (not slideshow bleed-through).
+            val container = FrameLayout(activity).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setBackgroundColor(Color.BLACK)
+                visibility = View.GONE   // hidden until a video/mirror session connects
+                addView(tv)
+            }
+            runCatching { root.addView(container, 0) }
             videoView = tv
+            videoContainer = container
         }
     }
 
     private fun removeVideoView() {
-        val tv = videoView ?: return
-        runCatching { root.removeView(tv) }
+        ui.removeCallbacks(aspectTick)
+        val c = videoContainer ?: return
+        runCatching { root.removeView(c) }
         runCatching { videoSurface?.release() }
         videoSurface = null
         videoView = null
+        videoContainer = null
     }
 
     private fun showVideo() {
-        val tv = videoView ?: return
-        tv.visibility = View.VISIBLE
-        tv.bringToFront()
+        val c = videoContainer ?: return
+        c.visibility = View.VISIBLE
+        c.bringToFront()
+        ui.removeCallbacks(aspectTick)
+        ui.post(aspectTick)
         Log.i(TAG, "video session -> overlay to front")
     }
 
     private fun hideVideo() {
-        // Send the overlay to the back to reveal the slideshow; keep the surface alive for reuse.
-        val tv = videoView ?: return
+        ui.removeCallbacks(aspectTick)
+        val c = videoContainer ?: return
+        c.visibility = View.GONE
+        // Send to the back to reveal the slideshow; keep the surface alive for the next session.
         runCatching {
-            (tv.parent as? ViewGroup)?.let { parent ->
-                parent.removeView(tv); parent.addView(tv, 0)
-            }
+            (c.parent as? ViewGroup)?.let { parent -> parent.removeView(c); parent.addView(c, 0) }
+        }
+    }
+
+    /**
+     * Fits the decoded video into the surface without stretching: scales the TextureView's
+     * presentation matrix so the source aspect ratio (from the SPS, via [StreamStats]) is
+     * preserved and the remainder of the surface is the container's black bars. Matches
+     * PhairPlay's StreamingScreen/VideoAspectFit behaviour.
+     */
+    private fun applyAspectFit() {
+        val tv = videoView ?: return
+        val vw = tv.width
+        val vh = tv.height
+        val srcW = StreamStats.videoWidth
+        val srcH = StreamStats.videoHeight
+        if (vw <= 0 || vh <= 0 || srcW <= 0 || srcH <= 0) return
+        val srcRatio = srcW.toFloat() / srcH
+        val viewRatio = vw.toFloat() / vh
+        val (sx, sy) = if (srcRatio > viewRatio) 1f to (viewRatio / srcRatio)
+                       else (srcRatio / viewRatio) to 1f
+        runCatching {
+            tv.setTransform(Matrix().apply { setScale(sx, sy, vw / 2f, vh / 2f) })
         }
     }
 
@@ -176,5 +231,6 @@ class AirPlayReceiverHost(
     companion object {
         private const val TAG = "AirPlayRx"
         const val DISPLAY_NAME = "Cloudy Photos"
+        private const val ASPECT_REFRESH_MS = 200L
     }
 }

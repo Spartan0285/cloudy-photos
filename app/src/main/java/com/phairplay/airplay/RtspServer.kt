@@ -141,7 +141,16 @@ internal class RtspServer(
             }
         } catch (e: Exception) {
             if (running) {
-                Logger.e("RTSP server error (unexpected)", e)
+                // A bind failure on :7000 after the retries almost always means another AirPlay
+                // receiver app already owns the port (e.g. a leftover standalone PhairPlay install),
+                // not a bug — call that out explicitly so it is instant to spot in logcat.
+                if (e is java.net.BindException ||
+                    (e.message?.contains("EADDRINUSE", ignoreCase = true) == true)) {
+                    Logger.e("RTSP port $RTSP_PORT owned by another app — receiver NOT started. " +
+                        "Another AirPlay receiver is likely holding :$RTSP_PORT; stop/uninstall it.", e)
+                } else {
+                    Logger.e("RTSP server error (unexpected)", e)
+                }
             } else {
                 Logger.d("RTSP server socket closed (expected during shutdown)")
             }
