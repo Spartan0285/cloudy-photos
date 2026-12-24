@@ -1350,6 +1350,7 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
+    private val VIDEO_OVERSCAN = 1.04f   // hide the hardware decoder's green edge-padding on local playback
     @Volatile private var castVideoAspect: Float? = null   // current clip w/h, read off-thread by the cast pump
 
     private fun ensurePlayer(): ExoPlayer =
@@ -1358,6 +1359,18 @@ class SlideshowActivity : AppCompatActivity() {
             it.addListener(object : Player.Listener {
                 override fun onVideoSizeChanged(vs: androidx.media3.common.VideoSize) {
                     castVideoAspect = if (vs.width > 0 && vs.height > 0) vs.width * vs.pixelWidthHeightRatio / vs.height else null
+                    // The RK3326 decoder pads the coded frame past the content (e.g. 640x360 -> 640x384)
+                    // and a green sliver of that padding can survive the crop on some clips/rotations.
+                    // Over-scan the video surface a few % so the padded edge is pushed outside the view
+                    // (the TextureView/its parent clip it away), at the cost of a hair of real edge.
+                    (b.playerView.videoSurfaceView)?.let { sv ->
+                        sv.post {
+                            if (sv.width > 0 && sv.height > 0) {
+                                sv.pivotX = sv.width / 2f; sv.pivotY = sv.height / 2f
+                                sv.scaleX = VIDEO_OVERSCAN; sv.scaleY = VIDEO_OVERSCAN
+                            }
+                        }
+                    }
                 }
             })
         }
@@ -1416,7 +1429,11 @@ class SlideshowActivity : AppCompatActivity() {
                 val tex = b.playerView.videoSurfaceView as? android.view.TextureView
                 val cap = try { if (tex != null && tex.isAvailable) tex.getBitmap() else null } catch (_: Throwable) { null }
                 if (cap != null) {
-                    b.videoFreeze.setImageBitmap(cap)
+                    // Crop off the decoder's edge padding (the green sliver) the same way the cast does,
+                    // using the OUTGOING clip's aspect (still in castVideoAspect until this clip loads).
+                    val frozen = com.adam.photoframe.airplay.cropVideoFrameToContent(cap, castVideoAspect)
+                    b.videoFreeze.setImageBitmap(frozen)
+                    if (frozen !== cap) cap.recycle()
                     b.videoFreeze.scaleType =
                         if (b.playerView.resizeMode == androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM)
                             ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
