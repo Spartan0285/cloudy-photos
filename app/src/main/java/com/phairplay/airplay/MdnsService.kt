@@ -117,7 +117,10 @@ class MdnsService(
     /**
      * Bookkeeping for the two service registrations — see [MdnsRegistrationTracker].
      */
-    private val tracker = MdnsRegistrationTracker(serviceCount = 2)
+    // serviceCount = 1: only _airplay._tcp is advertised (see MdnsServiceRegistrar.registerAll —
+    // _raop._tcp is suppressed so the picker shows a single "Cloudy Photos"). Restore 2 if _raop
+    // is ever re-added there, or allRegistered() would never be satisfied.
+    private val tracker = MdnsRegistrationTracker(serviceCount = 1)
 
     // Scope for the retry backoff. Cancelled on stop(), recreated on start()/restart().
     private var scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())

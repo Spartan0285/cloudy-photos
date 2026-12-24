@@ -64,7 +64,11 @@ internal class MdnsServiceRegistrar(
     internal fun registerAll(displayName: String) {
         requestedName = displayName
         registerAirPlayService(displayName, attempt = 0)
-        registerRaopService(displayName)
+        // _raop._tcp (legacy RAOP audio) is deliberately NOT advertised: this frame does no audio,
+        // and advertising it made iOS show a SECOND, non-connecting "Cloudy Photos" row in the picker
+        // (the _raop one). AirPlay-2 screen mirroring + video negotiate entirely over _airplay._tcp +
+        // RTSP, so only that one is published. (registerRaopService is kept for an easy revert if some
+        // sender turns out to need _raop present — then re-add the call and restore serviceCount = 2.)
     }
 
     /**
