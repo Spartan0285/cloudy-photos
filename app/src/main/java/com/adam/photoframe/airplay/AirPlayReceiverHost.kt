@@ -4,11 +4,11 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -57,7 +57,12 @@ class AirPlayReceiverHost(
 
     private val ui = Handler(Looper.getMainLooper())
 
-    /** Re-applies the aspect-fit matrix a few times a second while a video session is on screen. */
+    /** Last fitted size we applied, so the ticker only re-lays-out the view when it actually changes. */
+    private var fittedW = -1
+    private var fittedH = -1
+
+    /** Re-sizes the decode view to the source aspect a few times a second while a session is on screen
+     *  (the authoritative SPS size in [StreamStats] can arrive a beat after the surface does). */
     private val aspectTick = object : Runnable {
         override fun run() {
             applyAspectFit()
@@ -109,7 +114,9 @@ class AirPlayReceiverHost(
         } catch (t: Throwable) {
             Log.w(TAG, "photo decode failed (${type.mimeType})", t); null
         } ?: return
-        activity.runOnUiThread { runCatching { onPhoto(bmp) } }
+        // A still takes over the screen: drop any video/mirror overlay first so the full-screen
+        // photo (brought to front by the host Activity) can never sit behind the decode view.
+        activity.runOnUiThread { runCatching { hideVideo(); onPhoto(bmp) } }
     }
 
     private fun onState(state: ProtocolState) {
@@ -129,21 +136,30 @@ class AirPlayReceiverHost(
         if (videoContainer != null) return
         activity.runOnUiThread {
             if (videoContainer != null) return@runOnUiThread
+            // Belt-and-suspenders against the launcher's onPause→onResume bounce at start-up, which
+            // can construct a second host: drop any overlay a prior host left behind so exactly one
+            // black container ever lives in the tree.
+            runCatching {
+                for (i in root.childCount - 1 downTo 0) {
+                    if (root.getChildAt(i)?.tag == OVERLAY_TAG) root.removeViewAt(i)
+                }
+            }
             val tv = TextureView(activity).apply {
+                // Centred in the black container and sized to the source aspect (see applyAspectFit),
+                // so the decoder fills it with no stretch and the container shows as letterbox bars.
                 layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                // Transparent so the black container shows through as letterbox bars where the
-                // aspect-fit matrix leaves the scaled texture short of the full surface.
-                isOpaque = false
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+                // Opaque + sized (no presentation matrix): a non-opaque, matrix-transformed TextureView
+                // decodes frames (present= climbs) but fails to recomposite on the frame's Mali GPU —
+                // the video looks frozen. An opaque, plainly-sized TextureView repaints reliably.
+                isOpaque = true
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                         videoSurface = Surface(st)
                         applyAspectFit()
                         Log.i(TAG, "video surface available ${width}x$height")
                     }
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                        applyAspectFit()
-                    }
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                         val old = videoSurface; videoSurface = null
                         runCatching { old?.release() }
@@ -154,6 +170,7 @@ class AirPlayReceiverHost(
             }
             // Black backing gives genuine letterbox/pillarbox bars (not slideshow bleed-through).
             val container = FrameLayout(activity).apply {
+                tag = OVERLAY_TAG
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 setBackgroundColor(Color.BLACK)
@@ -174,6 +191,7 @@ class AirPlayReceiverHost(
         videoSurface = null
         videoView = null
         videoContainer = null
+        fittedW = -1; fittedH = -1
     }
 
     private fun showVideo() {
@@ -188,32 +206,36 @@ class AirPlayReceiverHost(
     private fun hideVideo() {
         ui.removeCallbacks(aspectTick)
         val c = videoContainer ?: return
+        // GONE reveals the slideshow and releases input; keep the view attached (so the Surface
+        // survives for the next session — detaching would destroy and rebuild it). A later still or
+        // video brings the appropriate overlay back to the front.
         c.visibility = View.GONE
-        // Send to the back to reveal the slideshow; keep the surface alive for the next session.
-        runCatching {
-            (c.parent as? ViewGroup)?.let { parent -> parent.removeView(c); parent.addView(c, 0) }
-        }
     }
 
     /**
-     * Fits the decoded video into the surface without stretching: scales the TextureView's
-     * presentation matrix so the source aspect ratio (from the SPS, via [StreamStats]) is
-     * preserved and the remainder of the surface is the container's black bars. Matches
-     * PhairPlay's StreamingScreen/VideoAspectFit behaviour.
+     * Sizes the decode [TextureView] to the source aspect ratio (the authoritative SPS size from
+     * [StreamStats]) centred in the full-screen black container, so the decoder fills it without
+     * stretching and the remainder reads as genuine black letterbox/pillarbox bars. Sizing the view
+     * (rather than applying a scale matrix to a full-bleed view) is what the frame's GPU repaints
+     * reliably. Matches PhairPlay's SurfaceView-with-aspect behaviour.
      */
     private fun applyAspectFit() {
         val tv = videoView ?: return
-        val vw = tv.width
-        val vh = tv.height
+        val cw = videoContainer?.width ?: 0
+        val ch = videoContainer?.height ?: 0
         val srcW = StreamStats.videoWidth
         val srcH = StreamStats.videoHeight
-        if (vw <= 0 || vh <= 0 || srcW <= 0 || srcH <= 0) return
+        if (cw <= 0 || ch <= 0 || srcW <= 0 || srcH <= 0) return
         val srcRatio = srcW.toFloat() / srcH
-        val viewRatio = vw.toFloat() / vh
-        val (sx, sy) = if (srcRatio > viewRatio) 1f to (viewRatio / srcRatio)
-                       else (srcRatio / viewRatio) to 1f
+        val viewRatio = cw.toFloat() / ch
+        val (fw, fh) = if (srcRatio > viewRatio) cw to (cw / srcRatio).toInt()   // fill width, bars top/bottom
+                       else (ch * srcRatio).toInt() to ch                        // fill height, bars left/right
+        if (fw == fittedW && fh == fittedH) return   // no change — don't thrash layout
+        fittedW = fw; fittedH = fh
         runCatching {
-            tv.setTransform(Matrix().apply { setScale(sx, sy, vw / 2f, vh / 2f) })
+            tv.layoutParams = FrameLayout.LayoutParams(fw.coerceAtLeast(1), fh.coerceAtLeast(1), Gravity.CENTER)
+            tv.requestLayout()
+            Log.i(TAG, "video fit ${srcW}x$srcH -> ${fw}x$fh in ${cw}x$ch")
         }
     }
 
@@ -232,5 +254,6 @@ class AirPlayReceiverHost(
         private const val TAG = "AirPlayRx"
         const val DISPLAY_NAME = "Cloudy Photos"
         private const val ASPECT_REFRESH_MS = 200L
+        private const val OVERLAY_TAG = "airplay_video_overlay"
     }
 }
