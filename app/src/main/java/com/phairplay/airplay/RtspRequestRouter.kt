@@ -78,7 +78,10 @@ internal class RtspRequestRouter(
         // leaving it unhandled makes the sender abort the whole session with an error. Answering 421
         // "Misdirected Request" tells the sender we can't do this variant, and it proceeds on the
         // FairPlay state already established by /fp-setup (matches mhoogenbosch/PhairPlay#23 + UxPlay).
-        "/fp-setup2"   -> RtspResponse(421, "Misdirected Request", protocol = request.responseProtocol())
+        "/fp-setup2"   -> {
+            Logger.i("fp-setup2 (${request.bodyBytes.size}B) -> 421 Misdirected Request (variant unsupported; sender proceeds)")
+            RtspResponse(421, "Misdirected Request", protocol = request.responseProtocol())
+        }
         "/feedback"    -> deviceInfoHandler.handleFeedback(request)
         "/audioMode"   -> RtspResponse(200, "OK", protocol = request.responseProtocol())
         // AirPlay video URL mode (non-mirroring): play a URL + drive transport.

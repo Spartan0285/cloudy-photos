@@ -159,7 +159,8 @@ class MirrorStreamServer(
             Logger.i("Video stats: in=$framesIn dropped=$framesDropped " +
                 "(${StreamStats.videoDropPct}%) queue=${queue.size}/$maxQueueItems " +
                 "${queue.byteSize}B/${maxQueueBytes}B ${StreamStats.videoFps}fps " +
-                "out=${StreamStats.videoOutput.get()} present=${StreamStats.videoPresented.get()} " +
+                "submitted=${StreamStats.videoSubmitted.get()} out=${StreamStats.videoOutput.get()} " +
+                "present=${StreamStats.videoPresented.get()} rebuilds=${StreamStats.videoRebuilds.get()} " +
                 "src=${StreamStats.videoWidth}x${StreamStats.videoHeight}")
         }
     }

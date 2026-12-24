@@ -57,9 +57,13 @@ class AirPlayReceiverHost(
 
     private val ui = Handler(Looper.getMainLooper())
 
-    /** Last fitted size we applied, so the ticker only re-lays-out the view when it actually changes. */
+    /** The aspect-fit size currently applied to the decode view (-1 until the first fit lands). */
     private var fittedW = -1
     private var fittedH = -1
+    /** The most recent fit the ticker *observed* but has not yet applied — used to debounce the
+     *  decoder's provisional→refined size change down to a single resize (see [applyAspectFit]). */
+    private var observedW = -1
+    private var observedH = -1
 
     /** Re-fits the decode view to the source aspect a few times a second while a session is on screen
      *  (the authoritative SPS size in [StreamStats] can arrive a beat after the surface does). It does
@@ -124,8 +128,7 @@ class AirPlayReceiverHost(
 
     private fun onState(state: ProtocolState) {
         // A session ending (back to ADVERTISING) or erroring ends the session and restores the
-        // slideshow. (This is the clean path; the stall watchdog covers a sender that never sends
-        // a teardown — e.g. a phone that dies mid-session.)
+        // slideshow. These fire on RTSP TEARDOWN / socket close — the reliable session-end signals.
         if (state == ProtocolState.ADVERTISING || state == ProtocolState.ERROR) {
             activity.runOnUiThread { runCatching { endVideoSession() } }
         }
@@ -164,11 +167,14 @@ class AirPlayReceiverHost(
                     override fun surfaceCreated(h: SurfaceHolder) {
                         videoSurface = h.surface
                         applyAspectFit()
-                        Log.i(TAG, "video surface created")
+                        Log.i(TAG, "video surface created id=${System.identityHashCode(h.surface)}")
                     }
                     override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
                         videoSurface = h.surface
-                        Log.i(TAG, "video surface changed ${width}x$height")
+                        // id= lets a retest tell whether a resize REPLACES the Surface (new id → the
+                        // decoder rebuilds + waits for a keyframe) or keeps the same object (same id →
+                        // no rebuild). Drives whether the single-resize debounce is enough.
+                        Log.i(TAG, "video surface changed ${width}x$height id=${System.identityHashCode(h.surface)}")
                     }
                     override fun surfaceDestroyed(h: SurfaceHolder) {
                         // The holder owns the Surface; just drop our reference so the decoder's
@@ -200,7 +206,7 @@ class AirPlayReceiverHost(
         videoSurface = null
         videoView = null
         videoContainer = null
-        fittedW = -1; fittedH = -1
+        fittedW = -1; fittedH = -1; observedW = -1; observedH = -1
     }
 
     /** A video/mirror session connected: show the overlay and arm the per-session aspect-fit ticker. */
@@ -233,11 +239,15 @@ class AirPlayReceiverHost(
     }
 
     /**
-     * Sizes the decode [SurfaceView] to the source aspect ratio (the authoritative SPS size from
-     * [StreamStats]) centred in the full-screen black container, so the decoder fills it without
-     * stretching and the remainder reads as genuine black letterbox/pillarbox bars. Sizing the view
-     * (rather than applying a scale matrix to a full-bleed view) keeps the picture undistorted while
-     * the SurfaceView's own display layer composites reliably. Matches PhairPlay's behaviour.
+     * Sizes the decode [SurfaceView] to the source aspect ratio (the size from [StreamStats]) centred
+     * in the full-screen black container, so the decoder fills it without stretching and the remainder
+     * reads as genuine black letterbox/pillarbox bars. A SurfaceView has no scale matrix, so aspect-fit
+     * must size the VIEW — and a view resize recreates the Surface, which makes [MirrorStreamServer]
+     * rebuild the codec and drop frames to the next keyframe. The decoder publishes its size TWICE (a
+     * provisional SPS size, then the refined INFO_OUTPUT_FORMAT_CHANGED size), so a naive resize churned
+     * the Surface two or more times per session → repeated freezes. This therefore DEBOUNCES: it resizes
+     * only once the computed fit has held steady across two ticks, collapsing provisional→refined into a
+     * SINGLE resize at the settled size, after which the Surface is left untouched for the session.
      */
     private fun applyAspectFit() {
         val tv = videoView ?: return
@@ -250,12 +260,17 @@ class AirPlayReceiverHost(
         val viewRatio = cw.toFloat() / ch
         val (fw, fh) = if (srcRatio > viewRatio) cw to (cw / srcRatio).toInt()   // fill width, bars top/bottom
                        else (ch * srcRatio).toInt() to ch                        // fill height, bars left/right
-        if (fw == fittedW && fh == fittedH) return   // no change — don't thrash layout
+        if (fw == fittedW && fh == fittedH) return                 // already applied at this size
+        if (fw != observedW || fh != observedH) {                  // first sighting — wait for it to settle
+            observedW = fw; observedH = fh
+            return
+        }
+        // Seen the same fit twice running → the decoder's size has settled. Resize exactly once.
         fittedW = fw; fittedH = fh
         runCatching {
             tv.layoutParams = FrameLayout.LayoutParams(fw.coerceAtLeast(1), fh.coerceAtLeast(1), Gravity.CENTER)
             tv.requestLayout()
-            Log.i(TAG, "video fit ${srcW}x$srcH -> ${fw}x$fh in ${cw}x$ch")
+            Log.i(TAG, "video fit ${srcW}x$srcH -> ${fw}x$fh in ${cw}x$ch (settled; single resize)")
         }
     }
 
