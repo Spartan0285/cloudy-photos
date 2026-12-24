@@ -73,6 +73,12 @@ internal class RtspRequestRouter(
         "/pair-pin-start" -> pairingHandler.handlePairPinStart(request)
         "/pair-verify" -> pairingHandler.handlePairVerify(request)
         "/fp-setup"    -> mirrorHandler.handleFpSetup(request)
+        // POST /fp-setup2 — a second FairPlay variant the YouTube/Safari AirPlay-video path requests
+        // after the two /fp-setup phases. PhairPlay (and UxPlay) never implemented its real reply;
+        // leaving it unhandled makes the sender abort the whole session with an error. Answering 421
+        // "Misdirected Request" tells the sender we can't do this variant, and it proceeds on the
+        // FairPlay state already established by /fp-setup (matches mhoogenbosch/PhairPlay#23 + UxPlay).
+        "/fp-setup2"   -> RtspResponse(421, "Misdirected Request", protocol = request.responseProtocol())
         "/feedback"    -> deviceInfoHandler.handleFeedback(request)
         "/audioMode"   -> RtspResponse(200, "OK", protocol = request.responseProtocol())
         // AirPlay video URL mode (non-mirroring): play a URL + drive transport.

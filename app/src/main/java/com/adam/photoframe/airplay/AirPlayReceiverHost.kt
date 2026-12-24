@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.Surface
@@ -61,12 +62,46 @@ class AirPlayReceiverHost(
     private var fittedW = -1
     private var fittedH = -1
 
-    /** Re-sizes the decode view to the source aspect a few times a second while a session is on screen
-     *  (the authoritative SPS size in [StreamStats] can arrive a beat after the surface does). */
+    /** True between a video/mirror session's start and its end — the ticker runs for this whole span,
+     *  even while the overlay is momentarily hidden by the stall watchdog, so it can re-show it. */
+    @Volatile private var videoSessionActive = false
+
+    /** Stall watchdog state: the transport frame count last seen, and when it last advanced. A sender
+     *  that dies without closing its socket (a phone whose battery runs out) stops sending but emits
+     *  no RTSP teardown — so without this the overlay would sit frozen on the last decoded frame
+     *  forever. We instead watch [StreamStats.videoReceived] (which advances purely on bytes arriving,
+     *  independent of the decode Surface) and hide the overlay when it stops, revealing the slideshow. */
+    private var lastReceived = -1L
+    private var lastReceivedAdvanceMs = 0L
+
+    /** While a session is active: re-fits the decode view to the source aspect, and runs the stall
+     *  watchdog — hide the overlay when the sender stops streaming, re-show it if the sender resumes. */
     private val aspectTick = object : Runnable {
         override fun run() {
             applyAspectFit()
+            if (videoSessionActive) stallWatchdog()
             ui.postDelayed(this, ASPECT_REFRESH_MS)
+        }
+    }
+
+    /**
+     * Hides the overlay when the sender has stopped streaming (socket died, or iOS withheld the feed
+     * — e.g. it stops mirroring a Photos video it is "playing"), and re-shows it if frames resume.
+     * Keyed on the transport counter, not the presented counter, because hiding the overlay destroys
+     * the SurfaceView's Surface (so decode/presentation stops) while bytes keep arriving — only the
+     * transport counter can tell us the sender came back.
+     */
+    private fun stallWatchdog() {
+        val received = StreamStats.videoReceived.get()
+        val now = SystemClock.uptimeMillis()
+        val visible = videoContainer?.visibility == View.VISIBLE
+        if (received != lastReceived) {
+            lastReceived = received
+            lastReceivedAdvanceMs = now
+            if (!visible) { showOverlay(); Log.i(TAG, "video resumed — overlay back to front") }
+        } else if (visible && now - lastReceivedAdvanceMs > STALL_HIDE_MS) {
+            hideOverlay()
+            Log.i(TAG, "video stalled ${STALL_HIDE_MS}ms (sender stopped) — hiding overlay, slideshow resumes")
         }
     }
 
@@ -103,7 +138,7 @@ class AirPlayReceiverHost(
     fun stop() {
         try { receiver?.stop() } catch (t: Throwable) { Log.w(TAG, "stop failed", t) }
         receiver = null
-        activity.runOnUiThread { runCatching { hideVideo(); removeVideoView() } }
+        activity.runOnUiThread { runCatching { endVideoSession(); removeVideoView() } }
     }
 
     // ─── Callbacks from the receiver ─────────────────────────────────────────
@@ -114,20 +149,22 @@ class AirPlayReceiverHost(
         } catch (t: Throwable) {
             Log.w(TAG, "photo decode failed (${type.mimeType})", t); null
         } ?: return
-        // A still takes over the screen: drop any video/mirror overlay first so the full-screen
-        // photo (brought to front by the host Activity) can never sit behind the decode view.
-        activity.runOnUiThread { runCatching { hideVideo(); onPhoto(bmp) } }
+        // A still takes over the screen: end any video/mirror session first so the full-screen photo
+        // (brought to front by the host Activity) can never sit behind the zOrderOnTop decode view.
+        activity.runOnUiThread { runCatching { endVideoSession(); onPhoto(bmp) } }
     }
 
     private fun onState(state: ProtocolState) {
-        // A session ending (back to ADVERTISING) or erroring restores the slideshow.
+        // A session ending (back to ADVERTISING) or erroring ends the session and restores the
+        // slideshow. (This is the clean path; the stall watchdog covers a sender that never sends
+        // a teardown — e.g. a phone that dies mid-session.)
         if (state == ProtocolState.ADVERTISING || state == ProtocolState.ERROR) {
-            activity.runOnUiThread { runCatching { hideVideo() } }
+            activity.runOnUiThread { runCatching { endVideoSession() } }
         }
     }
 
     private fun onVideoSession(hasVideo: Boolean) {
-        activity.runOnUiThread { runCatching { if (hasVideo) showVideo() else hideVideo() } }
+        activity.runOnUiThread { runCatching { if (hasVideo) startVideoSession() else endVideoSession() } }
     }
 
     // ─── Overlay management (main thread) ────────────────────────────────────
@@ -198,21 +235,36 @@ class AirPlayReceiverHost(
         fittedW = -1; fittedH = -1
     }
 
-    private fun showVideo() {
+    /** A video/mirror session connected: show the overlay and arm the per-session ticker + watchdog. */
+    private fun startVideoSession() {
+        videoSessionActive = true
+        lastReceived = StreamStats.videoReceived.get()
+        lastReceivedAdvanceMs = SystemClock.uptimeMillis()
+        showOverlay()
+        ui.removeCallbacks(aspectTick)
+        ui.post(aspectTick)
+        Log.i(TAG, "video session started -> overlay to front")
+    }
+
+    /** The session ended (clean teardown, error, or a still takes over): stop the ticker and reveal
+     *  the slideshow. Idempotent — safe to call for an end signal that arrives more than once. */
+    private fun endVideoSession() {
+        videoSessionActive = false
+        ui.removeCallbacks(aspectTick)
+        hideOverlay()
+    }
+
+    private fun showOverlay() {
         val c = videoContainer ?: return
         c.visibility = View.VISIBLE
         c.bringToFront()
-        ui.removeCallbacks(aspectTick)
-        ui.post(aspectTick)
-        Log.i(TAG, "video session -> overlay to front")
     }
 
-    private fun hideVideo() {
-        ui.removeCallbacks(aspectTick)
+    private fun hideOverlay() {
         val c = videoContainer ?: return
         // GONE reveals the slideshow and releases input. The SurfaceView's Surface is torn down with
-        // it; the next session's showVideo re-creates it and the decoder re-attaches (MirrorStream
-        // Server polls for a changed live surface). The view itself stays in the tree for reuse.
+        // it; a later showOverlay re-creates it and the decoder re-attaches (MirrorStreamServer polls
+        // for a changed live surface). The view itself stays in the tree for reuse.
         c.visibility = View.GONE
     }
 
@@ -259,5 +311,9 @@ class AirPlayReceiverHost(
         const val DISPLAY_NAME = "Cloudy Photos"
         private const val ASPECT_REFRESH_MS = 200L
         private const val OVERLAY_TAG = "airplay_video_overlay"
+        /** Hide the overlay (reveal the slideshow) after the sender has sent nothing this long —
+         *  long enough to ride out a brief network hiccup, short enough that a dead sender's last
+         *  frame doesn't linger. A sender that resumes brings the overlay straight back. */
+        private const val STALL_HIDE_MS = 2500L
     }
 }
