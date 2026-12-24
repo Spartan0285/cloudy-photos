@@ -522,3 +522,37 @@ Port PhairPlay's AirPlay receiver subsystem into `com.adam.photoframe`:
 **Scope:** a genuine engineering project (NDK/CMake + protocol extraction + integration + testing),
 best run as its own dedicated effort — but it is no longer R&D: the protocol is proven working on this
 frame. Decide whether to port photos-only or the full photo+video+mirroring receiver.
+
+## 14. The port — PhairPlay receiver brought into Cloudy Photos
+
+Done on branch `claude/airplay-receiver-port-2a6632`. The full photo+video+mirroring receiver was
+ported (not photos-only), because the native FairPlay + AirPlay-2 session is exactly the 20% iOS
+insists on (§12/§13).
+
+### 14.1 What landed
+- **Native build.** `app/build.gradle.kts` gains `ndkVersion = 28.2.13676358`,
+  `externalNativeBuild { cmake }`, and `compileSdk` 34→35 (PhairPlay sources target 35). ABIs stay
+  `armeabi-v7a` + `arm64-v8a`. `cpp/` holds PhairPlay's `playfair/` + `fairplay_jni.c` →
+  **libplayfair.so** and `alac/` + `alac_jni.cpp` → **libalac.so**; both verified packaged for both
+  ABIs. Added dependency `com.googlecode.plist:dd-plist:1.28` (bplist); BouncyCastle was already present.
+- **Ported subtree** under `app/src/main/java/com/phairplay/` — `airplay/` + `airplay/handshake/`
+  (RTSP server :7000, HomeKit pairing, FairPlay fp-setup→JNI, AirPlay-2 SETUP, photo/video/mirror),
+  `util/`, `dlna/GenaCallbackPolicy.kt`, and a trimmed `service/ProtocolState.kt`. Package names kept
+  as `com.phairplay.*` so the native JNI symbols stay valid. Only `util/Logger.kt` was rewritten:
+  Timber → `android.util.Log` under tag **`AirPlayRx`** (the frame's existing logcat tag). PhairPlay's
+  UI / PhairPlayService / DLNA / Miracast / Cast / diagnostics code was **not** ported.
+- **Bridge + lifecycle.** `airplay/AirPlayReceiverHost.kt` (new, `com.adam.photoframe.airplay`)
+  constructs `com.phairplay.airplay.AirPlayReceiver` with display name **"Cloudy Photos"**, routes a
+  received still to `SlideshowActivity.showReceivedPhoto()`, and provides a full-screen `TextureView`
+  overlay as the decode Surface for screen-mirroring and AirPlay video-URL playback (kept attached so
+  its SurfaceTexture exists before RECORD; brought to front for a video session, sent to back when it
+  ends). `SlideshowActivity.startAirPlayReceiver()/stopAirPlayReceiver()` now drive this host instead
+  of the old pure-Kotlin `AirPlayPhotoReceiver`, so **the frame advertises exactly once**. The old
+  `AirPlayPhotoReceiver`/`AirPlay2Crypto` files are left in the tree (the sender's `AirPlayDiscovery`
+  still references `AirPlayPhotoReceiver` statics for self-filtering) but are no longer started.
+- **audioEnabled = false** initially (display is the priority; mirror/URL audio is a later flip).
+
+### 14.2 Licensing
+PhairPlay is Apache-2.0 — `LICENSE.txt` + `NOTICE.md` preserved under `app/src/main/java/com/phairplay/`.
+`cpp/playfair/` is reverse-engineered FairPlay; acceptable only because this is Adam's private,
+non-distributed gift frame (§0). **Do not publish/distribute the app.**
