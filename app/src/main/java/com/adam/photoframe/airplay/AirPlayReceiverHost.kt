@@ -88,7 +88,13 @@ class AirPlayReceiverHost(
                 displayName = DISPLAY_NAME,
                 mirrorWidth = w,
                 mirrorHeight = h,
-                audioEnabled = false,       // mirror/URL audio is a later nicety; display first
+                // Audio MUST be enabled. When iOS mirrors a PLAYING video it opens BOTH the video
+                // stream (type 110) and a media/audio stream (type 96, isMedia=true), and it GATES the
+                // video frames on that media stream being accepted and serviced. With audio disabled we
+                // rejected type 96, so iOS withheld the video (frames in= stuck, 0fps) — exactly the
+                // Photos-video stall. PhairPlay runs with audio on and plays. Accepting type 96 (ports
+                // opened + data drained via the ported AudioStreamServer) is what keeps the video flowing.
+                audioEnabled = true,
                 pinAuthEnabled = false,     // open frame — no PIN
                 videoSurfaceProvider = { videoSurface },
                 onStateChanged = { state -> onState(state) },
