@@ -36,6 +36,17 @@
         app:resize_mode="zoom"
         app:shutter_background_color="@android:color/transparent" />
 
+    <!-- A finished clip's LAST frame, frozen as a static still so reconfiguring the shared PlayerView
+         for the next clip can't re-stretch the old frame to the new clip's aspect (the "shake" on a
+         video->video transition). Sits just above the player, below the stages. -->
+    <ImageView
+        android:id="@+id/videoFreeze"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone"
+        android:scaleType="centerCrop"
+        android:contentDescription="@null" />
+
     <!-- Two stage layers for crossfade. Each stage holds up to two cells: cellA alone (a single
          photo filling the screen, with the Ken Burns move applied to the whole stage) or cellA +
          cellB side-by-side / stacked (the 2-up pairing for off-orientation photos). -->

@@ -1408,6 +1408,22 @@ class SlideshowActivity : AppCompatActivity() {
             }
         }
         withContext(Dispatchers.Main) {
+            // Coming straight from another video? Its last frame is still live in the shared PlayerView.
+            // Freeze it into a static still ABOVE the player before we reconfigure the player for THIS
+            // clip — otherwise setMediaItem() re-fits that stale frame to the new clip's aspect/resize
+            // mode and it visibly stretches ("shake") until the new clip's first frame draws.
+            if (b.playerView.visibility == View.VISIBLE && player?.currentMediaItem != null) {
+                val tex = b.playerView.videoSurfaceView as? android.view.TextureView
+                val cap = try { if (tex != null && tex.isAvailable) tex.getBitmap() else null } catch (_: Throwable) { null }
+                if (cap != null) {
+                    b.videoFreeze.setImageBitmap(cap)
+                    b.videoFreeze.scaleType =
+                        if (b.playerView.resizeMode == androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM)
+                            ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+                    b.videoFreeze.alpha = 1f
+                    b.videoFreeze.visibility = View.VISIBLE
+                }
+            }
             // Start the clip UNDER the current photo (the player sits below the stages). We leave the
             // outgoing photo fully visible for now so nothing blank/poster shows while the video is
             // still buffering — the dissolve happens only once the first frame is actually ready.
@@ -1442,6 +1458,9 @@ class SlideshowActivity : AppCompatActivity() {
             if (player?.playbackState != Player.STATE_IDLE) {
                 b.stageFront.animate().alpha(0f).setDuration(500).start()
                 b.stageBack.animate().alpha(0f).setDuration(500).start()
+                if (b.videoFreeze.visibility == View.VISIBLE)   // dissolve the prior clip's frozen frame away
+                    b.videoFreeze.animate().alpha(0f).setDuration(500)
+                        .withEndAction { b.videoFreeze.visibility = View.GONE; b.videoFreeze.alpha = 1f; b.videoFreeze.setImageDrawable(null) }.start()
                 // Change the chrome WITH the video reveal (not a second early, while it was buffering):
                 // now the glass refraction + the play/pause button match what is actually on screen.
                 if (topBarUp) {
@@ -1507,6 +1526,10 @@ class SlideshowActivity : AppCompatActivity() {
             // then hides + clears the player. NonCancellable so this runs even on cancellation.
             withContext(NonCancellable + Dispatchers.Main) {
                 player?.playWhenReady = false   // hold the last frame; do not clear/snap to poster
+                if (b.videoFreeze.visibility == View.VISIBLE) {   // clip never revealed (failed/skipped): don't strand the freeze
+                    b.videoFreeze.animate().cancel()
+                    b.videoFreeze.visibility = View.GONE; b.videoFreeze.alpha = 1f; b.videoFreeze.setImageDrawable(null)
+                }
             }
         }
     }
