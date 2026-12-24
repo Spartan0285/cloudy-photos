@@ -484,3 +484,41 @@ map for photos. Realistically this is the **ceiling of the lightweight pure-Kotl
   the minimal `/info` and doesn't re-request it — but it's a one-file change if worth a shot.
 - **Full effort:** build out the AirPlay-2 encrypted control channel + session SETUP to match a real
   Apple TV. Large, uncertain, version-fragile; a real project, not a session's work.
+
+## 13. Viability PROVEN on the frame — via PhairPlay (Apache-2.0)
+
+Adam pointed to **PhairPlay** (github.com/mazer666/PhairPlay, Apache-2.0): an Android AirPlay-2
+receiver, Kotlin + **native `libplayfair`** (RPiPlay-lineage FairPlay) + ALAC. We built its `firetv`
+debug flavor for armeabi-v7a (the frame's ABI) and installed it alongside Cloudy Photos
+(`com.phairplay.firetv` — separate package, no collision). Result **on the actual frame hardware**
+(Allwinner A133, Android 13):
+- Appears in the iOS picker as **"QUAD-CORE A133 b3 (AirPlay)"**; our own receiver cleanly steps aside
+  (unregisters mDNS) when PhairPlay is foreground.
+- **Photo: WORKS** — a still shared from the iOS Photos app displays full-screen on the frame. ✓
+- **Video URL mode and screen MIRRORING also work.** ✓ (Mirroring decodes H.264 via the SoC decoder,
+  which logs `fetchGraphicBlock ... status 11` under sustained load but still renders; a single-JPEG
+  photo imposes no such load.)
+
+**This resolves §12.** The gap *is* real — modern iOS requires FairPlay (`fp-setup` via native
+`libplayfair`) + the full AirPlay-2 RTSP session — but an existing, **license-compatible** Android
+implementation clears it on this exact hardware. Our pure-Kotlin receiver already had the easy 80%
+(discovery, iOS visibility, HAP pairing); PhairPlay supplies the hard 20% (native FairPlay + session)
+that iOS insists on before it will send anything.
+
+### 13.1 Path to bring it into Cloudy Photos
+Port PhairPlay's AirPlay receiver subsystem into `com.adam.photoframe`:
+- **Native:** add `externalNativeBuild { cmake }` + the `playfair` C sources (`app/src/main/cpp/`) →
+  `libplayfair.so` (armeabi-v7a at minimum; add other ABIs only if other hardware is targeted).
+  Optionally the `alac` sources if we also want AirPlay audio.
+- **Kotlin:** extract its RTSP server, HomeKit pairing, `fp-setup` handler, session SETUP, and the
+  photo/video handlers; drop its Android-TV UI/`PhairPlayService` shell. Our existing
+  `AirPlayPhotoReceiver`/`AirPlay2Crypto` pairing code may be reusable or may be replaced by theirs.
+- **Wire output:** received photo → `SlideshowActivity.showReceivedPhoto()` (already built); video →
+  the existing media3 player.
+- **Licensing:** preserve the Apache-2.0 `NOTICE`. Caveat: bundled `playfair` is reverse-engineered
+  FairPlay — fine for Adam's private, non-distributed gift frame (§0), but carries real
+  distribution/licensing risk if Cloudy Photos were ever shipped publicly.
+
+**Scope:** a genuine engineering project (NDK/CMake + protocol extraction + integration + testing),
+best run as its own dedicated effort — but it is no longer R&D: the protocol is proven working on this
+frame. Decide whether to port photos-only or the full photo+video+mirroring receiver.
