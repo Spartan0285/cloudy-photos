@@ -467,9 +467,6 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
-    private var videoSample: String? = null
-
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun updatePlayPauseChrome() {
         val onVideo = b.playerView.visibility == View.VISIBLE && b.playerView.alpha == 1f && player?.currentMediaItem != null
         b.playPauseWrap.visibility = if (onVideo) View.VISIBLE else View.GONE
@@ -479,23 +476,7 @@ class SlideshowActivity : AppCompatActivity() {
         if (onVideo) b.btnPlayPause.setImageResource(
             if (player?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play
         )
-        if (onVideo) {
-            updateMuteIcon()
-            // Sample one small decoded frame on demand. A playing clip never drives
-            // repeated readbacks or additional network requests for the controls.
-            val id = currentPhotoId ?: return
-            if (videoSample == id) return
-            val texture = b.playerView.videoSurfaceView as? android.view.TextureView ?: return
-            val frame = runCatching { texture.getBitmap(80, 80) }.getOrNull() ?: return
-            videoSample = id
-            lifecycleScope.launch {
-                val backdrop = withContext(Dispatchers.Default) { BlurUtil.backdrop(listOf(frame), 80, 80) }
-                if (videoSample == id && currentPhotoId == id && b.playerView.alpha == 1f && b.playerView.visibility == View.VISIBLE) {
-                    frameGlass.begin(backdrop)
-                    frameGlass.progress(1f)
-                }
-            }
-        }
+        if (onVideo) updateMuteIcon()
     }
 
     private fun togglePlayPause() {
@@ -1235,7 +1216,8 @@ class SlideshowActivity : AppCompatActivity() {
         val photos = decodeSlide(items, vw, vh) ?: return null
         val crop = photos.size > 1 || photoFits(items.first(), vh > vw)
         return withContext(Dispatchers.Default) {
-            val backdrop = BlurUtil.backdrop(photos, vw, vh, fitCenter = !crop)
+            val backdrop = if (crop) BlurUtil.backdrop(photos, vw, vh) else FrameGlass.neutral
+            backdrop.prepareToDraw()
             val fill = if (!crop && prefs.blurredFill)
                 BlurUtil.blurredFill(photos.first(), vw / 2, vh / 2) else null
             val face = if (photos.size == 1 && prefs.faceKenBurns && prefs.transition == 0)
@@ -1255,6 +1237,8 @@ class SlideshowActivity : AppCompatActivity() {
 
         withContext(Dispatchers.Main) {
             val fromClip = b.playerView.visibility == View.VISIBLE || b.videoFreeze.visibility == View.VISIBLE
+            mediaAnimation?.cancel()
+            frameGlass.begin(backdrop, slide = !fromClip && prefs.transition == 3)
             if (fromClip) curtain(1f)
             b.bgImage.setImageDrawable(null)
 
@@ -1279,10 +1263,7 @@ class SlideshowActivity : AppCompatActivity() {
             targetStage.layout(0, 0, vw, vh)
             outgoingStage.animate().cancel()
             outgoingStage.translationX = 0f
-            videoSample = null
-            mediaAnimation?.cancel()
-            frameGlass.begin(backdrop, slide = prefs.transition == 3)
-            frameGlass.progress(if (fromClip || prefs.transition == 4) 1f else 0f)
+            if (!fromClip) frameGlass.progress(if (prefs.transition == 4) 1f else 0f)
             runTransition(targetStage, outgoingStage, cellA, if (two) cellB else null, vw, face, fromClip)
             showingFront = !showingFront
             if (fromClip) {
@@ -1371,10 +1352,19 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     private suspend fun curtain(to: Float) {
-        if (to > 0f && prefs.transition == 4) return
-        if (to == b.curtain.alpha) return
+        // The curtain covers media only. Blend the two prepared control fills
+        // directly across both halves, never through the black curtain.
+        if (to == b.curtain.alpha || prefs.transition == 4) {
+            b.curtain.alpha = if (prefs.transition == 4) 0f else to
+            frameGlass.progress(if (to == 1f) .5f else 1f)
+            return
+        }
         suspendCancellableCoroutine<Unit> { continuation ->
-            b.curtain.animate().alpha(to).setDuration(120).withEndAction {
+            b.curtain.animate().alpha(to).setDuration(120).setUpdateListener {
+                frameGlass.progress((if (to == 1f) 0f else .5f) + it.animatedFraction * .5f)
+            }.withEndAction {
+                b.curtain.animate().setUpdateListener(null)
+                frameGlass.progress(if (to == 1f) .5f else 1f)
                 if (continuation.isActive) continuation.resume(Unit)
             }.start()
         }
@@ -1459,16 +1449,25 @@ class SlideshowActivity : AppCompatActivity() {
                 }
                 if (!firstFrame(p, photo.videoUrl!!)) return false
             }
+            // Decide once, before reveal. A fit-mode texture contains only the
+            // video pixels, never its letterbox bars. Never sample it for glass.
+            val glass = if (b.playerView.resizeMode == androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                FrameGlass.neutral
+            } else {
+                val texture = b.playerView.videoSurfaceView as? android.view.TextureView
+                val frame = runCatching { texture?.getBitmap(80, 80) }.getOrNull()
+                if (frame == null) FrameGlass.neutral else withContext(Dispatchers.Default) {
+                    BlurUtil.backdrop(listOf(frame), 80, 80)
+                }
+            }
+            mediaAnimation?.cancel()
+            frameGlass.begin(glass)
             curtain(1f)
             for (stage in listOf(b.stageFront, b.stageBack)) {
                 stage.animate().cancel()
                 stage.alpha = 0f
             }
             clearFreeze()
-            videoSample = null
-            mediaAnimation?.cancel()
-            frameGlass.begin(blur)
-            frameGlass.progress(1f)
             b.bgImage.setImageBitmap(blur)
             b.playerView.alpha = 1f
             b.hintBox.visibility = View.GONE

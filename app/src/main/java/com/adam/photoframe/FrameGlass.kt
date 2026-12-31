@@ -12,42 +12,29 @@ internal class FrameGlass(private val root: View) {
     private var current: Bitmap? = null
     private var fraction = 1f
     private var sliding = false
-    private var mixed: Bitmap? = null
-    private var buffer: Canvas? = null
-    private var dirty = true
-    private val blend = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val dst = RectF()
-    private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99202024.toInt() }
+    companion object {
+        // A material of its own, independent of the poster, video and blurred margins.
+        val neutral by lazy {
+            Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(0xff202024.toInt()) }
+        }
+    }
 
-    // Composite once per visible animation tick, shared by all panels. Keep a single
-    // texture input throughout so the GPU never switches programs mid-transition.
-    private fun backdrop(): Bitmap? {
-        val next = current ?: return null
-        // Keep the same bitmap and shader bound across both endpoints as well
-        // as intermediate frames. Never swap textures on the final tick.
-        val prior = old
-        if (!dirty) return mixed
-        val w = root.width.coerceAtLeast(1)
-        val h = root.height.coerceAtLeast(1)
-        val scale = 144f / maxOf(w, h)
-        val bw = (w * scale).toInt().coerceAtLeast(2)
-        val bh = (h * scale).toInt().coerceAtLeast(2)
-        if (mixed?.width != bw || mixed?.height != bh) {
-            mixed = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-            buffer = Canvas(mixed!!)
-        }
-        val canvas = buffer!!
-        canvas.drawColor(Color.BLACK)
-        dst.set(0f, 0f, bw.toFloat(), bh.toFloat())
-        blend.alpha = 255
-        if (prior != null) {
-            if (sliding) dst.offset(-(bw * fraction).toInt().toFloat(), 0f)
-            canvas.drawBitmap(prior, null, dst, blend)
-            if (sliding) dst.offset(bw.toFloat(), 0f) else blend.alpha = (fraction * 255 + .5f).toInt()
-        }
-        canvas.drawBitmap(next, null, dst, blend)
-        dirty = false
-        return mixed
+    private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff252528.toInt() }
+
+    // Only an interrupted swipe needs a snapshot. Normal playback never clears,
+    // repaints or uploads a shared mutable bitmap between animation frames.
+    private fun snapshot(prior: Bitmap, next: Bitmap): Bitmap {
+        val w = maxOf(prior.width, next.width)
+        val h = maxOf(prior.height, next.height)
+        val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val dst = RectF(0f, 0f, w.toFloat(), h.toFloat())
+        if (sliding) dst.offset(-(w * fraction).toInt().toFloat(), 0f)
+        canvas.drawBitmap(prior, null, dst, paint)
+        if (sliding) dst.offset(w.toFloat(), 0f) else paint.alpha = (fraction * 255 + .5f).toInt()
+        canvas.drawBitmap(next, null, dst, paint)
+        return image
     }
 
     fun attach(view: View, radius: Float = 0f) {
@@ -61,32 +48,35 @@ internal class FrameGlass(private val root: View) {
     fun detach(view: View) { layers.removeAll { it.view === view } }
 
     fun begin(next: Bitmap?, slide: Boolean = false) {
-        // A second swipe can interrupt an unfinished blend.
-        old = if (old != null && fraction < 1f && next != null) {
-            backdrop()?.let { if (it === mixed) it.copy(Bitmap.Config.ARGB_8888, false) else it }
-        } else current
-        dirty = true
+        val prior = old
+        val active = current
+        old = if (prior != null && active != null && fraction < 1f && next != null)
+            snapshot(prior, active) else active
+        if (old === next) old = null
+        fraction = 0f
         current = next
         sliding = slide
     }
 
     fun progress(value: Float) {
         fraction = value
-        dirty = true
         if (value >= 1f) old = null
         layers.forEach { it.invalidateSelf() }
     }
 
     private inner class Panel(val view: View, val radius: Float) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val location = IntArray(2)
         private val matrix = Matrix()
-        private var source: Bitmap? = null
-        private var front: BitmapShader? = null
-        private var effect: Shader? = null
-        private var disabled = false
+        private var incoming = Surface()
+        private var outgoing = Surface()
 
-        private fun texture(bitmap: Bitmap) = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        private inner class Surface {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            var source: Bitmap? = null
+            var texture: BitmapShader? = null
+            var effect: Shader? = null
+            var disabled = false
+        }
 
         override fun draw(canvas: Canvas) {
             val w = bounds.width().toFloat()
@@ -96,13 +86,41 @@ internal class FrameGlass(private val root: View) {
             // Always draw the same pill/card, even if a sample is unavailable.
             canvas.drawRoundRect(0f, 0f, w, h, r, r, base)
             if (root.width == 0 || root.height == 0) return
-            val image = backdrop() ?: return
-            if (source !== image) { source = image; front = texture(image) }
+            val next = this@FrameGlass.current ?: return
+            val prior = old
             view.getLocationInWindow(location)
+            if (prior != null && incoming.source === prior) {
+                val swap = incoming
+                incoming = outgoing
+                outgoing = swap
+            }
+            // The outgoing surface remains fully painted until the incoming
+            // surface covers it. No opacity dip, including on the last frame.
+            if (prior != null) {
+                val dx = if (sliding) -root.width * fraction else 0f
+                outgoing.render(canvas, prior, w, h, r, dx, 255)
+                if (sliding) {
+                    val edge = root.width + dx
+                    canvas.save()
+                    canvas.clipRect(edge - location[0], 0f, w, h)
+                    incoming.render(canvas, next, w, h, r, edge, 255)
+                    canvas.restore()
+                    return
+                }
+            }
+            val alpha = if (prior == null) 255 else (fraction * 255 + .5f).toInt()
+            if (alpha > 0) incoming.render(canvas, next, w, h, r, 0f, alpha)
+        }
+
+        private fun Surface.render(canvas: Canvas, image: Bitmap, w: Float, h: Float, r: Float, dx: Float, opacity: Int) {
+            if (source !== image) {
+                source = image
+                texture = BitmapShader(image, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
             matrix.setScale(root.width.toFloat() / image.width, root.height.toFloat() / image.height)
-            matrix.postTranslate(-location[0].toFloat(), -location[1].toFloat())
-            front!!.setLocalMatrix(matrix)
-            paint.color = Color.WHITE
+            matrix.postTranslate(dx - location[0], -location[1].toFloat())
+            texture!!.setLocalMatrix(matrix)
+            paint.alpha = opacity
             if (Glass.supported && canvas.isHardwareAccelerated && !disabled) {
                 try {
                     drawGlass(canvas, w, h, r)
@@ -112,26 +130,24 @@ internal class FrameGlass(private val root: View) {
                     android.util.Log.w("FrameGlass", "Using bitmap fallback", e)
                 }
             }
-            // Earlier Android versions still sample the same photo region.
-            paint.shader = front
-            canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
-            paint.shader = null
-            paint.color = 0x660b0c12
+            paint.shader = texture
+            if (paint.colorFilter == null) paint.colorFilter =
+                LightingColorFilter(0xffaaaaaa.toInt(), 0xff101012.toInt())
             canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
         }
 
         @RequiresApi(33)
-        private fun drawGlass(canvas: Canvas, w: Float, h: Float, r: Float) {
+        private fun Surface.drawGlass(canvas: Canvas, w: Float, h: Float, r: Float) {
             val sh = (effect as? RuntimeShader) ?: RuntimeShader(Glass.SRC).also {
                 effect = it
                 it.setFloatUniform("iRefract", 18f)
                 it.setFloatUniform("iTint", .30f)
                 it.setFloatUniform("iLight", .13f)
-                it.setFloatUniform("iOpacity", .9f)
+                it.setFloatUniform("iOpacity", 1f)
             }
             sh.setFloatUniform("iSize", w, h)
             sh.setFloatUniform("iRadius", r)
-            sh.setInputShader("content", front!!)
+            sh.setInputShader("content", texture!!)
             paint.shader = sh
             canvas.drawRect(0f, 0f, w, h, paint)
         }

@@ -39,10 +39,12 @@ control samples the region under it. A single animator drives the image and glas
 together. Cuts switch both immediately. Never fade the toolbar to refresh its fill.
 Prepare the next still's glass sample and optional blurred fill during prefetch.
 Each photo stage owns its background so its bars transition with the photo.
-For fit-center photos, blur the image before placing it on a black sample.
-Keep glass over the margins dark even when blurred fill is enabled.
-Blend the small backdrops once per visible frame before refraction. Keep the
-same single-input shader and a continuous rounded base fill on each control.
+Use a fixed dark surface for fit-center photos and videos even with blurred
+fill enabled. Select a video backdrop once before reveal. Opening the controls
+or starting playback must never replace it with a later texture sample.
+Keep the outgoing refracted surface fully painted beneath the incoming one.
+Each uses its own stable bitmap and shader over an opaque rounded base.
+Keep both clear of the video curtain. Blend directly across the handoff.
 When testing, leave the toolbar and then a menu open over contrasting slides.
 Check the fill and rim during the transition as well as at both endpoints.
 Keep the toolbar unified and preserve its existing morph into each card.

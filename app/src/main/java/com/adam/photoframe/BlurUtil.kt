@@ -26,28 +26,14 @@ object BlurUtil {
     }
 
     /** Build a low-resolution copy of the actual crop, including both cells on paired slides. */
-    fun backdrop(images: List<Bitmap>, width: Int, height: Int, fitCenter: Boolean = false): Bitmap {
+    fun backdrop(images: List<Bitmap>, width: Int, height: Int): Bitmap {
         val scale = 144f / maxOf(width, height).coerceAtLeast(1)
         val w = (width * scale).toInt().coerceAtLeast(2)
         val h = (height * scale).toInt().coerceAtLeast(2)
         val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(output)
+        canvas.drawColor(0xff202024.toInt())
         val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-        if (fitCenter) {
-            // Blur the image first, then place it on black. Blurring after
-            // positioning would leak bright colors far into the letterbox.
-            val image = images.single()
-            val zoom = minOf(width.toFloat() / image.width, height.toFloat() / image.height)
-            val fw = (image.width * zoom * w / width).coerceIn(1f, w.toFloat())
-            val fh = (image.height * zoom * h / height).coerceIn(1f, h.toFloat())
-            val sample = Bitmap.createScaledBitmap(image, fw.toInt(), fh.toInt(), true)
-            val blurred = stackBlur(if (sample === image || !sample.isMutable)
-                sample.copy(Bitmap.Config.ARGB_8888, true) else sample)
-            canvas.drawColor(android.graphics.Color.BLACK)
-            canvas.drawBitmap(blurred, null, android.graphics.RectF(
-                (w - fw) / 2, (h - fh) / 2, (w + fw) / 2, (h + fh) / 2), paint)
-            return output
-        }
         val cw = if (width >= height) w.toFloat() / images.size else w.toFloat()
         val ch = if (height > width) h.toFloat() / images.size else h.toFloat()
         images.forEachIndexed { i, image ->
