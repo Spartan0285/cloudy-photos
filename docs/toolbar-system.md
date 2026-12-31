@@ -37,6 +37,10 @@ The frame uses the original refracting shader over a small blurred copy of the
 visible photo crop. For paired photos, compose both cells before blurring. Each
 control samples the region under it. A single animator drives the image and glass
 together. Cuts switch both immediately. Never fade the toolbar to refresh its fill.
+Prepare the next still's glass sample and optional blurred fill during prefetch.
+Each photo stage owns its background so its bars transition with the photo.
+For fit-center photos, blur the image before placing it on a black sample.
+Keep glass over the margins dark even when blurred fill is enabled.
 Blend the small backdrops once per visible frame before refraction. Keep the
 same single-input shader and a continuous rounded base fill on each control.
 When testing, leave the toolbar and then a menu open over contrasting slides.

@@ -1105,7 +1105,7 @@ class SlideshowActivity : AppCompatActivity() {
             var consecutiveFails = 0
             var slides: List<List<Photo>> = emptyList()
             var slidesPortrait = b.root.height > b.root.width
-            var prepared: kotlinx.coroutines.Deferred<List<Bitmap>?>? = null
+            var prepared: kotlinx.coroutines.Deferred<PreparedSlide?>? = null
             var preparedFor: List<Photo>? = null
             var size = 0 to 0
             var slidesSrc: List<Photo>? = null
@@ -1163,7 +1163,7 @@ class SlideshowActivity : AppCompatActivity() {
                             size = b.root.width to b.root.height
                             val dimensions = size
                             prepared = async {
-                                try { decodeSlide(next, dimensions.first, dimensions.second) }
+                                try { prepareSlide(next, dimensions.first, dimensions.second) }
                                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                                 catch (_: Throwable) { null }
                             }
@@ -1223,37 +1223,54 @@ class SlideshowActivity : AppCompatActivity() {
         return items.map { loadBitmap(it, cw, ch) ?: return null }
     }
 
-    private suspend fun showSlide(items: List<Photo>, prepared: List<Bitmap>?): Boolean {
+    private data class PreparedSlide(
+        val photos: List<Bitmap>, val backdrop: Bitmap, val fill: Bitmap?,
+        val crop: Boolean, val face: PointF?
+    )
+
+    // Prepare the complete next still while the current one is on screen. A slow
+    // decode delays the start of the transition, never a layer within it.
+    private suspend fun prepareSlide(items: List<Photo>, vw: Int, vh: Int): PreparedSlide? {
+        if (vw <= 0 || vh <= 0) return null
+        val photos = decodeSlide(items, vw, vh) ?: return null
+        val crop = photos.size > 1 || photoFits(items.first(), vh > vw)
+        return withContext(Dispatchers.Default) {
+            val backdrop = BlurUtil.backdrop(photos, vw, vh, fitCenter = !crop)
+            val fill = if (!crop && prefs.blurredFill)
+                BlurUtil.blurredFill(photos.first(), vw / 2, vh / 2) else null
+            val face = if (photos.size == 1 && prefs.faceKenBurns && prefs.transition == 0)
+                FaceFinder.center(items.first().cacheId, photos.first()) else null
+            photos.forEach { it.prepareToDraw() }
+            fill?.prepareToDraw()
+            PreparedSlide(photos, backdrop, fill, crop, face)
+        }
+    }
+
+    private suspend fun showSlide(items: List<Photo>, prepared: PreparedSlide?): Boolean {
         val two = items.size == 2
         val vw = b.root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val vh = b.root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
         val portraitScreen = vh > vw
-        val bmps = prepared ?: decodeSlide(items, vw, vh) ?: return false
-        val first = bmps[0]
-        // A single photo that matches the screen orientation fills it (centerCrop, no bars). Only a
-        // leftover unpaired off-orientation photo is letterboxed with a blurred fill behind.
-        val matchSingle = !two && photoFits(items[0], portraitScreen)
-        val backdrop = withContext(Dispatchers.Default) { BlurUtil.backdrop(bmps, vw, vh) }
-        val showFill = !two && !matchSingle && prefs.blurredFill
-        val gb = if (showFill) withContext(Dispatchers.Default) {
-            BlurUtil.blurredFill(first, vw / 2, vh / 2)
-        } else null
-        // Face-aimed Ken Burns only for a single full photo with the Ken Burns transition.
-        val face = if (!two && prefs.faceKenBurns && prefs.transition == 0)
-            FaceFinder.center(items[0].cacheId, first) else null
+        val (bmps, backdrop, fill, crop, face) = prepared ?: prepareSlide(items, vw, vh) ?: return false
 
         withContext(Dispatchers.Main) {
             val fromClip = b.playerView.visibility == View.VISIBLE || b.videoFreeze.visibility == View.VISIBLE
             if (fromClip) curtain(1f)
-            b.bgImage.setImageBitmap(if (showFill) gb else null)
-            b.bgScrim.alpha = 1f
+            b.bgImage.setImageDrawable(null)
 
             val targetStage = if (showingFront) b.stageBack else b.stageFront
             val outgoingStage = if (showingFront) b.stageFront else b.stageBack
             val cellA = if (showingFront) b.cellBackA else b.cellFrontA
             val cellB = if (showingFront) b.cellBackB else b.cellFrontB
 
-            layoutCells(cellA, cellB, bmps, portraitScreen, vw, vh, cropSingle = two || matchSingle)
+            // Each stage owns its bars. Transparent margins would otherwise
+            // expose the other photo and snap to black at the end of the fade.
+            if (fill == null) targetStage.setBackgroundColor(android.graphics.Color.BLACK)
+            else targetStage.background = android.graphics.drawable.BitmapDrawable(resources, fill).apply {
+                gravity = Gravity.FILL
+                setColorFilter(0x55000000, android.graphics.PorterDuff.Mode.SRC_ATOP)
+            }
+            layoutCells(cellA, cellB, bmps, portraitScreen, vw, vh, cropSingle = crop)
             // Apply the new cell sizes synchronously so a cell that changed size (e.g. a 2-up half
             // becoming a full single) never flashes at its old size for a frame as it animates in.
             targetStage.measure(
@@ -1569,7 +1586,7 @@ class SlideshowActivity : AppCompatActivity() {
         draw(0f)
         mediaAnimation = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs
-            interpolator = DecelerateInterpolator()
+            interpolator = AccelerateDecelerateInterpolator()
             addUpdateListener { draw(it.animatedFraction) }
             start()
         }

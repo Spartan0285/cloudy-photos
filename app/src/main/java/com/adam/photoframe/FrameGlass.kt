@@ -23,8 +23,9 @@ internal class FrameGlass(private val root: View) {
     // texture input throughout so the GPU never switches programs mid-transition.
     private fun backdrop(): Bitmap? {
         val next = current ?: return null
-        val prior = old ?: return next
-        if (fraction <= 0f) return prior
+        // Keep the same bitmap and shader bound across both endpoints as well
+        // as intermediate frames. Never swap textures on the final tick.
+        val prior = old
         if (!dirty) return mixed
         val w = root.width.coerceAtLeast(1)
         val h = root.height.coerceAtLeast(1)
@@ -37,11 +38,13 @@ internal class FrameGlass(private val root: View) {
         }
         val canvas = buffer!!
         canvas.drawColor(Color.BLACK)
-        val offset = if (sliding) -(bw * fraction).toInt().toFloat() else 0f
-        dst.set(offset, 0f, offset + bw, bh.toFloat())
+        dst.set(0f, 0f, bw.toFloat(), bh.toFloat())
         blend.alpha = 255
-        canvas.drawBitmap(prior, null, dst, blend)
-        if (sliding) dst.offset(bw.toFloat(), 0f) else blend.alpha = (fraction * 255 + .5f).toInt()
+        if (prior != null) {
+            if (sliding) dst.offset(-(bw * fraction).toInt().toFloat(), 0f)
+            canvas.drawBitmap(prior, null, dst, blend)
+            if (sliding) dst.offset(bw.toFloat(), 0f) else blend.alpha = (fraction * 255 + .5f).toInt()
+        }
         canvas.drawBitmap(next, null, dst, blend)
         dirty = false
         return mixed
