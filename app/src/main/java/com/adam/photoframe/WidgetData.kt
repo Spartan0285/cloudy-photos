@@ -10,14 +10,14 @@ import java.net.URLEncoder
  * Data sources for the Widgets dashboard — all free, no API key:
  *   Stock  → Yahoo Finance chart endpoint
  *   News   → Google News RSS
- *   MLB    → MLB StatsAPI (live/next game + team list)
+ *   MLB    → MLB StatsAPI (live/next game)
  * Each fetcher is blocking; call from a background dispatcher. Failures return null (the card then
  * shows a gentle placeholder) rather than throwing.
  */
 object WidgetData {
     private const val TAG = "WidgetData"
 
-    private fun get(urlStr: String, accept: String = "application/json"): String? {
+    internal fun get(urlStr: String, accept: String = "application/json"): String? {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -195,21 +195,8 @@ object WidgetData {
 
     // ---------------- MLB (StatsAPI) ----------------
 
-    data class MlbTeam(val id: Int, val name: String, val abbrev: String)
-
-    fun mlbTeams(): List<MlbTeam> {
-        val body = get("https://statsapi.mlb.com/api/v1/teams?sportId=1&activeStatus=Y") ?: return emptyList()
-        return try {
-            val arr = JSONObject(body).optJSONArray("teams") ?: return emptyList()
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                MlbTeam(o.optInt("id"), o.optString("teamName").ifBlank { o.optString("name") }, o.optString("abbreviation"))
-            }.filter { it.id > 0 }.sortedBy { it.name }
-        } catch (e: Exception) { Log.w(TAG, "teams parse", e); emptyList() }
-    }
-
     /** A game to show for a followed team: LIVE (with last play), the NEXT scheduled, or the LAST final. */
-    data class MlbGame(
+    data class SportsGame(
         val state: String,          // "LIVE" | "UPCOMING" | "FINAL" | "NONE"
         val homeAbbrev: String, val awayAbbrev: String,
         val homeName: String, val awayName: String,
@@ -223,7 +210,9 @@ object WidgetData {
         val inningOrdinal: String = "",   // "6th"
         val isTop: Boolean = true,        // top (▲) vs bottom (▼) of the inning
         val balls: Int = 0, val strikes: Int = 0, val outs: Int = 0,
-        val onFirst: Boolean = false, val onSecond: Boolean = false, val onThird: Boolean = false
+        val onFirst: Boolean = false, val onSecond: Boolean = false, val onThird: Boolean = false,
+        val downAndDistance: String = "",
+        val possession: String = ""
     )
 
     private data class LiveDetail(
@@ -236,7 +225,7 @@ object WidgetData {
     fun mlbCapLogo(teamId: Int): String =
         if (teamId <= 0) "" else "https://www.mlbstatic.com/team-logos/team-cap-on-dark/$teamId.svg"
 
-    fun mlbGame(teamId: Int): MlbGame? {
+    fun mlbGame(teamId: Int): SportsGame? {
         // Window: a few days back (to catch a just-finished / live game) through next season's opener.
         val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
         val cal = java.util.Calendar.getInstance()
@@ -244,13 +233,13 @@ object WidgetData {
         cal.add(java.util.Calendar.DAY_OF_YEAR, 333); val end = dayFmt.format(cal.time)
         val body = get("https://statsapi.mlb.com/api/v1/schedule?sportId=1&teamId=$teamId&startDate=$start&endDate=$end&hydrate=linescore,team") ?: return null
         return try {
-            val dates = JSONObject(body).optJSONArray("dates") ?: return MlbGame("NONE","","","","",0,0,"No games scheduled","","","","",true)
+            val dates = JSONObject(body).optJSONArray("dates") ?: return SportsGame("NONE","","","","",0,0,"No games scheduled","","","","",true)
             val games = ArrayList<JSONObject>()
             for (i in 0 until dates.length()) {
                 val g = dates.optJSONObject(i)?.optJSONArray("games") ?: continue
                 for (j in 0 until g.length()) g.optJSONObject(j)?.let { games.add(it) }
             }
-            if (games.isEmpty()) return MlbGame("NONE","","","","",0,0,"No games scheduled","","","","",true)
+            if (games.isEmpty()) return SportsGame("NONE","","","","",0,0,"No games scheduled","","","","",true)
             // Prefer a live game; else the next scheduled (earliest in the future); else the last final.
             val live = games.firstOrNull { it.optJSONObject("status")?.optString("abstractGameState") == "Live" }
             val upcoming = games.firstOrNull { it.optJSONObject("status")?.optString("abstractGameState") == "Preview" }
@@ -260,7 +249,7 @@ object WidgetData {
         } catch (e: Exception) { Log.w(TAG, "game parse", e); null }
     }
 
-    private fun parseGame(g: JSONObject, teamId: Int): MlbGame {
+    private fun parseGame(g: JSONObject, teamId: Int): SportsGame {
         val teams = g.optJSONObject("teams")
         val home = teams?.optJSONObject("home"); val away = teams?.optJSONObject("away")
         val homeT = home?.optJSONObject("team"); val awayT = away?.optJSONObject("team")
@@ -281,7 +270,7 @@ object WidgetData {
         val live = if (state == "LIVE") liveDetail(g.optLong("gamePk", 0L)) else null
         val homeAb = homeT?.optString("abbreviation") ?: ""
         val awayAb = awayT?.optString("abbreviation") ?: ""
-        return MlbGame(
+        return SportsGame(
             state,
             homeAb, awayAb,
             homeT?.optString("teamName") ?: homeT?.optString("name") ?: "", awayT?.optString("teamName") ?: awayT?.optString("name") ?: "",
@@ -318,17 +307,17 @@ object WidgetData {
     private fun parseIso(iso: String): java.util.Date? = try {
         val parse = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
         parse.timeZone = java.util.TimeZone.getTimeZone("UTC")   // StatsAPI gameDate is UTC
-        parse.parse(iso)
+        parse.parse(if (iso.length == 17 && iso.endsWith("Z")) iso.dropLast(1) + ":00Z" else iso)
     } catch (_: Exception) { null }
 
     /** Full local date, e.g. "Mon, Apr 6". Formatter uses the device's local zone (no tz set). */
-    private fun dateLine(iso: String): String {
+    internal fun dateLine(iso: String): String {
         val d = parseIso(iso) ?: return "Upcoming"
         return java.text.SimpleDateFormat("EEE, MMM d", java.util.Locale.US).format(d)
     }
 
     /** Local start time, e.g. "7:05 PM". */
-    private fun timeLineOf(iso: String): String {
+    internal fun timeLineOf(iso: String): String {
         val d = parseIso(iso) ?: return ""
         return java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(d)
     }

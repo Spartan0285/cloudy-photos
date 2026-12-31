@@ -61,10 +61,23 @@ object WifiController {
      * SSIDs with spaces ("Apple Network 37ae79") survive. Hidden (blank-SSID) rows are dropped.
      * De-duplicated by SSID keeping the strongest signal; connected network sorted first.
      */
-    fun scan(): List<Net> {
+    suspend fun scan(): List<Net> {
         su("cmd", "wifi", "start-scan")
+        return awaitResults { readResults() }
+    }
+
+    // start-scan only enqueues work. Keep "Scanning…" visible on a cold cache.
+    internal suspend fun awaitResults(read: () -> List<Net>): List<Net> {
+        for (wait in listOf(0L, 350L, 650L, 1000L, 1500L, 2000L)) {
+            kotlinx.coroutines.delay(wait)
+            val networks = read()
+            if (networks.isNotEmpty()) return networks
+        }
+        return emptyList()
+    }
+
+    private fun readResults(): List<Net> {
         val out = su("cmd", "wifi", "list-scan-results") ?: return emptyList()
-        val current = currentSsid()
         val line = Regex("""^\s*(\S+)\s+(\d+)\s+(-?\d+)\s+([\d.]+)\s+(.*)$""")
         val best = LinkedHashMap<String, Net>()
         for (raw in out.lineSequence()) {
@@ -83,6 +96,8 @@ object WifiController {
             val prev = best[ssid]
             if (prev == null || rssi > prev.rssi) best[ssid] = Net(ssid, rssi, secured)
         }
+        if (best.isEmpty()) return emptyList()
+        val current = currentSsid()
         return best.values.sortedWith(
             compareByDescending<Net> { it.ssid == current }.thenByDescending { it.rssi }
         )

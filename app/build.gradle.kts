@@ -22,8 +22,8 @@ android {
         applicationId = "com.adam.photoframe"
         minSdk = 24
         targetSdk = 30
-        versionCode = 14
-        versionName = "1.083"
+        versionCode = 15
+        versionName = "1.084"
         // RK3326 / Allwinner A133 frames are 32-bit ARM; arm64 kept for other hardware.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
@@ -97,6 +97,7 @@ dependencies {
 
     // JVM unit tests (the AirPlay TS muxer is pure-JVM and validated here against ffprobe).
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 
     // AirPlay 2 sender crypto: ChaCha20-Poly1305 (javax only has it on API 28+, minSdk is 24), plus a
     // dependable SRP/HKDF primitive set. Android-safe BouncyCastle build (jdk15to18). The ported

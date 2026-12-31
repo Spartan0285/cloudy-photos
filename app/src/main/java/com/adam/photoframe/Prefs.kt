@@ -221,12 +221,19 @@ class Prefs(context: Context) {
     var widgetZip: String
         get() = sp.getString(KEY_W_ZIP, "")!!
         set(v) = sp.edit().putString(KEY_W_ZIP, v).apply()
-    var widgetTeamId: Int
-        get() = sp.getInt(KEY_W_TEAM, 147)
-        set(v) = sp.edit().putInt(KEY_W_TEAM, v).apply()
-    var widgetTeamName: String
-        get() = sp.getString(KEY_W_TEAMNAME, "Yankees")!!
-        set(v) = sp.edit().putString(KEY_W_TEAMNAME, v).apply()
+    var widgetNfl: Boolean
+        get() = sp.getBoolean("widget_nfl", false)
+        set(v) = sp.edit().putBoolean("widget_nfl", v).apply()
+    internal val widgetTeams get() = if (widgetNfl) SportsTeams.nfl else SportsTeams.mlb
+    internal var followedTeam: SportsTeam
+        get() {
+            val id = if (widgetNfl) sp.getInt("widget_nfl_team", 12) else sp.getInt(KEY_W_TEAM, 147)
+            return widgetTeams.firstOrNull { it.id == id } ?: widgetTeams.first()
+        }
+        set(team) {
+            if (widgetNfl) sp.edit().putInt("widget_nfl_team", team.id).apply()
+            else sp.edit().putInt(KEY_W_TEAM, team.id).putString(KEY_W_TEAMNAME, team.name).apply()
+        }
     var widgetCity: String
         get() = sp.getString(KEY_W_CITY, "London")!!
         set(v) = sp.edit().putString(KEY_W_CITY, v).apply()

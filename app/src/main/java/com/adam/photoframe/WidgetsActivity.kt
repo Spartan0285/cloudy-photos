@@ -36,7 +36,7 @@ import java.util.Locale
 /**
  * The Widgets tab: an iOS-style dashboard laid out as a grid of square (and double-wide) cards over a
  * backdrop of the last photo the frame showed. Weather, world clock (analog), calendar, news (single
- * headline + article image), a followed MLB team, and the 4 most recent shared-album photos. All data
+ * headline + article image), a followed MLB or NFL team, and the 4 most recent shared-album photos. All data
  * comes from free, no-key sources; long-press a card to customise it.
  */
 class WidgetsActivity : AppCompatActivity() {
@@ -70,8 +70,9 @@ class WidgetsActivity : AppCompatActivity() {
     private var squarePx = 0
     private var gapPx = 0
     private val cardRadius get() = dpf(44f)
-    private val mlbHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val mlbRefresh = Runnable { loadMlb() }
+    private val sportsHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var sportsJob: kotlinx.coroutines.Job? = null
+    private val sportsRefresh = Runnable { loadSports(refresh = true) }
     private val newsHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val newsRefresh = Runnable { loadNews() }
     private var newsHeadlines: List<WidgetData.Headline> = emptyList()
@@ -97,7 +98,7 @@ class WidgetsActivity : AppCompatActivity() {
     private val cardBacks = HashMap<FrameLayout, View>()
     private val dirtyCards = HashSet<FrameLayout>()   // flipped cards whose front needs a rebuild on unflip
     private var flippedCard: FrameLayout? = null
-    private val editableCards get() = listOf(weatherCard, clockCard, calendarCard, newsCard, mlbCard)
+    private val editableCards get() = listOf(weatherCard, clockCard, calendarCard, newsCard, sportsCard)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,18 +138,24 @@ class WidgetsActivity : AppCompatActivity() {
     private val idle by lazy { IdleReturn(this) { CastState.isCasting } }   // don't return to the frame mid-cast
     override fun onUserInteraction() { super.onUserInteraction(); idle.reset() }
     override fun onResume() {
-        super.onResume(); idle.reset(); loadMlb(); scheduleNews(); scheduleNewsRotation()
-        if (editMode) startJiggle()   // resume jiggle if we paused while still in edit mode
+        super.onResume()
+        idle.reset()
+        if (editMode) startJiggle() else {
+            loadSports()
+            scheduleNews()
+            scheduleNewsRotation()
+        }
     }
     override fun onPause() {
         super.onPause(); idle.cancel()
-        mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
-        stopJiggle(); editAnim?.cancel()   // never leave the infinite jiggle animators running (e.g. Frame tab calls finish() mid-edit)
+        sportsHandler.removeCallbacks(sportsRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
+        sportsJob?.cancel()
+        stopJiggle(); editAnim?.cancel(); setEditProgress(if (editMode) 1f else 0f)   // never leave the infinite jiggle animators running (e.g. Frame tab calls finish() mid-edit)
     }
     override fun onDestroy() {
         // Catch any delayed poll a coroutine re-queued after onPause, so it can't fire against a dead
         // Activity (which would run view code post-destroy and pin the Activity + its backdrop bitmap).
-        mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
+        sportsHandler.removeCallbacks(sportsRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
         // Dismiss an open sheet so IdleReturn finishing this screen (or a config change) can't leak its
         // window.
         try { activeSheet?.dismiss() } catch (_: Exception) {}; activeSheet = null
@@ -186,7 +193,7 @@ class WidgetsActivity : AppCompatActivity() {
     private lateinit var clockCard: FrameLayout
     private lateinit var calendarCard: FrameLayout
     private lateinit var newsCard: FrameLayout
-    private lateinit var mlbCard: FrameLayout
+    private lateinit var sportsCard: FrameLayout
 
     private fun buildDashboard() {
         val cards = b.cards
@@ -200,11 +207,11 @@ class WidgetsActivity : AppCompatActivity() {
         // chrome. It morphs into a blue check circle in edit mode (see animateEdit).
         editGlass = ImageView(this)
         blueFill = View(this).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xF00091FF.toInt()) }
+            background = GradientDrawable().apply { cornerRadius = dpf(100f); setColor(0xF00091FF.toInt()) }
             alpha = 0f
         }
         editButton = TextView(this).apply {
-            text = "Edit"; setTextColor(Color.WHITE); typeface = semi
+            isSingleLine = true; text = "Edit"; setTextColor(Color.WHITE); typeface = semi
             setTextSize(TypedValue.COMPLEX_UNIT_PX, 17f * scale); includeFontPadding = false
             setPadding(dp(20), dp(10), dp(20), dp(10)); gravity = Gravity.CENTER
         }
@@ -218,6 +225,7 @@ class WidgetsActivity : AppCompatActivity() {
         // label fades out and the check fades in; tapping again expands it back to the pill.
         editCapsule = FrameLayout(this).apply {
             isClickable = true
+            contentDescription = "Edit"
             addView(editGlass, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(blueFill, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(editButton, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
@@ -229,7 +237,15 @@ class WidgetsActivity : AppCompatActivity() {
         val uns = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         editButton.measure(uns, uns)
         pillW = editButton.measuredWidth
-        pillH = editButton.measuredHeight
+        pillH = maxOf(dp(44), editButton.measuredHeight)
+        // Keep the label at its natural width throughout the morph. Only the shell shrinks.
+        editButton.layoutParams = FrameLayout.LayoutParams(pillW, pillH, Gravity.CENTER)
+        editCapsule.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                outline.setRoundRect(0, 0, v.width, v.height, v.height / 2f)
+            }
+        }
+        editCapsule.clipToOutline = true
         editSlot = FrameLayout(this).apply {
             addView(editCapsule, FrameLayout.LayoutParams(pillW, pillH, Gravity.END or Gravity.CENTER_VERTICAL))
         }
@@ -239,21 +255,21 @@ class WidgetsActivity : AppCompatActivity() {
 
         weatherCard = card(); clockCard = card()
         calendarCard = card(); newsCard = card()
-        mlbCard = card()
+        sportsCard = card()
 
         cards.addView(squareRow(weatherCard, clockCard))
         cards.addView(squareRow(calendarCard, newsCard))
-        cards.addView(wideRow(mlbCard))
+        cards.addView(wideRow(sportsCard))
 
         // In edit mode a tap flips the card to its settings; long-press still works as a shortcut.
         weatherCard.setOnClickListener { if (editMode) flipCard(weatherCard) }
         clockCard.setOnClickListener { if (editMode) flipCard(clockCard) }
         calendarCard.setOnClickListener { if (editMode) flipCard(calendarCard) }
         newsCard.setOnClickListener { if (editMode) flipCard(newsCard) }
-        mlbCard.setOnClickListener { if (editMode) flipCard(mlbCard) }
+        sportsCard.setOnClickListener { if (editMode) flipCard(sportsCard) }
         weatherCard.setOnLongClickListener { editWeather(); true }
         clockCard.setOnLongClickListener { editCity(); true }
-        mlbCard.setOnLongClickListener { editTeam(); true }
+        sportsCard.setOnLongClickListener { editTeam(); true }
 
         // Tapping empty dashboard space leaves edit mode.
         b.root.setOnClickListener { if (editMode) toggleEditMode() }
@@ -293,7 +309,7 @@ class WidgetsActivity : AppCompatActivity() {
     }
 
     private fun renderAll() {
-        loadWeather(); buildClock(); buildCalendar(); loadNews(); loadMlb()
+        loadWeather(); buildClock(); buildCalendar(); loadNews()
     }
 
     /** The cards are ~2.4× an iPhone small widget, so all content type is scaled up to match. */
@@ -522,86 +538,109 @@ class WidgetsActivity : AppCompatActivity() {
         scheduleNewsRotation()
     }
 
-    // ---------------- MLB (double-wide, square height) ----------------
+    // ---------------- Sports (double-wide, square height) ----------------
 
-    private fun loadMlb() {
-        placeholder(mlbCard, "Loading ${prefs.widgetTeamName}\u2026")
-        mlbCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            intArrayOf(0xFF1E3A5F.toInt(), 0xFF101C30.toInt())).apply { cornerRadius = cardRadius }
-        mlbHandler.removeCallbacks(mlbRefresh)
-        lifecycleScope.launch {
-            val g = (if (DEV_MOCK_LIVE) mockLiveGame() else withContext(Dispatchers.IO) { WidgetData.mlbGame(prefs.widgetTeamId) })
-                ?: run { placeholder(mlbCard, "${prefs.widgetTeamName} unavailable"); return@launch }
-            mlbCard.removeAllViews()
-            val pad = dp(30)
-            val col = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad); gravity = Gravity.CENTER_HORIZONTAL }
-            col.addView(tv(15f, 0xFFB9C4D4.toInt(), bold, "MLB").apply { gravity = Gravity.CENTER; letterSpacing = 0.08f })
-
-            if (g.state == "NONE") {
-                col.addView(tv(17f, Color.WHITE, semi, g.statusLine).apply { gravity = Gravity.CENTER; setPadding(0, dp(40), 0, 0) })
-                mlbCard.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-                applyGlass(mlbCard); return@launch
+    private fun loadSports(refresh: Boolean = false) {
+        sportsJob?.cancel()
+        sportsHandler.removeCallbacks(sportsRefresh)
+        val nfl = prefs.widgetNfl
+        val team = prefs.followedTeam
+        if (!refresh) placeholder(sportsCard, "Loading ${team.name}…")
+        fun shade(amount: Float) = androidx.core.graphics.ColorUtils.blendARGB(team.color, 0xFF101423.toInt(), amount)
+        val bright = androidx.core.graphics.ColorUtils.calculateLuminance(team.color) > 0.22
+        sportsCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(shade(if (bright) 0.46f else 0.12f), shade(0.64f))).apply { cornerRadius = cardRadius }
+        sportsJob = lifecycleScope.launch {
+            val g = if (DEV_MOCK_LIVE) mockLiveGame() else withContext(Dispatchers.IO) {
+                if (nfl) Nfl.game(team.id) else WidgetData.mlbGame(team.id)
             }
-
-            val live = g.state == "LIVE"
-            val showScore = g.state != "UPCOMING"
-
-            // Which team goes on the left: home by default, or the followed team if the user chose that.
-            val homeLeft = if (prefs.widgetHomeLeft) true else g.homeIsFollowed
-            val lLogo = if (homeLeft) g.homeLogo else g.awayLogo
-            val lName = if (homeLeft) g.homeName else g.awayName
-            val lScore = if (homeLeft) g.homeScore else g.awayScore
-            val rLogo = if (homeLeft) g.awayLogo else g.homeLogo
-            val rName = if (homeLeft) g.awayName else g.homeName
-            val rScore = if (homeLeft) g.awayScore else g.homeScore
-
-            // Center column: bases + outs + inning line (live), else date/time or Final.
-            val center = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
-            if (live) {
-                center.addView(BasesView(this@WidgetsActivity).apply { setState(g.onFirst, g.onSecond, g.onThird) },
-                    LinearLayout.LayoutParams(dp(55), dp(31)))
-                center.addView(outsView(g.outs), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-                val inn = if (g.inningOrdinal.isNotBlank()) g.inningOrdinal else g.statusLine
-                val inningRow = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                // Slender rounded triangle, ~digit height, vertically centered (matches the iPhone widget).
-                inningRow.addView(TriangleView(this@WidgetsActivity, g.isTop),
-                    LinearLayout.LayoutParams(dp(14), dp(16)).apply { marginEnd = dp(6) })
-                inningRow.addView(tv(17f, Color.WHITE, bold, "$inn  \u2022  ${g.balls}-${g.strikes}").apply { maxLines = 1 })
-                center.addView(inningRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-            } else if (g.state == "FINAL") {
-                center.addView(tv(20f, Color.WHITE, bold, "Final").apply { gravity = Gravity.CENTER })
-            } else {
-                center.addView(tv(16f, Color.WHITE, bold, g.statusLine).apply { gravity = Gravity.CENTER; maxLines = 1 })
-                if (g.timeLine.isNotBlank()) center.addView(tv(15f, 0xFFB9C4D4.toInt(), semi, g.timeLine).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, 0) })
+            if (flippedCard === sportsCard) return@launch
+            if (g == null) {
+                placeholder(sportsCard, "${team.name} unavailable")
+                if (!editMode) sportsHandler.postDelayed(sportsRefresh, 60_000L)
+                return@launch
             }
-
-            // Score row: sides anchored to the card edges (logo outer, score inner), center floating between.
-            val row = FrameLayout(this@WidgetsActivity)
-            row.addView(teamSide(lLogo, lName, lScore, leftSide = true, showScore = showScore),
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL))
-            row.addView(center, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-            row.addView(teamSide(rLogo, rName, rScore, leftSide = false, showScore = showScore),
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL))
-            // Sit the score cluster a touch above center (iPhone-style), last play pinned near the bottom.
-            col.addView(View(this@WidgetsActivity), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.85f))
-            col.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            col.addView(View(this@WidgetsActivity), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.25f))
-
-            if (live && g.lastPlay.isNotBlank())
-                col.addView(tv(15.5f, 0xFFD6DEEA.toInt(), regular, g.lastPlay).apply {
-                    gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(8), 0, dp(8), 0)
-                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-            mlbCard.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
-            applyGlass(mlbCard)
-
-            // Poll live games so the frame updates during the game.
-            if (live && !DEV_MOCK_LIVE && !isDestroyed && !isFinishing) mlbHandler.postDelayed(mlbRefresh, 20_000L)
+            if (!editMode && !DEV_MOCK_LIVE) {
+                sportsHandler.postDelayed(sportsRefresh, if (g.state == "LIVE") 20_000L else 60_000L)
+            }
+            renderGame(g, nfl)
         }
     }
 
-    /** Dev-only: a fake live game so the live-state layout can be previewed in the offseason. */
-    private fun mockLiveGame() = WidgetData.MlbGame(
+    private fun renderGame(g: WidgetData.SportsGame, nfl: Boolean) {
+        sportsCard.removeAllViews()
+        val pad = dp(30)
+        val col = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad); gravity = Gravity.CENTER_HORIZONTAL }
+        col.addView(tv(15f, 0xFFB9C4D4.toInt(), bold, if (nfl) "NFL" else "MLB").apply { gravity = Gravity.CENTER; letterSpacing = 0.08f })
+
+        if (g.state == "NONE") {
+            col.addView(tv(17f, Color.WHITE, semi, g.statusLine).apply { gravity = Gravity.CENTER; setPadding(0, dp(40), 0, 0) })
+            sportsCard.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            applyGlass(sportsCard); return
+        }
+
+        val live = g.state == "LIVE"
+        val showScore = g.state != "UPCOMING"
+
+        // Which team goes on the left: home by default, or the followed team if the user chose that.
+        val homeLeft = if (prefs.widgetHomeLeft) true else g.homeIsFollowed
+        val lLogo = if (homeLeft) g.homeLogo else g.awayLogo
+        val lName = if (homeLeft) g.homeName else g.awayName
+        val lScore = if (homeLeft) g.homeScore else g.awayScore
+        val rLogo = if (homeLeft) g.awayLogo else g.homeLogo
+        val rName = if (homeLeft) g.awayName else g.homeName
+        val rScore = if (homeLeft) g.awayScore else g.homeScore
+
+        // Center column: bases + outs + inning line (live), else date/time or Final.
+        val center = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        if (live && nfl) {
+            center.addView(tv(21f, Color.WHITE, bold, g.statusLine).apply { gravity = Gravity.CENTER })
+            if (g.downAndDistance.isNotBlank()) {
+                center.addView(tv(15f, 0xE6FFFFFF.toInt(), semi, g.downAndDistance).apply {
+                    gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0); maxLines = 2
+                })
+            }
+        } else if (live) {
+            center.addView(BasesView(this@WidgetsActivity).apply { setState(g.onFirst, g.onSecond, g.onThird) },
+                LinearLayout.LayoutParams(dp(55), dp(31)))
+            center.addView(outsView(g.outs), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            val inn = if (g.inningOrdinal.isNotBlank()) g.inningOrdinal else g.statusLine
+            val inningRow = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            // Slender rounded triangle, ~digit height, vertically centered (matches the iPhone widget).
+            inningRow.addView(TriangleView(this@WidgetsActivity, g.isTop),
+                LinearLayout.LayoutParams(dp(14), dp(16)).apply { marginEnd = dp(6) })
+            inningRow.addView(tv(17f, Color.WHITE, bold, "$inn  \u2022  ${g.balls}-${g.strikes}").apply { maxLines = 1 })
+            center.addView(inningRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        } else if (g.state == "FINAL") {
+            center.addView(tv(20f, Color.WHITE, bold, g.statusLine).apply { gravity = Gravity.CENTER })
+        } else {
+            center.addView(tv(16f, Color.WHITE, bold, g.statusLine).apply { gravity = Gravity.CENTER; maxLines = 1 })
+            if (g.timeLine.isNotBlank()) center.addView(tv(15f, 0xFFB9C4D4.toInt(), semi, g.timeLine).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, 0) })
+        }
+
+        // Score row: sides anchored to the card edges (logo outer, score inner), center floating between.
+        val row = FrameLayout(this@WidgetsActivity)
+        row.addView(teamSide(lLogo, lName, lScore, true, showScore, live && nfl && g.possession == (if (homeLeft) g.homeAbbrev else g.awayAbbrev)),
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL))
+        row.addView(center, FrameLayout.LayoutParams(dp(258), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        row.addView(teamSide(rLogo, rName, rScore, false, showScore, live && nfl && g.possession == (if (homeLeft) g.awayAbbrev else g.homeAbbrev)),
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL))
+        // Sit the score cluster a touch above center (iPhone-style), last play pinned near the bottom.
+        col.addView(View(this@WidgetsActivity), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.85f))
+        col.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        col.addView(View(this@WidgetsActivity), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.25f))
+
+        if (live && g.lastPlay.isNotBlank())
+            col.addView(tv(15.5f, 0xFFD6DEEA.toInt(), regular, g.lastPlay).apply {
+                gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(8), 0, dp(8), 0)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        sportsCard.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        applyGlass(sportsCard)
+
+    }
+
+    private fun mockLiveGame() = WidgetData.SportsGame(
         "LIVE", "NYY", "TOR", "Yankees", "Blue Jays", 3, 2, "", "",
         "Aaron Judge homers to center (441 feet).",
         WidgetData.mlbCapLogo(147), WidgetData.mlbCapLogo(141), true,
@@ -609,11 +648,11 @@ class WidgetsActivity : AppCompatActivity() {
         onFirst = true, onSecond = false, onThird = false)
 
     /** A team's logo + score; logo on the outer edge, score inner; full team name below, aligned outward. */
-    private fun teamSide(logoUrl: String, name: String, score: Int, leftSide: Boolean, showScore: Boolean): View {
+    private fun teamSide(logoUrl: String, name: String, score: Int, leftSide: Boolean, showScore: Boolean, possession: Boolean): View {
         val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = if (leftSide) Gravity.START else Gravity.END }
         val lrow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val logo = teamLogo(logoUrl)
-        val logoLp = LinearLayout.LayoutParams(dp(103), dp(103))
+        val logoLp = LinearLayout.LayoutParams(dp(94), dp(94))
         val sc = if (showScore) scoreText(score) else null
         if (leftSide) {
             lrow.addView(logo, logoLp)
@@ -622,24 +661,34 @@ class WidgetsActivity : AppCompatActivity() {
             if (sc != null) lrow.addView(sc, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(16) })
             lrow.addView(logo, logoLp)
         }
-        side.addView(lrow)
-        side.addView(tv(16f, 0x80FFFFFF.toInt(), semi, name).apply {
+        side.addView(lrow, LinearLayout.LayoutParams(WC, WC))
+        side.addView(tv(16f, 0xDEFFFFFF.toInt(), semi, name).apply {
+            if (possession) {
+                val ball = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_possession)
+                ball?.setBounds(0, 0, dp(21), dp(21))
+                setCompoundDrawables(if (leftSide) null else ball, null, if (leftSide) ball else null, null)
+                compoundDrawablePadding = dp(8)
+                contentDescription = "$name, possession"
+            }
             gravity = if (leftSide) Gravity.START else Gravity.END; maxLines = 1; setPadding(0, dp(10), 0, 0)
-        })
+        }, LinearLayout.LayoutParams(WC, WC))
         return side
     }
 
-    /** MLB "cap on dark" logo (SVG, white/detail-preserving). No tint — the asset is already dark-optimized. */
+    /** Preserve the original colors of dark-mode MLB SVGs and NFL PNGs. */
     private fun teamLogo(url: String): ImageView = ImageView(this).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
-        if (url.isNotBlank()) load(url) { crossfade(true); decoderFactory(SvgDecoder.Factory()) }
+        if (url.isNotBlank()) load(url) {
+            crossfade(true)
+            if (url.endsWith(".svg")) decoderFactory(SvgDecoder.Factory())
+        }
     }
 
     /** Condensed score font (Barlow Condensed SemiBold — Impact-like but lighter than Anton). */
     private fun scoreText(n: Int): TextView = TextView(this).apply {
         text = n.toString(); setTextColor(Color.WHITE); includeFontPadding = false
         typeface = androidx.core.content.res.ResourcesCompat.getFont(this@WidgetsActivity, R.font.score_condensed)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 68f * TEXT_SCALE)   // match the team-logo height
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, 61f * TEXT_SCALE * scale)   // match the team-logo height
     }
 
     /** Three dots for outs: filled white as outs accumulate, else dim. */
@@ -672,7 +721,7 @@ class WidgetsActivity : AppCompatActivity() {
     }
 
     /** iOS action sheet: a grouped list of choices at the bottom, with a separate Cancel pill. */
-    private fun iosActionSheet(title: String?, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+    private fun iosActionSheet(title: String?, options: List<String>, selected: Int, teams: List<SportsTeam>? = null, onPick: (Int) -> Unit) {
         lateinit var dialog: Dialog
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(10), dp(16))
@@ -690,26 +739,34 @@ class WidgetsActivity : AppCompatActivity() {
             })
             group.addView(sheetDivider())
         }
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         options.forEachIndexed { i, opt ->
-            val row = FrameLayout(this).apply {
-                background = pressBg(); isClickable = true
-                setOnClickListener { dialog.dismiss(); onPick(i) }
+            val row = MenuCard.row(this, opt, i == selected) { dialog.dismiss(); onPick(i) }
+            if (teams != null && row is LinearLayout) {
+                val team = teams[i]
+                val url = if (prefs.widgetNfl) team.nflLogo else WidgetData.mlbCapLogo(team.id)
+                row.addView(teamLogo(url), 1, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(8) })
             }
-            row.addView(TextView(this).apply {
-                text = opt; setTextColor(Color.WHITE); typeface = regular
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f); gravity = Gravity.CENTER
-                setPadding(dp(40), dp(17), dp(40), dp(17))
-            }, FrameLayout.LayoutParams(MP, WC))
-            if (i == selected) row.addView(TextView(this).apply {
-                text = "\u2713"; setTextColor(0xFF0091FF.toInt()); typeface = semi
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            }, FrameLayout.LayoutParams(WC, WC, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(18) })
-            group.addView(row, LinearLayout.LayoutParams(MP, WC))
-            if (i < options.size - 1) group.addView(sheetDivider())
+            rows.addView(row, LinearLayout.LayoutParams(MP, WC))
+            if (i < options.lastIndex) rows.addView(sheetDivider())
+        }
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(rows)
+            isVerticalScrollBarEnabled = true
+            setOnTouchListener { _, _ -> idle.reset(); false }
+        }
+        // Only the rows scroll. Header and dismissal stay reachable on short displays.
+        rows.measure(View.MeasureSpec.makeMeasureSpec(resources.displayMetrics.widthPixels - dp(20), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val limit = (resources.displayMetrics.heightPixels * 0.58f).toInt()
+        group.addView(scroll, LinearLayout.LayoutParams(MP, minOf(rows.measuredHeight, limit)))
+        if (selected in options.indices) scroll.post {
+            val row = rows.getChildAt(selected * 2)
+            scroll.scrollTo(0, row.top - (scroll.height - row.height) / 2)
         }
         outer.addView(group, LinearLayout.LayoutParams(MP, WC))
         outer.addView(TextView(this).apply {
-            text = "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = bold
+            text = if (teams != null) "Back" else "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = bold
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f); gravity = Gravity.CENTER
             setPadding(0, dp(17), 0, dp(17)); isClickable = true
             background = GradientDrawable().apply { cornerRadius = dpf(16f); setColor(0xF22C2C2E.toInt()) }
@@ -818,27 +875,30 @@ class WidgetsActivity : AppCompatActivity() {
 
     private fun editTeam() {
         val placement = if (prefs.widgetHomeLeft) "Layout: home team on left" else "Layout: my team on left"
-        iosActionSheet("MLB widget", listOf("Change team (${prefs.widgetTeamName})", placement), -1) { which ->
+        iosActionSheet("Sports", listOf("League · $league", "Team · ${prefs.followedTeam.name}", placement), -1) { which ->
             when (which) {
-                0 -> pickTeam()
-                1 -> { prefs.widgetHomeLeft = !prefs.widgetHomeLeft; applyFrontChange(mlbCard) { loadMlb() } }
+                0 -> pickLeague()
+                1 -> pickTeam()
+                2 -> { prefs.widgetHomeLeft = !prefs.widgetHomeLeft; applyFrontChange(sportsCard) { loadSports() } }
             }
         }
     }
 
+    private val league get() = if (prefs.widgetNfl) "NFL" else "MLB"
+
+    private fun pickLeague() {
+        iosActionSheet("League", listOf("MLB", "NFL"), if (prefs.widgetNfl) 1 else 0) {
+            prefs.widgetNfl = it == 1
+            applyFrontChange(sportsCard) { loadSports() }
+        }
+    }
+
     private fun pickTeam() {
-        val flipped = editMode && flippedCard == mlbCard   // don't wipe the settings panel
-        if (!flipped) placeholder(mlbCard, "Loading teams\u2026")
-        lifecycleScope.launch {
-            val teams = withContext(Dispatchers.IO) { WidgetData.mlbTeams() }
-            if (teams.isEmpty()) { if (!flipped) loadMlb(); return@launch }
-            val names = teams.map { it.name }
-            val cur = teams.indexOfFirst { it.id == prefs.widgetTeamId }
-            iosActionSheet("Follow a team", names, cur) { i ->
-                prefs.widgetTeamId = teams[i].id; prefs.widgetTeamName = teams[i].name
-                applyFrontChange(mlbCard) { loadMlb() }
-            }
-            if (!flipped) loadMlb()   // restore the card now; the sheet applies on pick
+        val teams = prefs.widgetTeams
+        val current = teams.indexOf(prefs.followedTeam)
+        iosActionSheet("$league teams", teams.map { it.name }, current, teams) { i ->
+            prefs.followedTeam = teams[i]
+            applyFrontChange(sportsCard) { loadSports() }
         }
     }
 
@@ -849,28 +909,35 @@ class WidgetsActivity : AppCompatActivity() {
     private fun applyEditGlass() {
         editButton.background = null
         editButton.setTextColor(Color.WHITE)
-        Glass.apply(editGlass, glassBackdrop, dpf(22f), tint = 0.34f, light = 0.16f, opacity = 0.86f)
+        Glass.apply(editGlass, glassBackdrop, pillH / 2f, tint = 0.34f, light = 0.16f, opacity = 0.86f)
     }
 
     private fun toggleEditMode() {
+        if (flipping.isNotEmpty()) return
         editMode = !editMode
+        editCapsule.contentDescription = if (editMode) "Done" else "Edit"
         if (editMode) {
+            sportsJob?.cancel()
             // Pause the live refreshers so nothing rebuilds a card's front (wiping a flipped back) mid-edit.
-            mlbHandler.removeCallbacks(mlbRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
+            sportsHandler.removeCallbacks(sportsRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
             startJiggle()
         } else {
+            // A flipped sports card must finish turning before its children can be replaced.
+            val turning = flippedCard === sportsCard
+            if (turning) dirtyCards.add(sportsCard)
             flippedCard?.let { unflip(it) }
             stopJiggle()
-            loadMlb(); scheduleNews(); scheduleNewsRotation()   // resume live updates
+            if (!turning) loadSports(refresh = true)
+            scheduleNews()
+            scheduleNewsRotation()
         }
         animateEdit(editMode)
     }
 
-    /** Morph the Edit control: the pill collapses left into a blue glass circle (label fades out,
+    /** Morph the Edit control: the pill collapses right into a blue glass circle (label fades out,
      *  check fades/scales in) for Done, and expands back for Edit. One ValueAnimator lerps width +
      *  the cross-fades, with the same iOS ease-out the tab bar uses. */
     private fun animateEdit(toDone: Boolean) {
-        applyEditGlass()
         editAnim?.cancel()
         editAnim = android.animation.ValueAnimator.ofFloat(editProgress, if (toDone) 1f else 0f).apply {
             duration = 300
@@ -883,9 +950,10 @@ class WidgetsActivity : AppCompatActivity() {
     private fun setEditProgress(p: Float) {
         editProgress = p
         editCapsule.layoutParams = editCapsule.layoutParams.apply { width = (pillW + (pillH - pillW) * p).toInt() }
-        editButton.alpha = 1f - p
+        editCapsule.invalidateOutline()
+        editButton.alpha = (1f - 2f * p).coerceAtLeast(0f)
         blueFill.alpha = p
-        checkView.alpha = p
+        checkView.alpha = (2f * p - 1f).coerceAtLeast(0f)
         val s = 0.6f + 0.4f * p
         checkView.scaleX = s; checkView.scaleY = s
     }
@@ -902,7 +970,7 @@ class WidgetsActivity : AppCompatActivity() {
         clockCard -> buildClock()
         calendarCard -> buildCalendar()
         newsCard -> loadNews()
-        mlbCard -> loadMlb()
+        sportsCard -> loadSports()
         else -> {}
     }
 
@@ -1000,11 +1068,13 @@ class WidgetsActivity : AppCompatActivity() {
                 prefs.widgetNewsIntervalMin = it; scheduleNews(); refreshBack(newsCard)
             })
         }
-        mlbCard -> backPanel("Sports") { col ->
-            col.addView(settingRow("Team", prefs.widgetTeamName) { pickTeam(); })
+        sportsCard -> backPanel("Sports") { col ->
+            col.addView(settingRow("League", league) { pickLeague() })
+            col.addView(divider())
+            col.addView(settingRow("Team", prefs.followedTeam.name) { pickTeam() })
             col.addView(divider())
             col.addView(toggleRow("My team on left", !prefs.widgetHomeLeft) {
-                prefs.widgetHomeLeft = !it; applyFrontChange(mlbCard) { loadMlb() }
+                prefs.widgetHomeLeft = !it; applyFrontChange(sportsCard) { loadSports() }
             })
         }
         else -> backPanel("Widget") {}
