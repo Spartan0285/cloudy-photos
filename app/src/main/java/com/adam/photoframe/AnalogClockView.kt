@@ -13,7 +13,7 @@ import kotlin.math.min
 /**
  * iOS-style analog clock face for the World Clock widget. White face by day, dark by night (based on
  * the city's own local hour), slim hour/minute hands, an orange sweeping second hand, and tick marks.
- * Re-renders every second while attached.
+ * Re-renders every second while visible.
  */
 class AnalogClockView(context: Context) : View(context) {
 
@@ -46,7 +46,16 @@ class AnalogClockView(context: Context) : View(context) {
     /** City abbreviation drawn below the 12; timezone offset (e.g. "-1") drawn above the 6. */
     fun setFace(abbrev: String, offsetLabel: String) { label = abbrev; offset = offsetLabel; invalidate() }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); post(ticker) }
+    private val fm = Paint.FontMetrics()
+    private val sine = FloatArray(60) { Math.sin(Math.toRadians(it * 6.0)).toFloat() }
+    private val cosine = FloatArray(60) { Math.cos(Math.toRadians(it * 6.0)).toFloat() }
+    private val numbers = Array(12) { (it + 1).toString() }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        removeCallbacks(ticker)
+        if (isVisible) post(ticker)
+    }
     override fun onDetachedFromWindow() { super.onDetachedFromWindow(); removeCallbacks(ticker) }
 
     override fun onDraw(canvas: Canvas) {
@@ -76,8 +85,7 @@ class AnalogClockView(context: Context) : View(context) {
             tickPaint.color = if (isHour) hourTickCol else minuteTickCol
             val len = r * 0.062f                               // every tick the same length
             val wdt = r * 0.020f                               // thinner, same width
-            val ang = Math.toRadians(i * 6.0)
-            val sin = Math.sin(ang).toFloat(); val cos = Math.cos(ang).toFloat()
+            val sin = sine[i]; val cos = cosine[i]
             val outer = r * 0.94f
             val x0 = cx + sin * (outer - len); val y0 = cy - cos * (outer - len)
             val x1 = cx + sin * outer; val y1 = cy - cos * outer
@@ -87,21 +95,19 @@ class AnalogClockView(context: Context) : View(context) {
 
         // Hour numerals 1–12, inside the ticks.
         numPaint.color = handCol
-        numPaint.textSize = r * 0.165f
-        val fm = numPaint.fontMetrics
+        numPaint.textSize = r * 0.175f
+        numPaint.getFontMetrics(fm)
         val numR = r * 0.70f
         for (n in 1..12) {
-            val ang = Math.toRadians(n * 30.0)
-            val nx = cx + (Math.sin(ang) * numR).toFloat()
-            val ny = cy - (Math.cos(ang) * numR).toFloat() - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(n.toString(), nx, ny, numPaint)
+            val tick = n * 5 % 60
+            val nx = cx + sine[tick] * numR
+            val ny = cy - cosine[tick] * numR - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(numbers[n - 1], nx, ny, numPaint)
         }
 
         // City abbreviation below the 12, timezone offset above the 6 — same size as the hour numerals.
         numPaint.color = 0xFF8E8E93.toInt()
-        numPaint.textSize = r * 0.165f
-        val fm2 = numPaint.fontMetrics
-        val mid = -(fm2.ascent + fm2.descent) / 2f
+        val mid = -(fm.ascent + fm.descent) / 2f
         if (label.isNotEmpty()) canvas.drawText(label, cx, cy - r * 0.40f + mid, numPaint)
         if (offset.isNotEmpty()) canvas.drawText(offset, cx, cy + r * 0.40f + mid, numPaint)
 

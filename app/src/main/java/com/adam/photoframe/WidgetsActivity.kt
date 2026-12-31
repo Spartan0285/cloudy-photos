@@ -4,7 +4,11 @@ import android.app.Dialog
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -58,17 +62,18 @@ class WidgetsActivity : AppCompatActivity() {
     private val regular by lazy { ResourcesCompat.getFont(this, R.font.sf_pro_display_regular) }
     private val medium by lazy { ResourcesCompat.getFont(this, R.font.sf_pro_text_medium) }
 
-    /** Design units. The whole dashboard was tuned on the 800 px-wide test frame, so every size is
-     *  scaled by the panel's actual width rather than by display density. That keeps the layout in the
-     *  same proportions on any screen (identical on the 800 px frame, where scale == 1) instead of
-     *  mixing density-based text/padding with the pixel-based card sizes — the mismatch that made the
-     *  calendar type overflow its cells on smaller panels. */
-    private val scale by lazy { resources.displayMetrics.widthPixels / DESIGN_WIDTH }
+    private lateinit var grid: WidgetLayout
+    private val scale get() = grid.scale
     private fun dp(v: Int) = (v * scale).toInt()
     private fun dpf(v: Float) = v * scale
-
-    private var squarePx = 0
-    private var gapPx = 0
+    private val typeScale get() = grid.typeScale
+    private var backgroundJob: kotlinx.coroutines.Job? = null
+    private var weatherJob: kotlinx.coroutines.Job? = null
+    private var weatherResult: Pair<String, WidgetData.WeatherDetail>? = null
+    private var weatherLocation: String? = null
+    private var gameTeam: SportsTeam? = null
+    private var gameResult: WidgetData.SportsGame? = null
+    private var staleTime: Long? = null
     private val cardRadius get() = dpf(44f)
     private val sportsHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var sportsJob: kotlinx.coroutines.Job? = null
@@ -81,6 +86,7 @@ class WidgetsActivity : AppCompatActivity() {
     private var newsHeadlines: List<WidgetData.Headline> = emptyList()
     private var newsIndex = 0
     private val newsRotate = Runnable { rotateNews() }
+    private var sheetRows: android.widget.ScrollView? = null
     private var activeSheet: Dialog? = null   // the open action/text sheet, dismissed on destroy
 
     // ---- edit mode (jiggle + flip-to-settings) ----
@@ -111,13 +117,6 @@ class WidgetsActivity : AppCompatActivity() {
         prefs = Prefs(this)
         goImmersive()
 
-        // Side padding is set here (not left to the XML's density-dp) so it tracks `scale`; the two
-        // square cards split whatever width is left after the padding and the inter-column gap.
-        val sidePad = dp(28)
-        b.cards.setPadding(sidePad, dp(30), sidePad, 0)
-        gapPx = dp(22)
-        squarePx = (resources.displayMetrics.widthPixels - 2 * sidePad - gapPx) / 2
-
         b.frameTabs.bind(FrameTabsView.Tab.WIDGETS) { tab ->
             when (tab) {
                 FrameTabsView.Tab.FRAME -> { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
@@ -129,8 +128,87 @@ class WidgetsActivity : AppCompatActivity() {
         // Arrive with the tab group already fanned open, like the Frame and Library screens.
         b.frameTabs.setExpandedInstant(FrameTabsView.Tab.WIDGETS)
 
-        loadBackground()
+        val display = resources.displayMetrics
+        resizeDashboard(display.widthPixels, display.heightPixels)
+        // Final window bounds can differ from the display metrics on inset screens.
+        // Avoid rebuilding children while Android is traversing the layout.
+        b.root.addOnLayoutChangeListener { view, l, t, r, bottom, _, _, _, _ ->
+            if (grid.width != r - l || grid.height != bottom - t) view.post {
+                if (view.isAttachedToWindow) resizeDashboard(view.width, view.height)
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val display = resources.displayMetrics
+        resizeDashboard(display.widthPixels, display.heightPixels)
+    }
+
+    private fun resizeDashboard(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        val next = WidgetLayout(width, height)
+        val resizing = ::grid.isInitialized
+        if (resizing && grid == next) return
+        val restoreSports = resizing && sportsCard in flipping && !editMode
+        val restoreNews = resizing && newsCard in flipping && !editMode
+        val open = if (resizing) flippedCard?.let { editableCards.indexOf(it) } ?: -1 else -1
+        if (resizing) {
+            editAnim?.cancel()
+            stopJiggle()
+            editableCards.forEach { it.animate().cancel() }
+            flippedCard = null
+            cardBacks.clear()
+            flipping.clear()
+            dirtyCards.clear()
+            b.cards.removeAllViews()
+        }
+        grid = next
+        sheetRows?.let { scroll ->
+            scroll.layoutParams = scroll.layoutParams.apply {
+                this.height = minOf(scroll.getChildAt(0).measuredHeight, (next.height * 0.58f).toInt())
+            }
+        }
+        b.cards.setPadding(grid.edge, 0, grid.width - grid.content - grid.edge, 0)
+        val tabs = b.frameTabs
+        val tabH = 66f * resources.displayMetrics.density
+        val tabScale = minOf(1f, grid.header * (if (grid.wide) 0.86f else 0.81f) / tabH,
+            grid.width * (if (grid.wide) 0.52f else 0.94f) / (405f * resources.displayMetrics.density))
+        tabs.scaleX = tabScale
+        tabs.scaleY = tabScale
+        tabs.layoutParams = FrameLayout.LayoutParams(WC, WC,
+            if (grid.wide) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.BOTTOM or Gravity.START).apply {
+            if (grid.wide) topMargin = ((grid.header - tabH) / 2).toInt()
+            else {
+                marginStart = grid.edge
+                bottomMargin = ((grid.footer - tabH) / 2).toInt()
+            }
+        }
+        tabs.pivotY = tabH / 2
+        if (!grid.wide) tabs.pivotX = 0f
+        else tabs.post { tabs.pivotX = tabs.width / 2f }
         buildDashboard()
+        if (resizing) {
+            newsHeadlines.getOrNull(newsIndex)?.let { renderHeadline(it) }
+                ?: placeholder(newsCard, "News…")
+            applyTeamColor(prefs.followedTeam)
+            gameResult?.takeIf { gameTeam == prefs.followedTeam }?.let { renderGame(it, prefs.widgetNfl, staleTime) }
+                ?: placeholder(sportsCard, "Loading ${prefs.followedTeam.name}…")
+            if (restoreSports) loadSports()
+            if (restoreNews) resumeNews()
+            setEditProgress(if (editMode) 1f else 0f)
+            if (editMode && open >= 0) {
+                val card = editableCards[open]
+                for (i in 0 until card.childCount) card.getChildAt(i).visibility = View.INVISIBLE
+                val panel = buildBack(card)
+                panel.silenceTapSounds()
+                card.addView(panel, FrameLayout.LayoutParams(MP, MP))
+                cardBacks[card] = panel
+                flippedCard = card
+                dirtyCards.add(card)
+            }
+        }
+        loadBackground()
     }
 
     private fun openGallery(albums: Boolean) {
@@ -156,7 +234,7 @@ class WidgetsActivity : AppCompatActivity() {
         super.onPause(); idle.cancel()
         sportsHandler.removeCallbacks(sportsRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
         sportsJob?.cancel()
-        stopJiggle(); editAnim?.cancel(); setEditProgress(if (editMode) 1f else 0f)   // never leave the infinite jiggle animators running (e.g. Frame tab calls finish() mid-edit)
+        stopJiggle(); editAnim?.cancel(); setEditProgress(if (editMode) 1f else 0f)
     }
     override fun onDestroy() {
         // Catch any delayed poll a coroutine re-queued after onPause, so it can't fire against a dead
@@ -171,6 +249,7 @@ class WidgetsActivity : AppCompatActivity() {
     // ---------------- backdrop (last frame photo, blurred + dimmed) ----------------
 
     private fun loadBackground() {
+        backgroundJob?.cancel()
         if (DEV_NO_PHOTOS) {
             b.bgImage.setImageDrawable(GradientDrawable(
                 GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF20242E.toInt(), 0xFF0C0D12.toInt())))
@@ -178,13 +257,12 @@ class WidgetsActivity : AppCompatActivity() {
         }
         val id = prefs.lastFrameId
         if (id.isBlank()) return
-        val f = ThumbStore.file(this, id)
-        if (!f.exists() || f.length() == 0L) return
-        lifecycleScope.launch {
+        val target = grid
+        backgroundJob = lifecycleScope.launch {
             val bmp = withContext(Dispatchers.IO) {
                 try {
-                    val src = BitmapFactory.decodeFile(f.absolutePath) ?: return@withContext null
-                    BlurUtil.blurredFill(src, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+                    val src = BitmapFactory.decodeFile(ThumbStore.file(this@WidgetsActivity, id).absolutePath) ?: return@withContext null
+                    try { BlurUtil.blurredFill(src, target.width / 2, target.height / 2) } finally { src.recycle() }
                 } catch (_: Exception) { null }
             } ?: return@launch
             b.bgImage.setImageBitmap(bmp)
@@ -204,10 +282,10 @@ class WidgetsActivity : AppCompatActivity() {
     private fun buildDashboard() {
         val cards = b.cards
         // Header row: "Widgets" title + an Edit/Done button (iOS-style) on the right.
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), 0, 0, dp(18)) }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), 0, 0, 0) }
         header.addView(TextView(this).apply {
             text = "Widgets"; setTextColor(Color.WHITE); typeface = bold
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, 40f * scale); includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 44f * scale); includeFontPadding = false
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         // Liquid-glass Edit control: a frosted-glass pill with an edge glow, matching the slideshow
         // chrome. It morphs into a blue check circle in edit mode (see animateEdit).
@@ -218,7 +296,7 @@ class WidgetsActivity : AppCompatActivity() {
         }
         editButton = TextView(this).apply {
             isSingleLine = true; text = "Edit"; setTextColor(Color.WHITE); typeface = semi
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, 17f * scale); includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 19f * scale.coerceAtLeast(0.94f)); includeFontPadding = false
             setPadding(dp(20), dp(10), dp(20), dp(10)); gravity = Gravity.CENTER
         }
         checkView = ImageView(this).apply {
@@ -231,7 +309,7 @@ class WidgetsActivity : AppCompatActivity() {
         // label fades out and the check fades in; tapping again expands it back to the pill.
         editCapsule = FrameLayout(this).apply {
             isClickable = true
-            contentDescription = "Edit"
+            contentDescription = if (editMode) "Done" else "Edit"
             addView(editGlass, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(blueFill, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(editButton, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
@@ -243,7 +321,7 @@ class WidgetsActivity : AppCompatActivity() {
         val uns = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         editButton.measure(uns, uns)
         pillW = editButton.measuredWidth
-        pillH = maxOf(dp(44), editButton.measuredHeight)
+        pillH = maxOf(44, dp(44), editButton.measuredHeight).coerceAtMost(grid.header)
         // Keep the label at its natural width throughout the morph. Only the shell shrinks.
         editButton.layoutParams = FrameLayout.LayoutParams(pillW, pillH, Gravity.CENTER)
         editCapsule.outlineProvider = object : ViewOutlineProvider() {
@@ -257,18 +335,24 @@ class WidgetsActivity : AppCompatActivity() {
         }
         header.addView(editSlot, LinearLayout.LayoutParams(pillW, pillH))
         applyEditGlass()
-        cards.addView(header)
+        cards.addView(header, LinearLayout.LayoutParams(MP, grid.header))
 
         weatherCard = card(); clockCard = card()
         calendarCard = card(); newsCard = card()
         sportsCard = card()
 
-        cards.addView(squareRow(weatherCard, clockCard))
-        cards.addView(squareRow(calendarCard, newsCard))
-        cards.addView(wideRow(sportsCard))
+        if (grid.wide) {
+            addRow(weatherCard to grid.topWidth, clockCard to grid.topWidth,
+                calendarCard to grid.topWidth)
+            addRow(newsCard to grid.newsWidth, sportsCard to grid.sportsWidth)
+        } else {
+            addRow(weatherCard to grid.topWidth, clockCard to grid.newsWidth)
+            addRow(calendarCard to grid.topWidth, newsCard to grid.newsWidth)
+            addRow(sportsCard to grid.content)
+        }
 
         // In edit mode a tap flips the card to its settings; long-press still works as a shortcut.
-        weatherCard.setOnClickListener { if (editMode) flipCard(weatherCard) }
+        weatherCard.setOnClickListener { if (editMode) flipCard(weatherCard) else if (weatherResult == null) editWeather() }
         clockCard.setOnClickListener { if (editMode) flipCard(clockCard) }
         calendarCard.setOnClickListener { if (editMode) flipCard(calendarCard) }
         newsCard.setOnClickListener { if (editMode) flipCard(newsCard) }
@@ -299,30 +383,25 @@ class WidgetsActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
-    private fun squareRow(left: FrameLayout, right: FrameLayout): LinearLayout {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(left, LinearLayout.LayoutParams(squarePx, squarePx))
-        row.addView(right, LinearLayout.LayoutParams(squarePx, squarePx).apply { marginStart = gapPx })
-        row.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, squarePx).apply { bottomMargin = gapPx }
-        return row
-    }
-
-    private fun wideRow(card: FrameLayout): LinearLayout {
-        val row = LinearLayout(this)
-        row.addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, squarePx))
-        row.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, squarePx).apply { bottomMargin = gapPx }
-        return row
+    private fun addRow(vararg children: Pair<FrameLayout, Int>) {
+        val row = LinearLayout(this).apply { clipChildren = false }
+        children.forEachIndexed { index, (card, widthPx) ->
+            row.addView(card, LinearLayout.LayoutParams(widthPx, MP).apply {
+                if (index > 0) marginStart = grid.gap
+            })
+        }
+        b.cards.addView(row, LinearLayout.LayoutParams(MP, grid.rowHeight).apply {
+            topMargin = if (b.cards.childCount > 1) grid.gap else grid.rowInset
+        })
     }
 
     private fun renderAll() {
         loadWeather(); buildClock(); buildCalendar()
     }
 
-    /** The cards are ~2.4× an iPhone small widget, so all content type is scaled up to match. */
-    private val TEXT_SCALE = 1.42f
 
     private fun tv(size: Float, color: Int, tf: Typeface?, text: String = ""): TextView = TextView(this).apply {
-        setTextColor(color); typeface = tf; setTextSize(TypedValue.COMPLEX_UNIT_PX, size * TEXT_SCALE * scale)
+        setTextColor(color); typeface = tf; setTextSize(TypedValue.COMPLEX_UNIT_PX, size * typeScale * scale)
         includeFontPadding = false; this.text = text
     }
 
@@ -335,29 +414,68 @@ class WidgetsActivity : AppCompatActivity() {
     // ---------------- Weather (square) ----------------
 
     private fun loadWeather() {
-        placeholder(weatherCard, "Weather\u2026")
-        lifecycleScope.launch {
-            val place = withContext(Dispatchers.IO) { resolveWeatherPlace() } ?: run { placeholder(weatherCard, "Set a ZIP"); return@launch }
-            val wx = withContext(Dispatchers.IO) { WidgetData.weatherDetail(place.first, place.second) }
-            if (wx == null) { placeholder(weatherCard, "Weather unavailable"); return@launch }
-            weatherCard.removeAllViews()
-            weatherCard.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, wxGradient(wx.code, wx.isDay))
-                .apply { cornerRadius = cardRadius }
-
-            val pad = dp(40)
-            val cityName = place.third.substringBefore(",").trim().ifBlank { place.third }
-            // One left-aligned column: city + big temp at the top, then glyph/condition/H-L pinned bottom.
-            val col = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
-            col.addView(tv(20f, Color.WHITE, medium, cityName).apply { maxLines = 1 })
-            col.addView(tv(78f, Color.WHITE, regular, "${wx.tempF}\u00B0").apply { letterSpacing = -0.02f; setPadding(0, dp(2), 0, 0) })
-            col.addView(View(this@WidgetsActivity), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-            col.addView(ImageView(this@WidgetsActivity).apply { setImageResource(wxGlyph(wx.code, wx.isDay)) },
-                LinearLayout.LayoutParams(dp(46), dp(46)))
-            col.addView(tv(19f, Color.WHITE, regular, wx.condition).apply { setPadding(0, dp(6), 0, 0) })
-            col.addView(tv(19f, 0xFFEDEFF4.toInt(), regular, "H:${wx.hiF}\u00B0   L:${wx.loF}\u00B0").apply { setPadding(0, dp(2), 0, 0) })
-            weatherCard.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            applyGlass(weatherCard)
+        val location = prefs.widgetZip
+        if (weatherLocation == location && weatherResult != null) {
+            weatherResult?.let { renderWeather(it.first, it.second) }
+            return
         }
+        placeholder(weatherCard, "Weather…")
+        if (weatherLocation == location && weatherJob?.isActive == true) return
+        weatherLocation = location
+        weatherResult = null
+        weatherJob?.cancel()
+        weatherJob = lifecycleScope.launch {
+            val place = withContext(Dispatchers.IO) { resolveWeatherPlace() }
+            val wx = place?.let { withContext(Dispatchers.IO) { WidgetData.weatherDetail(it.first, it.second) } }
+            if (flippedCard === weatherCard || weatherCard in flipping) {
+                if (place != null && wx != null) weatherResult = place.third to wx
+                dirtyCards.add(weatherCard)
+                return@launch
+            }
+            if (place == null || wx == null) {
+                weatherCard.removeAllViews()
+                weatherCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(0xFF25578A.toInt(), 0xFF102E54.toInt())).apply { cornerRadius = cardRadius }
+                val status = LinearLayout(this@WidgetsActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    addView(ImageView(context).apply { setImageResource(R.drawable.ic_wx_partly) },
+                        LinearLayout.LayoutParams(dp(84), dp(84)))
+                    addView(tv(19f, Color.WHITE, semi, if (place == null) "Set location" else "Weather unavailable")
+                        .apply { gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) })
+                }
+                weatherCard.addView(status, FrameLayout.LayoutParams(MP, MP))
+                applyGlass(weatherCard)
+                return@launch
+            }
+            weatherResult = place.third to wx
+            renderWeather(place.third, wx)
+        }
+    }
+
+    private fun renderWeather(place: String, wx: WidgetData.WeatherDetail) {
+        weatherCard.removeAllViews()
+        weatherCard.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, wxGradient(wx.code, wx.isDay))
+            .apply { cornerRadius = cardRadius }
+        val pad = dp(25)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        fun line(size: Float, text: String) = tv(size, Color.WHITE, medium, text).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        col.addView(line(20f, place.substringBefore(",").trim().ifBlank { place }))
+        val temp = tv(62f, Color.WHITE, regular, "${wx.tempF}°").apply { letterSpacing = -0.02f }
+        col.addView(temp)
+        col.addView(View(this), LinearLayout.LayoutParams(MP, 0, 1f))
+        col.addView(ImageView(this).apply { setImageResource(wxGlyph(wx.code, wx.isDay)) },
+            LinearLayout.LayoutParams(dp(49), dp(49)))
+        col.addView(line(18f, wx.condition))
+        col.addView(line(17f, "H:${wx.hiF}°   L:${wx.loF}°"))
+        weatherCard.addView(col, FrameLayout.LayoutParams(MP, MP))
+        applyGlass(weatherCard)
     }
 
     private fun resolveWeatherPlace(): Triple<Double, Double, String>? {
@@ -426,7 +544,7 @@ class WidgetsActivity : AppCompatActivity() {
 
     private fun buildCalendar() {
         calendarCard.removeAllViews()
-        val pad = dp(26)   // equal on all four sides
+        val pad = dp(17)
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
         val cal = Calendar.getInstance()
         val monthH = dp(42)
@@ -442,10 +560,9 @@ class WidgetsActivity : AppCompatActivity() {
         val weekendCols = if (mon) setOf(5, 6) else setOf(0, 6)
         val days = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
         val weeks = Math.ceil((lead + days) / 7.0).toInt()
-        // Size each row so the header + weeks exactly fill the square → equal bottom padding, extra
+        // Size each row so the header + weeks exactly fill the card → equal bottom padding, extra
         // leading between weeks for months with fewer rows.
-        val rowsTotal = weeks + 1
-        val rowH = ((squarePx - 2 * pad - monthH) / rowsTotal).coerceAtLeast(dp(34))
+        val rowH = grid.calendarRow(weeks, pad, monthH)
 
         val grid = GridLayout(this).apply { columnCount = 7 }
         val dows = if (mon) arrayOf("M", "T", "W", "T", "F", "S", "S") else arrayOf("S", "M", "T", "W", "T", "F", "S")
@@ -458,7 +575,7 @@ class WidgetsActivity : AppCompatActivity() {
             val color = if (day == today) Color.WHITE else if (weekend) gray else Color.WHITE
             grid.addView(dayCell(day.toString(), color, day == today, false), cellLp(rowH))
         }
-        col.addView(grid)
+        col.addView(grid, LinearLayout.LayoutParams(MP, WC))
         calendarCard.addView(col)
         applyGlass(calendarCard)
     }
@@ -469,14 +586,32 @@ class WidgetsActivity : AppCompatActivity() {
     }
 
     private fun dayCell(text: String, color: Int, today: Boolean, header: Boolean): View {
-        val t = tv(if (header) 13f else 15f, color, if (header) bold else medium, text).apply { gravity = Gravity.CENTER }
-        if (!today) return t
-        val wrap = FrameLayout(this)
-        wrap.addView(View(this).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFFF383C.toInt()) }
-        }, FrameLayout.LayoutParams(dp(35), dp(35), Gravity.CENTER))
-        wrap.addView(t, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        return wrap
+        if (text.isEmpty()) return View(this)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            typeface = if (header) bold else medium
+            textSize = (if (header) 14f else 16f) * typeScale * scale
+        }
+        // Font side bearings differ between dates. Center the visible outlines, not the
+        // advance width, and use the same cell midpoint for the highlight and the label.
+        val glyphs = Path()
+        ink.getTextPath(text, 0, text.length, 0f, 0f, glyphs)
+        val bounds = RectF()
+        glyphs.computeBounds(bounds, true)
+        glyphs.offset(-bounds.centerX(), -bounds.centerY())
+        val highlight = if (today) Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = 0xFFFF383C.toInt() } else null
+        val radius = grid.todayDiameter / 2f
+        return object : View(this@WidgetsActivity) {
+            init { contentDescription = if (today) "Today, $text" else text }
+
+            override fun onDraw(canvas: Canvas) {
+                canvas.save()
+                canvas.translate(width / 2f, height / 2f)
+                if (highlight != null) canvas.drawCircle(0f, 0f, radius, highlight)
+                canvas.drawPath(glyphs, ink)
+                canvas.restore()
+            }
+        }
     }
 
     // ---------------- News (square: image behind one headline) ----------------
@@ -538,10 +673,10 @@ class WidgetsActivity : AppCompatActivity() {
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
                 intArrayOf(0xF2000000.toInt(), 0x66000000, 0x00000000))
         }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(220), Gravity.BOTTOM))
-        val pad = dp(34)
+        val pad = dp(27)
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
-        if (h.source.isNotBlank()) col.addView(tv(12f, 0xFFD0D3DA.toInt(), bold, h.source.uppercase(Locale.US)).apply { maxLines = 1 })
-        col.addView(tv(17f, Color.WHITE, bold, h.title).apply {
+        if (h.source.isNotBlank()) col.addView(tv(14f, 0xFFE3E7ED.toInt(), bold, h.source.uppercase(Locale.US)).apply { maxLines = 1 })
+        col.addView(tv(if (grid.wide) 20f else 18f, Color.WHITE, bold, h.title).apply {
             maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END; setLineSpacing(0f, 1.02f); setPadding(0, dp(5), 0, 0)
         })
         newsCard.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
@@ -581,18 +716,18 @@ class WidgetsActivity : AppCompatActivity() {
             if (last == null) placeholder(sportsCard, "Loading ${team.name}…")
             else renderGame(last.game, nfl, last.time)
         }
-        fun shade(amount: Float) = androidx.core.graphics.ColorUtils.blendARGB(team.color, 0xFF101423.toInt(), amount)
-        val bright = androidx.core.graphics.ColorUtils.calculateLuminance(team.color) > 0.22
-        sportsCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            intArrayOf(shade(if (bright) 0.46f else 0.12f), shade(0.64f))).apply { cornerRadius = cardRadius }
+        applyTeamColor(team)
         sportsJob = lifecycleScope.launch {
             val g = if (DEV_MOCK_LIVE) mockLiveGame() else withContext(Dispatchers.IO) {
                 if (nfl) Nfl.game(team.id) else WidgetData.mlbGame(team.id)
             }
-            if (flippedCard === sportsCard) return@launch
+            if (flippedCard === sportsCard || sportsCard in flipping) {
+                dirtyCards.add(sportsCard)
+                return@launch
+            }
             if (g == null) {
                 val last = SportsCache.last(nfl, team.id)
-                if (last == null) placeholder(sportsCard, "${team.name} unavailable")
+                if (last == null) { gameResult = null; placeholder(sportsCard, "${team.name} unavailable") }
                 else renderGame(last.game, nfl, last.time)
                 if (!editMode) sportsHandler.postDelayed(sportsRefresh, 60_000L)
                 return@launch
@@ -605,9 +740,19 @@ class WidgetsActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyTeamColor(team: SportsTeam) {
+        fun shade(amount: Float) = androidx.core.graphics.ColorUtils.blendARGB(team.color, 0xFF101423.toInt(), amount)
+        val bright = androidx.core.graphics.ColorUtils.calculateLuminance(team.color) > 0.22
+        sportsCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(shade(if (bright) 0.46f else 0.12f), shade(0.64f))).apply { cornerRadius = cardRadius }
+    }
+
     private fun renderGame(g: WidgetData.SportsGame, nfl: Boolean, staleAt: Long? = null) {
+        gameTeam = prefs.followedTeam
+        gameResult = g
+        staleTime = staleAt
         sportsCard.removeAllViews()
-        val pad = dp(30)
+        val pad = dp(22)
         val col = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad); gravity = Gravity.CENTER_HORIZONTAL }
         val leagueName = if (nfl) "NFL" else "MLB"
         val heading = if (staleAt == null) leagueName else {
@@ -665,7 +810,7 @@ class WidgetsActivity : AppCompatActivity() {
         val row = FrameLayout(this@WidgetsActivity)
         row.addView(teamSide(lLogo, lName, lScore, true, showScore, live && nfl && g.possession == (if (homeLeft) g.homeAbbrev else g.awayAbbrev)),
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL))
-        row.addView(center, FrameLayout.LayoutParams(dp(258), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        row.addView(center, FrameLayout.LayoutParams(dp(250), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         row.addView(teamSide(rLogo, rName, rScore, false, showScore, live && nfl && g.possession == (if (homeLeft) g.awayAbbrev else g.homeAbbrev)),
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL))
         // Sit the score cluster a touch above center (iPhone-style), last play pinned near the bottom.
@@ -731,7 +876,7 @@ class WidgetsActivity : AppCompatActivity() {
     private fun scoreText(n: Int): TextView = TextView(this).apply {
         text = n.toString(); setTextColor(Color.WHITE); includeFontPadding = false
         typeface = androidx.core.content.res.ResourcesCompat.getFont(this@WidgetsActivity, R.font.score_condensed)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, 61f * TEXT_SCALE * scale)   // match the team-logo height
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, 61f * 1.42f * scale)   // match the team-logo height
     }
 
     /** Three dots for outs: filled white as outs accumulate, else dim. */
@@ -823,6 +968,10 @@ class WidgetsActivity : AppCompatActivity() {
                 addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setDimAmount(0.45f)
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             }
+        }
+        sheetRows = scroll
+        dialog.setOnDismissListener {
+            if (activeSheet === dialog) { activeSheet = null; sheetRows = null }
         }
         activeSheet = dialog
         dialog.show()
@@ -992,8 +1141,11 @@ class WidgetsActivity : AppCompatActivity() {
 
     private fun setEditProgress(p: Float) {
         editProgress = p
-        editCapsule.layoutParams = editCapsule.layoutParams.apply { width = (pillW + (pillH - pillW) * p).toInt() }
-        editCapsule.invalidateOutline()
+        val w = (pillW + (pillH - pillW) * p).toInt()
+        if (editCapsule.layoutParams.width != w) {
+            editCapsule.layoutParams = editCapsule.layoutParams.apply { width = w }
+            editCapsule.invalidateOutline()
+        }
         editButton.alpha = (1f - 2f * p).coerceAtLeast(0f)
         blueFill.alpha = p
         checkView.alpha = (2f * p - 1f).coerceAtLeast(0f)
@@ -1020,10 +1172,9 @@ class WidgetsActivity : AppCompatActivity() {
     private fun startJiggle() {
         stopJiggle()
         editableCards.forEachIndexed { i, c ->
-            val a = android.animation.ObjectAnimator.ofFloat(c, View.ROTATION, -1.1f, 1.1f).apply {
-                duration = 130
-                repeatCount = android.animation.ValueAnimator.INFINITE
-                repeatMode = android.animation.ValueAnimator.REVERSE
+            if (c === flippedCard) return@forEachIndexed
+            val a = android.animation.ObjectAnimator.ofFloat(c, View.ROTATION, 0f, -1.1f, 0.8f, 0f).apply {
+                duration = 360
                 startDelay = (i * 21).toLong()
             }
             a.start(); cardJiggle[c] = a
@@ -1043,7 +1194,7 @@ class WidgetsActivity : AppCompatActivity() {
         flippedCard?.let { unflip(it) }
         cardJiggle[card]?.cancel(); card.rotation = 0f   // steady while its settings show
         val back = cardBacks.getOrPut(card) {
-            buildBack(card).also { card.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)); it.visibility = View.GONE; it.silenceTapSounds() }
+            buildBack(card).also { card.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)); it.visibility = View.INVISIBLE; it.silenceTapSounds() }
         }
         flip(card, back, showBack = true)
         flippedCard = card
@@ -1051,17 +1202,12 @@ class WidgetsActivity : AppCompatActivity() {
 
     private fun unflip(card: FrameLayout) {
         val back = cardBacks[card] ?: return
-        val dirty = card in dirtyCards
-        flip(card, back, showBack = false)
         if (flippedCard == card) flippedCard = null
-        if (editMode) cardJiggle[card]?.start()
-        // After the flip settles, drop the back view entirely (always rebuilt fresh on next flip) and
-        // rebuild the front if a setting changed while it was open.
-        card.postDelayed({
+        flip(card, back, showBack = false) {
             cardBacks.remove(card)?.let { card.removeView(it) }
-            if (dirty) { dirtyCards.remove(card); rebuildFront(card) }
+            if (dirtyCards.remove(card)) rebuildFront(card)
             else if (card === newsCard) resumeNews()
-        }, 320)
+        }
     }
 
     private val flipping = HashSet<FrameLayout>()
@@ -1069,19 +1215,19 @@ class WidgetsActivity : AppCompatActivity() {
     /** Two-stage 3D flip of the whole card; swap which children show at the 90° midpoint. [flipping]
      *  tracks the in-flight animation so a second flip can't start mid-way and leave the card stuck
      *  edge-on (see the guard in flipCard). */
-    private fun flip(card: FrameLayout, back: View, showBack: Boolean) {
+    private fun flip(card: FrameLayout, back: View, showBack: Boolean, finished: () -> Unit = {}) {
         flipping.add(card)
         card.cameraDistance = 9000 * resources.displayMetrics.density
         val fronts = (0 until card.childCount).map { card.getChildAt(it) }.filter { it !== back }
         card.animate().rotationY(90f).setDuration(140)
             .setInterpolator(android.view.animation.AccelerateInterpolator())
             .withEndAction {
-                fronts.forEach { it.visibility = if (showBack) View.GONE else View.VISIBLE }
-                back.visibility = if (showBack) View.VISIBLE else View.GONE
+                fronts.forEach { it.visibility = if (showBack) View.INVISIBLE else View.VISIBLE }
+                back.visibility = if (showBack) View.VISIBLE else View.INVISIBLE
                 card.rotationY = -90f
                 card.animate().rotationY(0f).setDuration(140)
                     .setInterpolator(android.view.animation.DecelerateInterpolator())
-                    .withEndAction { flipping.remove(card) }.start()
+                    .withEndAction { flipping.remove(card); finished() }.start()
             }.start()
     }
 
@@ -1138,7 +1284,7 @@ class WidgetsActivity : AppCompatActivity() {
     }
 
     private fun backPanel(title: String, build: (LinearLayout) -> Unit): View {
-        val pad = dp(26)
+        val pad = dp(20)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
@@ -1180,7 +1326,7 @@ class WidgetsActivity : AppCompatActivity() {
             val sel = selected == value
             row.addView(TextView(this).apply {
                 text = label; setTextColor(if (sel) 0xFF101114.toInt() else Color.WHITE); typeface = semi
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, 15f * scale); gravity = Gravity.CENTER; includeFontPadding = false
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, 18f * scale); gravity = Gravity.CENTER; includeFontPadding = false
                 setPadding(dp(14), dp(9), dp(14), dp(9)); isClickable = true
                 background = GradientDrawable().apply { cornerRadius = dpf(18f); setColor(if (sel) 0xFFFFFFFF.toInt() else 0x22FFFFFF) }
                 setOnClickListener { onPick(value) }
@@ -1213,8 +1359,4 @@ class WidgetsActivity : AppCompatActivity() {
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
     }
 
-    private companion object {
-        /** Reference panel width (px) the dashboard proportions were designed against. */
-        const val DESIGN_WIDTH = 800f
-    }
 }

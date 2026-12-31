@@ -1,7 +1,6 @@
 package com.adam.photoframe
 
 import android.content.Context
-import android.os.Environment
 import android.text.format.Formatter
 import java.io.File
 
@@ -23,9 +22,6 @@ object Storage {
         try { ctx.externalCacheDirs.filterNotNull().filter { it.exists() || it.mkdirs() } }
         catch (_: Throwable) { emptyList() }
 
-    private fun removable(dir: File): Boolean =
-        try { Environment.isExternalStorageRemovable(dir) } catch (_: Throwable) { false }
-
     /** The volume we keep the large image cache on: the available dir with the most free space
      *  (so a bigger SD card wins), falling back to internal cache. */
     fun cacheRoot(ctx: Context): File =
@@ -38,12 +34,8 @@ object Storage {
      *  and cleared separately. Keep this path in step with SlideshowActivity's loader directory. */
     fun photoCacheDir(ctx: Context): File = File(ctx.externalCacheDir ?: ctx.cacheDir, "photo_cache")
 
-    /** True when the volume we're caching to is a removable card / USB stick. */
-    fun usingRemovable(ctx: Context): Boolean =
-        externalDirs(ctx).maxByOrNull { it.usableSpace }?.let { removable(it) } ?: false
-
     /** Free space on the volume holding the image cache. */
-    fun freeBytes(ctx: Context): Long = try { cacheRoot(ctx).usableSpace } catch (_: Throwable) { 0L }
+    fun freeBytes(ctx: Context): Long = try { (OfflinePhotos.directory(ctx)?.parentFile ?: cacheRoot(ctx)).usableSpace } catch (_: Throwable) { 0L }
 
     /** Free space on internal storage, where thumbnails live. */
     fun internalFreeBytes(ctx: Context): Long = try { ctx.filesDir.usableSpace } catch (_: Throwable) { 0L }
@@ -62,11 +54,12 @@ object Storage {
     /** Everything Cloudy caches on the frame: local thumbnails + image disk cache + album covers. */
     fun cacheBytes(ctx: Context): Long =
         ThumbStore.sizeBytes(ctx) + dirSize(imageCacheDir(ctx)) + dirSize(photoCacheDir(ctx)) +
-            dirSize(File(ctx.cacheDir, "albumcovers"))
+            dirSize(File(ctx.cacheDir, "albumcovers")) + dirSize(OfflinePhotos.directory(ctx))
 
     /** Remove the on-device cache. Coil's disk cache is cleared through its own API (it keeps a
      *  journal), the rest by deleting the files. Photos re-download as they're next viewed. */
-    fun clearCache(ctx: Context) {
+    suspend fun clearCache(ctx: Context) {
+        OfflinePhotos.clear(ctx)
         try { ThumbStore.clear(ctx) } catch (_: Throwable) {}
         try {
             coil.Coil.imageLoader(ctx).apply { diskCache?.clear(); memoryCache?.clear() }

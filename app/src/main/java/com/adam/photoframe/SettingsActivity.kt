@@ -275,10 +275,9 @@ class SettingsActivity : AppCompatActivity() {
                     g.addView(localEt)
                 })),
             SettingsSection("Storage",
-                "Photos you\u2019ve opened are kept on the frame so they load instantly and work offline. " +
-                    "If the frame runs low on space, Cloudy stops caching and streams photos instead. An " +
-                    "installed SD card is used for the cache automatically. Rebuild re-downloads everything " +
-                    "from your albums if a photo ever shows wrong.",
+                "While the frame is playing, Cloudy saves shared album photos at the best resolution " +
+                    "available from iCloud to a writable SD card or USB drive. It keeps 300 MB free. " +
+                    "Videos stream. Without a card, the frame keeps a limited cache of recently viewed photos.",
                 listOf(Setting.Custom { g -> storageRow(g) })),
             SettingsSection("Updates",
                 "Version ${UpdateManager.currentVersion(this)}. Updates install automatically overnight; " +
@@ -702,20 +701,20 @@ class SettingsActivity : AppCompatActivity() {
         if (!::storageSub.isInitialized) return
         lifecycleScope.launch {
             val ctx = this@SettingsActivity
-            val (used, free, sd) = withContext(Dispatchers.IO) {
-                Triple(Storage.cacheBytes(ctx), Storage.freeBytes(ctx), Storage.usingRemovable(ctx))
+            val (used, free, saved) = withContext(Dispatchers.IO) {
+                Triple(Storage.cacheBytes(ctx), Storage.freeBytes(ctx), OfflinePhotos.directory(ctx)?.let { dir -> dir.listFiles()?.count { it.extension == "photo" } ?: 0 })
             }
             storageSub.text = buildString {
                 append(Storage.fmt(ctx, used)).append(" used \u00B7 ")
                 append(Storage.fmt(ctx, free)).append(" free")
-                if (sd) append(" \u00B7 SD card")
+                if (saved != null) append(" · $saved on SD/USB")
             }
         }
     }
 
     private fun confirmClearCache() {
         IosAlert.confirm(this, "Clear photo cache?",
-            "Cached photos will be removed from the frame. They\u2019ll re-download as you view them.", "Clear") {
+            "This removes cached photos from the frame and connected card. Downloads resume when the slideshow starts.", "Clear") {
             lifecycleScope.launch {
                 withContext(Dispatchers.IO) { Storage.clearCache(applicationContext) }
                 IosToast.show(this@SettingsActivity, "Photo cache cleared")

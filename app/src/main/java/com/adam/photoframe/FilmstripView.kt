@@ -51,7 +51,11 @@ class FilmstripView @JvmOverloads constructor(context: Context, attrs: Attribute
     private var onSeek: ((Int) -> Unit)? = null
     private var loader: ((index: Int, sizePx: Int, cb: (Bitmap?) -> Unit) -> Unit)? = null
 
-    private val bitmaps = HashMap<Int, Bitmap>()
+    private class Thumb(val bitmap: Bitmap) {
+        val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    }
+    private val bitmaps = android.util.LruCache<Int, Thumb>(64)
+    private var generation = 0
     private val pending = HashSet<Int>()
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -74,13 +78,14 @@ class FilmstripView @JvmOverloads constructor(context: Context, attrs: Attribute
         this.scrollPos = this.current.toFloat()
         this.loader = loader
         this.onSeek = onSeek
-        bitmaps.clear(); pending.clear()
+        generation++
+        bitmaps.evictAll(); pending.clear()
         requestLayout(); invalidate()
     }
 
     /** Drive the dial from ViewPager2.onPageScrolled. Ignored while the user is scrubbing the strip. */
     fun setPosition(page: Int, offset: Float) {
-        if (dragging) return
+        if (dragging || scrollPos == page + offset) return
         scrollPos = page + offset
         invalidate()
     }
@@ -99,6 +104,7 @@ class FilmstripView @JvmOverloads constructor(context: Context, attrs: Attribute
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
+        bitmaps.resize(max(64, ceil(w / step).toInt() * 2 + 8))
         fadeShader = LinearGradient(
             0f, 0f, w.toFloat(), 0f,
             intArrayOf(0x00FFFFFF, -0x1, -0x1, 0x00FFFFFF),
@@ -132,9 +138,9 @@ class FilmstripView @JvmOverloads constructor(context: Context, attrs: Attribute
             val x = cx + centerOf(i)
             if (x + w < -stripH || x - w > width + stripH) continue
             tmp.set(x - w / 2f, cy - stripH / 2f, x + w / 2f, cy + stripH / 2f)
-            val bmp = bitmaps[i]
-            if (bmp != null && !bmp.isRecycled) {
-                fillPaint.shader = centerCropShader(bmp, tmp)
+            val thumb = bitmaps[i]
+            if (thumb != null && !thumb.bitmap.isRecycled) {
+                fillPaint.shader = centerCropShader(thumb, tmp)
                 canvas.drawRoundRect(tmp, radius, radius, fillPaint)
                 fillPaint.shader = null
             } else {
@@ -147,8 +153,9 @@ class FilmstripView @JvmOverloads constructor(context: Context, attrs: Attribute
         canvas.restoreToCount(saved)
     }
 
-    private fun centerCropShader(bmp: Bitmap, dst: RectF): BitmapShader {
-        val sh = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    private fun centerCropShader(thumb: Thumb, dst: RectF): BitmapShader {
+        val bmp = thumb.bitmap
+        val sh = thumb.shader
         val bw = bmp.width.toFloat(); val bh = bmp.height.toFloat()
         val scale = max(dst.width() / bw, dst.height() / bh)
         shaderMatrix.reset()
@@ -163,11 +170,13 @@ class FilmstripView @JvmOverloads constructor(context: Context, attrs: Attribute
 
     private fun requestThumb(i: Int) {
         val l = loader ?: return
-        if (i in pending || bitmaps.containsKey(i)) return
+        if (i in pending) return
+        val version = generation
         pending.add(i)
         l(i, stripH.roundToInt()) { bmp ->
+            if (version != generation) return@l
             pending.remove(i)
-            if (bmp != null) { bitmaps[i] = bmp; invalidate() }
+            if (bmp != null && !bmp.isRecycled) { bitmaps.put(i, Thumb(bmp)); postInvalidateOnAnimation() }
         }
     }
 

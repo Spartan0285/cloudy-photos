@@ -75,7 +75,7 @@ object Glass {
      */
     fun apply(panel: ImageView, backdrop: Bitmap?, radiusPx: Float, tint: Float = 0.30f, light: Float = 0.13f, opacity: Float = 0.9f) {
         if (!supported || backdrop == null) { fallback(panel, radiusPx); return }
-        panel.post { applyNow(panel, backdrop, radiusPx, tint, light, opacity) }
+        panel.post { if (panel.isAttachedToWindow && !backdrop.isRecycled) applyNow(panel, backdrop, radiusPx, tint, light, opacity) }
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -83,10 +83,14 @@ object Glass {
         val vw = panel.width; val vh = panel.height
         if (vw <= 0 || vh <= 0) return
         val loc = IntArray(2); panel.getLocationOnScreen(loc)
-        val x = loc[0].coerceIn(0, (backdrop.width - 1).coerceAtLeast(0))
-        val y = loc[1].coerceIn(0, (backdrop.height - 1).coerceAtLeast(0))
-        val cw = vw.coerceAtMost(backdrop.width - x).coerceAtLeast(1)
-        val ch = vh.coerceAtMost(backdrop.height - y).coerceAtLeast(1)
+        // Dialogs and popups report screen coordinates even for a downsampled backdrop.
+        val display = panel.resources.displayMetrics
+        val sx = backdrop.width.toFloat() / display.widthPixels.coerceAtLeast(1)
+        val sy = backdrop.height.toFloat() / display.heightPixels.coerceAtLeast(1)
+        val x = (loc[0] * sx).toInt().coerceIn(0, backdrop.width - 1)
+        val y = (loc[1] * sy).toInt().coerceIn(0, backdrop.height - 1)
+        val cw = (vw * sx).toInt().coerceIn(1, backdrop.width - x)
+        val ch = (vh * sy).toInt().coerceIn(1, backdrop.height - y)
         val crop = try { Bitmap.createBitmap(backdrop, x, y, cw, ch) } catch (_: Exception) { return }
         panel.scaleType = ImageView.ScaleType.FIT_XY
         panel.background = null
@@ -103,6 +107,7 @@ object Glass {
     }
 
     private fun fallback(panel: ImageView, radiusPx: Float) {
+        if (Build.VERSION.SDK_INT >= 31) panel.setRenderEffect(null)
         panel.setImageDrawable(null)
         panel.background = GradientDrawable().apply {
             setColor(0x59101014)                 // translucent dark

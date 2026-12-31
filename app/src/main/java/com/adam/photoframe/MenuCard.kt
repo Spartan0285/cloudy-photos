@@ -117,11 +117,14 @@ object MenuCard {
     fun captureBackdrop(activity: Activity): android.graphics.Bitmap? {
         val dv = activity.window?.decorView ?: return null
         val w = dv.width; val h = dv.height
-        if (w <= 0 || h <= 0) return null
+        if (!Glass.supported || w <= 0 || h <= 0) return null
         return try {
-            val src = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-            dv.draw(android.graphics.Canvas(src))
-            BlurUtil.blurredFill(src, w, h).also { src.recycle() }   // ~8 MB source; don't wait on GC
+            // Blur works at 80 px wide. Avoid a full-resolution window copy on the UI thread.
+            val sw = minOf(160, w)
+            val sh = (h * sw / w).coerceAtLeast(1)
+            val src = android.graphics.Bitmap.createBitmap(sw, sh, android.graphics.Bitmap.Config.ARGB_8888)
+            dv.draw(android.graphics.Canvas(src).apply { scale(sw.toFloat() / w, sh.toFloat() / h) })
+            BlurUtil.blurredFill(src, w / 2, h / 2).also { src.recycle() }
         } catch (_: Exception) { null }
     }
 

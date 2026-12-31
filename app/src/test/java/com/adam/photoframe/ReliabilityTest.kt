@@ -13,6 +13,25 @@ class ReliabilityTest {
     private val shared = Photo("shared", "shared")
     private val initial = SourcePlaylist(mapOf("one" to listOf(a, shared), "two" to listOf(shared, b)))
 
+    @Test fun sharedAlbumsOwnTheFrameEvenOffline() {
+        val sources = PhotoRepository.Sources(1, 0, listOf("folder"), listOf("testAlbum"))
+        val disk = SourcePlaylist(mapOf("local:folder" to listOf(a), "album:testAlbum" to listOf(b)))
+        val restart = SourcePlaylist.decode(disk.encode())
+        val frame = restart.select(sources.selectedKeys(false), mapOf("album:testAlbum" to null))
+        assertEquals(listOf(b), frame.visible(emptySet()))
+        assertTrue(frame.visible(setOf(b.id)).isEmpty())
+        assertEquals(listOf(a, b), restart.select(sources.selectedKeys(true)).visible(emptySet()))
+        assertFalse(sources.allowDefaults(false))
+        val invalid = sources.copy(links = listOf("invalid/link"))
+        assertTrue(invalid.selectedKeys(false).isEmpty())
+        assertFalse(invalid.allowDefaults(false))
+        val removed = sources.copy(links = emptyList())
+        assertEquals(listOf(a), restart.select(removed.selectedKeys(false)).visible(emptySet()))
+        assertFalse(removed.allowDefaults(false))
+        assertTrue(removed.copy(folders = listOf("/sdcard/PhotoFrame")).allowDefaults(false))
+        assertFalse(removed.allowDefaults(true))
+    }
+
     @Test fun offlineRemovalSurvivesRestartAndKeepsSharedItems() {
         val restart = SourcePlaylist.decode(initial.encode()).select(listOf("two"))
         assertEquals(listOf(shared, b), restart.visible(emptySet()))

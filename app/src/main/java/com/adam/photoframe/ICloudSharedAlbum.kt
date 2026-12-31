@@ -38,12 +38,6 @@ object ICloudSharedAlbum {
     private const val CONTAINER = "com.apple.photos.cloud"
     private const val BUILD = "2646Build24"
     private const val PAGE = 100
-    // Cap high enough that realistic family albums are fetched in full. The query has no explicit sort
-    // direction, so a partial fetch could keep the OLDEST photos and never show recent additions; the
-    // repository sorts the fetched set newest-first, so fetching the whole album is what guarantees the
-    // newest show. (At ~50 masters/page, 2000 ≈ 40 pages; guard caps the loop.)
-    private const val MAX_PHOTOS = 2000
-
     // legacy webstream
     private const val WS_START_HOST = "p01-sharedstreams.icloud.com"
     private const val WS_ASSET_BATCH = 20
@@ -246,11 +240,13 @@ object ICloudSharedAlbum {
                 "?remapEnums=true&clientBuildNumber=$BUILD&clientMasteringNumber=$BUILD" +
                 "&sharing_url_key=${enc(key)}&publicAccessAuthToken=${enc(ctx.pubToken)}"
         )
-        val masters = ArrayList<JSONObject>()
+        // Keep only parsed fields from each page. Captions can arrive on a later page.
+        val parsed = ArrayList<Photo>()
+        var sawMaster = false
+        val markers = HashSet<String>()
         val captions = HashMap<String, String>()
         val assetToMaster = HashMap<String, String>()   // CPLAsset recordName -> CPLMaster recordName
         var marker: String? = null
-        var guard = 0
         do {
             val body = JSONObject()
                 .put("query", JSONObject().put("recordType", "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted"))
@@ -267,7 +263,10 @@ object ICloudSharedAlbum {
             for (i in 0 until records.length()) {
                 val rec = records.optJSONObject(i) ?: continue
                 when (rec.optString("recordType")) {
-                    "CPLMaster" -> masters.add(rec)
+                    "CPLMaster" -> {
+                        sawMaster = true
+                        masterToPhoto(rec)?.let { parsed.add(it) }
+                    }
                     "CPLAsset" -> {
                         val f = rec.optJSONObject("fields") ?: continue
                         val masterName = f.optJSONObject("masterRef")?.optJSONObject("value")?.optString("recordName")
@@ -281,11 +280,15 @@ object ICloudSharedAlbum {
                 }
             }
             marker = resp.optString("continuationMarker", "").ifEmpty { null }
-            guard++
-        } while (marker != null && masters.size < MAX_PHOTOS && guard < 60)
+            if (marker != null && (!markers.add(marker) || markers.size >= 256)) {
+                error("Incomplete album pagination")
+            }
+        } while (marker != null)
 
-        val photos = masters.mapNotNull { masterToPhoto(it, captions) }
-        if (strict && masters.isNotEmpty() && photos.isEmpty()) error("No usable assets")
+        val photos = parsed.map { photo ->
+            captions[photo.id.removePrefix("icloud:")]?.let { photo.copy(caption = it) } ?: photo
+        }
+        if (strict && sawMaster && photos.isEmpty()) error("No usable assets")
         if (!withActivity || photos.isEmpty()) return photos to emptyList()
 
         // Best-effort: one activity pass yields BOTH reactions (attached per photo) and the
@@ -374,7 +377,7 @@ object ICloudSharedAlbum {
         return s
     }
 
-    private fun masterToPhoto(rec: JSONObject, captions: Map<String, String>): Photo? {
+    private fun masterToPhoto(rec: JSONObject): Photo? {
         val name = rec.optString("recordName").ifEmpty { return null }
         val f = rec.optJSONObject("fields") ?: return null
 
@@ -418,7 +421,6 @@ object ICloudSharedAlbum {
             width = w,
             height = h,
             dateTaken = date,
-            caption = captions[name],
             source = "iCloud",
             isVideo = isVideo,
             videoUrl = vidUrl

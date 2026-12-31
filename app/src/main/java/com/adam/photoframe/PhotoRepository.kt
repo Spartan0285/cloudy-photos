@@ -50,15 +50,19 @@ class PhotoRepository(private val appContext: Context) {
     private val refresh = SharedRefresh<Sources, Unit>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private var playlist: SourcePlaylist? = null
     @Volatile private var generation = 0L
-    @Volatile var showingDefaults = false
-        private set
-
-    private data class Sources(val version: Long, val generation: Long, val folders: List<String>, val albums: List<String>) {
-        val keys = folders.map { "local:$it" } + albums.map { "album:$it" }
+    internal data class Sources(
+        val version: Long, val generation: Long, val folders: List<String>, val links: List<String>
+    ) {
+        // Even an unparseable saved link means the frame is no longer in demo mode.
+        val albums = links.mapNotNull { ICloudSharedAlbum.extractToken(it) }.filter { it.isNotBlank() }.distinct()
+        private val albumKeys = albums.map { "album:$it" }
+        val keys = folders.map { "local:$it" } + albumKeys
+        fun selectedKeys(library: Boolean) = if (library || links.isEmpty()) keys else albumKeys
+        fun allowDefaults(library: Boolean) = !library && links.isEmpty() &&
+            (folders.isEmpty() || folders == listOf("/sdcard/PhotoFrame"))
     }
 
-    private fun sources() = Sources(prefs.sourceVersion, generation, prefs.localFolders.distinct(),
-        prefs.icloudAlbums.mapNotNull { ICloudSharedAlbum.extractToken(it) }.distinct())
+    private fun sources() = Sources(prefs.sourceVersion, generation, prefs.localFolders.distinct(), prefs.icloudAlbums)
 
     private fun read(): SourcePlaylist = playlist ?: run {
         val cache = try {
@@ -95,9 +99,8 @@ class PhotoRepository(private val appContext: Context) {
 
     suspend fun loadCache(library: Boolean = false): List<Photo> = withContext(Dispatchers.IO) {
         writer.withLock {
-            val selected = read().select(sources().keys)
+            val selected = read().select(sources().selectedKeys(library))
             val items = selected.visible(if (library) emptySet() else prefs.hiddenPhotos)
-            if (!library) showingDefaults = false
             if (library || !prefs.shuffle) items.sortedByDescending { it.dateTaken } else items.shuffled()
         }
     }
@@ -123,9 +126,9 @@ class PhotoRepository(private val appContext: Context) {
             }
         }
         val items = loadCache(library)
-        if (items.isNotEmpty() || library) return items
-        showingDefaults = true
-        return withContext(Dispatchers.IO) { defaultPhotos() }
+        if (items.isNotEmpty() || !config.allowDefaults(library)) return items
+        val defaults = withContext(Dispatchers.IO) { defaultPhotos() }
+        return if (config == sources()) defaults else loadCache(library)
     }
 
     /** Bundled Pexels landscapes shown until the user adds their own photos/albums. */

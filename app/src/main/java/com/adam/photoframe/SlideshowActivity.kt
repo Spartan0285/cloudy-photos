@@ -437,13 +437,15 @@ class SlideshowActivity : AppCompatActivity() {
      *  Re-appliable so play/pause, which is GONE until a video plays, picks up the current scale/pivot
      *  when it appears — otherwise it shows at the open-state scale with a stale (width-0) pivot and
      *  overlaps the gear. */
+    private val chromeControls by lazy { arrayOf(b.settingsWrap, b.playPauseWrap, b.muteWrap) }
+
     private fun applyChromeScale() {
         // The wraps are laid out at the MAX (open-state) 66dp so the vector + glass rasterize at full
         // resolution; we scale DOWN to the 48dp resting size and back toward 1.0 as the tabs open.
         // Down-scaling a raster stays crisp (the old code scaled a 48dp raster UP to 66dp → blurry).
         val rest = 48f / 66f
         val s = rest + (1f - rest) * tabProgress
-        for (w in listOf(b.settingsWrap, b.playPauseWrap, b.muteWrap)) {
+        for (w in chromeControls) {
             if (w.width == 0) continue
             w.pivotX = w.width / 2f
             w.pivotY = w.height.toFloat()
@@ -1114,50 +1116,74 @@ class SlideshowActivity : AppCompatActivity() {
 
     // ---------------- Slideshow loop ----------------
 
+    private fun clearSlide() {
+        for (stage in listOf(b.stageFront, b.stageBack)) {
+            stage.animate().cancel()
+            stage.alpha = 0f
+        }
+        b.bgImage.setImageDrawable(null)
+        b.infoBox.visibility = View.GONE
+        b.playerView.visibility = View.GONE
+        player?.stop()
+        castBmpA = null
+        castBmpB = null
+        glassBackdrop = null
+        currentPhotoId = null
+        b.bottomScrim.visibility = View.GONE
+    }
+
     private fun startSlideshow() {
         slideshowJob?.cancel()
-        // Never leave the old slide or its blurred background visible after removal.
         val hidden = prefs.hiddenPhotos
         if (displayedRevision != prefs.sourceVersion || displayedHidden != hidden) {
             displayedRevision = prefs.sourceVersion
             displayedHidden = hidden
-            for (stage in listOf(b.stageFront, b.stageBack)) {
-                stage.animate().cancel()
-                stage.alpha = 0f
-            }
-            b.bgImage.setImageDrawable(null)
-            b.infoBox.visibility = View.GONE
-            b.playerView.visibility = View.GONE
-            player?.stop()
-            castBmpA = null
-            castBmpB = null
-            glassBackdrop = null
-            currentPhotoId = null
-            if (prefs.lastFrameId in hidden) prefs.lastFrameId = ""
+            clearSlide()
         }
         slideshowJob = lifecycleScope.launch {
             var list = repo.loadCache()
+            val albumsOnly = prefs.icloudAlbums.isNotEmpty()
+            val lastId = prefs.lastFrameId
+            if (lastId in hidden || (albumsOnly && list.none { it.id == lastId })) {
+                prefs.lastFrameId = ""
+            }
             val cold = list.isEmpty()
             if (cold) {
-                showHint("Loading…", null)
+                showHint(if (albumsOnly) "Loading shared albums…" else "Loading…", null)
                 b.hintAdd.visibility = View.GONE
                 list = repo.reload()
                 checkNewPhotos(list)
             }
-            if (list.isEmpty()) { showEmptyHint(); return@launch }
+            if (list.isEmpty() && !albumsOnly) { showEmptyHint(); return@launch }
             b.hintBox.visibility = View.GONE
+
+            val revision = prefs.sourceVersion
+            fun syncCard(items: List<Photo>) = launch {
+                try { OfflinePhotos.sync(applicationContext, items, revision) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { Log.w("Slideshow", "Removable storage unavailable", e) }
+            }
+            var cardJob = syncCard(list)
 
             // This child follows the slide loop's lifetime. Slow refreshes never delay a slide.
             var pendingRefresh: List<Photo>? = null
             launch {
-                if (cold) delay(15 * 60_000L)
+                val normal = 15 * 60_000L
+                var retry = 15_000L
+                if (cold) delay(if (list.isEmpty()) retry else normal)
                 while (isActive) {
                     try {
                         val fresh = repo.reload()
-                        if (fresh.isNotEmpty()) pendingRefresh = fresh
+                        if (fresh.isNotEmpty() || albumsOnly) pendingRefresh = fresh
+                        if (fresh.isNotEmpty()) {
+                            retry = 15_000L
+                            delay(normal)
+                            continue
+                        }
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { Log.w("Slideshow", "Refresh failed", e) }
-                    delay(15 * 60_000L)
+                    delay(retry)
+                    retry = (retry * 2).coerceAtMost(300_000L)
                 }
             }
             var consecutiveFails = 0
@@ -1170,6 +1196,12 @@ class SlideshowActivity : AppCompatActivity() {
                     pendingRefresh = null
                     checkNewPhotos(fresh)
                     list = fresh
+                    cardJob.cancel()
+                    cardJob = syncCard(fresh)
+                    if (list.isEmpty()) {
+                        clearSlide()
+                        prefs.lastFrameId = ""
+                    } else b.hintBox.visibility = View.GONE
                     slidesSrc = null                 // force a regroup below
                 }
                 // (Re)group the photos into slides whenever the source list or the screen orientation
@@ -1179,7 +1211,15 @@ class SlideshowActivity : AppCompatActivity() {
                     slides = buildSlides(list, portraitScreen)
                     slidesSrc = list; slidesPortrait = portraitScreen
                 }
-                if (slides.isEmpty()) { waitStep(2000); continue }
+                if (slides.isEmpty()) {
+                    if (b.hintBox.visibility != View.VISIBLE) {
+                        showHint(if (albumsOnly) "Waiting for shared album photos" else "No photos to display",
+                            "Checking again automatically")
+                        b.hintAdd.visibility = View.GONE
+                    }
+                    waitStep(2000)
+                    continue
+                }
                 val m = slides.size
                 val slide = slides[((slideIndex % m) + m) % m]   // wraps for forward and backward swipes
                 var step = 1
@@ -1255,15 +1295,17 @@ class SlideshowActivity : AppCompatActivity() {
         // A single photo that matches the screen orientation fills it (centerCrop, no bars). Only a
         // leftover unpaired off-orientation photo is letterboxed with a blurred fill behind.
         val matchSingle = !two && photoFits(items[0], portraitScreen)
-        val letterboxBlur = if (!two && !matchSingle && prefs.blurredFill)
-            withContext(Dispatchers.Default) { BlurUtil.blurredFill(first, vw / 2, vh / 2) } else null
-        val gb = withContext(Dispatchers.Default) { BlurUtil.blurredFill(first, vw, vh) }
+        // The fill and chrome use the same soft image. Upsample once on the GPU.
+        val showFill = two || matchSingle || prefs.blurredFill
+        val gb = if (showFill || Glass.supported) withContext(Dispatchers.Default) {
+            BlurUtil.blurredFill(first, vw / 2, vh / 2)
+        } else null
         // Face-aimed Ken Burns only for a single full photo with the Ken Burns transition.
         val face = if (!two && prefs.faceKenBurns && prefs.transition == 0)
             FaceFinder.center(items[0].id, first) else null
 
         withContext(Dispatchers.Main) {
-            b.bgImage.setImageBitmap(letterboxBlur ?: gb)
+            b.bgImage.setImageBitmap(if (showFill) gb else null)
             b.bgScrim.alpha = 1f
             glassBackdrop = gb
 
@@ -1620,11 +1662,17 @@ class SlideshowActivity : AppCompatActivity() {
         // the 1 GB disk cache keeps working across refreshes and offline. The size suffix keeps the
         // full slide and the small banner/2-up thumbs from colliding on one key.
         val key = "${photo.id}@${vw}x${vh}"
-        val bmp = decodeUri(photo.uri, vw, vh, key) ?: photo.fallbackUri?.let { decodeUri(it, vw, vh, key) }
+        val offline = OfflinePhotos.local(applicationContext, photo)
+        val bmp = offline?.let { decodeUri(android.net.Uri.fromFile(it).toString(), vw, vh, "card:$key") }
+            ?: decodeUri(photo.uri, vw, vh, key)
+            ?: photo.fallbackUri?.let { decodeUri(it, vw, vh, key) }
         // Save a persistent local thumbnail so the Library/Albums grids can show this photo without
         // ever re-fetching it (even if its URL token has since expired). Writes once per id.
         if (bmp != null && !photo.isVideo) ThumbStore.write(applicationContext, photo.id, bmp)
-        bmp
+        // An offline rotation can miss the size-specific disk cache. Only reuse the
+        // thumbnail of this exact, currently selected photo.
+        bmp ?: if (!photo.isVideo) android.graphics.BitmapFactory.decodeFile(
+            ThumbStore.file(applicationContext, photo.id).absolutePath) else null
     }
 
     /** Decode a single URI with one retry (transient network hiccups shouldn't drop a photo). */
@@ -1636,7 +1684,8 @@ class SlideshowActivity : AppCompatActivity() {
                     .memoryCacheKey(cacheKey).diskCacheKey(cacheKey).build()
                 val bmp = (loader.execute(req).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                 if (bmp != null) return bmp
-            } catch (e: Exception) { Log.w("Slideshow", "load failed $uri (try ${attempt + 1})", e) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { Log.w("Slideshow", "Image load failed (try ${attempt + 1})") }
             if (attempt == 0) delay(400)
         }
         return null

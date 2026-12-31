@@ -124,7 +124,7 @@ class FrameTabsView @JvmOverloads constructor(
             col.addView(TextView(context).apply {
                 text = tab.label
                 setTextColor(Color.WHITE); typeface = tfSemi
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 includeFontPadding = false
                 maxLines = 1                 // never wrap "Shared Albums" to 2 lines mid-animation
                 tag = "label"
@@ -195,9 +195,9 @@ class FrameTabsView @JvmOverloads constructor(
             val isFocus = tab == focused
             val target = fannedW[tab] ?: dp(84)
             val lp = col.layoutParams as LinearLayout.LayoutParams
-            lp.width = if (isFocus) lerpI(circleW, target, p) else lerpI(0, target, p)
-            col.layoutParams = lp
-            col.setPadding(pad, dp(3), pad, dp(3))
+            val w = if (isFocus) lerpI(circleW, target, p) else lerpI(0, target, p)
+            if (lp.width != w) { lp.width = w; col.layoutParams = lp }
+            if (col.paddingLeft != pad || col.paddingTop != dp(3)) col.setPadding(pad, dp(3), pad, dp(3))
             col.alpha = if (isFocus) 1f else p
             // Focus pill fades in only as the bar fans out, so the CONDENSED circle shows no darkening.
             // In light mode the dark pill is kept much fainter (~10%) so it doesn't look heavy on the

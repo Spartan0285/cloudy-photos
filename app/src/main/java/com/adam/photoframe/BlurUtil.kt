@@ -10,19 +10,23 @@ import androidx.core.graphics.scale
  */
 object BlurUtil {
 
+    private const val RADIUS = 24
+    private const val DIVISOR = (RADIUS + 1) * (RADIUS + 1)
+    private val division = IntArray(256 * DIVISOR) { it / DIVISOR }
+
     fun blurredFill(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
         // Downscale hard first; blur quality doesn't need resolution.
         val small = src.scale(80, (80f * src.height / src.width).toInt().coerceAtLeast(1), filter = true)
-        val blurred = stackBlur(small.copy(Bitmap.Config.ARGB_8888, true), 24)
-        if (blurred !== small) small.recycle()   // the mutable copy is what stackBlur returns
+        val blurred = stackBlur(small.copy(Bitmap.Config.ARGB_8888, true))
+        if (small !== src && blurred !== small) small.recycle()   // the mutable copy is what stackBlur returns
         // Scale up to the view; the GPU will smooth it.
         val out = blurred.scale(targetW.coerceAtLeast(1), targetH.coerceAtLeast(1), filter = true)
         if (out !== blurred) blurred.recycle()
         return out
     }
 
-    private fun stackBlur(bitmap: Bitmap, radius: Int): Bitmap {
-        if (radius < 1) return bitmap
+    private fun stackBlur(bitmap: Bitmap): Bitmap {
+        val radius = RADIUS
         val w = bitmap.width; val h = bitmap.height
         val pix = IntArray(w * h)
         bitmap.getPixels(pix, 0, w, 0, 0, w, h)
@@ -33,10 +37,7 @@ object BlurUtil {
         var rsum: Int; var gsum: Int; var bsum: Int; var x: Int; var y: Int; var i: Int
         var p: Int; var yp: Int; var yi: Int; var yw: Int
         val vmin = IntArray(maxOf(w, h))
-        var divsum = (div + 1) shr 1; divsum *= divsum
-        val dv = IntArray(256 * divsum)
-        i = 0
-        while (i < 256 * divsum) { dv[i] = i / divsum; i++ }
+        val dv = division
         yw = 0; yi = 0
         val stack = Array(div) { IntArray(3) }
         var stackpointer: Int; var stackstart: Int; var sir: IntArray
