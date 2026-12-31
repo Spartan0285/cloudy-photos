@@ -126,7 +126,9 @@ class FrameTabsView @JvmOverloads constructor(
                 setTextColor(Color.WHITE); typeface = tfSemi
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 includeFontPadding = false
-                maxLines = 1                 // never wrap "Shared Albums" to 2 lines mid-animation
+                setSingleLine(true)
+                ellipsize = null
+                gravity = Gravity.CENTER
                 tag = "label"
                 val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 lp.topMargin = dp(2); layoutParams = lp
@@ -156,7 +158,7 @@ class FrameTabsView @JvmOverloads constructor(
             bar.background = Glass.capsule(dp(44).toFloat(), true)
             bar.foreground = null
         } else {
-            bar.background = ResourcesCompat.getDrawable(resources, R.drawable.tabbar_capsule, null)
+            bar.background = Glass.stableSurface(dp(44).toFloat())
             bar.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.72f)  // pill edge glow @ 50%
         }
     }
@@ -174,6 +176,11 @@ class FrameTabsView @JvmOverloads constructor(
             label.visibility = View.VISIBLE; label.alpha = 1f
             col.setPadding(dp(16), dp(3), dp(16), dp(3))
             col.measure(wSpec, hSpec)
+            // Only the container animates. The text layout always has its full width.
+            label.layoutParams = label.layoutParams.apply {
+                width = label.measuredWidth
+                height = label.measuredHeight
+            }
             fannedW[tab] = maxOf(col.measuredWidth, dp(84))
             label.visibility = vis; label.alpha = a
         }
@@ -205,8 +212,13 @@ class FrameTabsView @JvmOverloads constructor(
             if (isFocus) col.background?.alpha = ((if (light) 90 else 255) * p).toInt()
             col.visibility = if (!isFocus && p <= 0.001f) View.GONE else View.VISIBLE
             val label = col.getChildAt(1) as TextView
-            label.alpha = p
-            label.visibility = if (isFocus && p <= 0.001f) View.GONE else View.VISIBLE
+            val room = w - 2 * pad
+            val textWidth = label.layoutParams.width.coerceAtLeast(1)
+            val reveal = (room.toFloat() / textWidth).coerceIn(0f, 1f)
+            label.scaleX = reveal
+            label.scaleY = reveal
+            label.alpha = ((p - .55f) / .45f).coerceIn(0f, 1f)
+            label.visibility = if (p <= .001f) View.GONE else View.VISIBLE
         }
         onProgress(p)
     }

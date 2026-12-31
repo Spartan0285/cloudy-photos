@@ -129,21 +129,19 @@ class SettingsActivity : AppCompatActivity() {
 
     // ---------------- iOS large-title collapse ----------------
 
-    /** A liquid-glass "Close" pill (the app's translucent-tint glass fallback, which Settings uses
-     *  since there's no photo backdrop to refract): frosted dark fill, hairline rim, white text. */
     private fun closePill() = TextView(this).apply {
-        text = "Close"; setTextColor(if (light) Color.BLACK else Color.WHITE); typeface = tfSemi
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
+        text = "Close"
+        setTextColor(LABEL)
+        typeface = tfSemi
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+        includeFontPadding = false
         gravity = Gravity.CENTER
-        setPadding(dp(18), dp(8), dp(18), dp(8))
-        minimumHeight = dp(48)
-        background = Glass.glow(dp(24).toFloat(), light)   // frosted fill + rim + sheen (theme-aware)
-        isClickable = true; isSoundEffectsEnabled = false
+        setPadding(dp(20), 0, dp(20), 0)
+        Glass.closeControl(this, light)
         setOnClickListener { save() }
     }
 
-    /** Builds the fixed compact header: translucent bar (rows show through), centered "Settings" at
-     *  row-text size, and a Close pill — all starting hidden, faded in by [onSettingsScroll]. */
+    /** The title fades in under the fixed Close control. */
     private fun buildTopHeader() {
         val h = b.topHeader
         h.setBackgroundColor(if (light) 0xCCF2F2F7.toInt() else 0xCC000000.toInt())
@@ -151,7 +149,7 @@ class SettingsActivity : AppCompatActivity() {
         // full height by gravity, and the bottom hairline sits at the true bottom edge. (Using
         // bottom padding instead would push the Gravity.BOTTOM hairline up into the padding, so the
         // visible divider would land above the pill and the pill would look jammed at the bottom.)
-        val barHeight = dp(68)               // comfortably tall; pill (36px) gets even room each side
+        val barHeight = dp(68)
         h.layoutParams = h.layoutParams.apply { height = barHeight }
         h.setPadding(0, 0, 0, 0)
         h.addView(TextView(this).apply {
@@ -159,8 +157,9 @@ class SettingsActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
             gravity = Gravity.CENTER
         }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
-        h.addView(closePill(), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT,
-            Gravity.CENTER_VERTICAL or Gravity.END).apply { marginEnd = dp(16) })
+        // Keep a single action above both titles so scrolling cannot double its outline.
+        b.root.addView(closePill(), FrameLayout.LayoutParams(WRAP_CONTENT, dp(48),
+            Gravity.TOP or Gravity.END).apply { marginEnd = dp(16); topMargin = dp(10) })
         // Hairline separator along the true bottom edge, like an iOS nav bar when scrolled.
         h.addView(View(this).apply { setBackgroundColor(if (light) 0x1A000000 else 0x24FFFFFF) },
             FrameLayout.LayoutParams(MATCH_PARENT, Math.max(1, dp(1)), Gravity.BOTTOM))
@@ -185,17 +184,17 @@ class SettingsActivity : AppCompatActivity() {
         c.clipChildren = false; c.clipToPadding = false
         b.scroll.clipChildren = false; b.scroll.clipToPadding = false
 
-        // Top bar: large title + Close (both fade out as the compact header fades in).
+        // Reserve space for the fixed Close control above the scroll view.
         settingsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), 0, dp(16), dp(6))
+            setPadding(dp(20), 0, dp(116), dp(6))
         }
         settingsBar.addView(TextView(this).apply {
             text = "Settings"; setTextColor(LABEL); typeface = tfBold
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f); letterSpacing = -0.02f
             includeFontPadding = false
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        settingsBar.addView(closePill(), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        settingsBar.minimumHeight = dp(54)
         c.addView(settingsBar)
 
         // (Albums live in the tap-to-open Gallery now, not here.)
@@ -442,49 +441,31 @@ class SettingsActivity : AppCompatActivity() {
         setTextColor(if (light) 0xFF6D6D72.toInt() else 0xFFB3B3B8.toInt()); typeface = tfDispSemi
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); letterSpacing = 0f
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
-        lp.setMargins(dp(32), dp(26), dp(32), dp(3)); layoutParams = lp
+        lp.setMargins(dp(34), dp(24), dp(34), dp(7)); layoutParams = lp
     }
 
     private fun footnote(text: String) = TextView(this).apply {
         this.text = text; setTextColor(VALUE); typeface = tfReg
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
-        lp.setMargins(dp(32), dp(7), dp(32), 0); layoutParams = lp
+        lp.setMargins(dp(34), dp(8), dp(34), 0); layoutParams = lp
     }
 
     private fun groupOf(parent: LinearLayout): LinearLayout {
         val g = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Glass.cardBg(dp(20).toFloat(), light, dp(1))
+            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(16).toFloat() }
             clipToOutline = true
-            // Soft iOS-style lift. In dark mode the black drop shadow is suppressed (it would just be
-            // a muddy halo on black); depth there comes from the rim + the fill/background contrast.
-            // Kit spec: card drop shadow is a soft, wide 0 6px 22px rgb(0 0 0 / .10) — not a heavy
-            // lift. Wide elevation for the 22px blur, low shadow opacity for the ~10% tone.
-            elevation = dp(11).toFloat()
-            if (android.os.Build.VERSION.SDK_INT >= 28) {
-                outlineSpotShadowColor = if (light) 0x26000000 else 0x00000000
-                outlineAmbientShadowColor = if (light) 0x12000000 else 0x00000000
-            }
         }
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
         lp.setMargins(dp(16), 0, dp(16), 0); g.layoutParams = lp
         parent.addView(g)
-        // A group that ends up with a single row renders as a full pill (corner radius = half
-        // its height), iOS-style; multi-row groups keep the 12dp rounded-rectangle.
-        g.post {
-            val bg = g.background
-            if (g.childCount == 1 && bg is GradientDrawable) {
-                bg.cornerRadius = g.height / 2f
-                g.invalidateOutline()
-            }
-        }
         return g
     }
 
     private fun rowBase() = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(50); setPadding(dp(16), dp(6), dp(16), dp(6))
+        minimumHeight = dp(56); setPadding(dp(18), dp(10), dp(18), dp(10))
     }
 
     private fun labelView(text: String) = TextView(this).apply {
@@ -496,7 +477,7 @@ class SettingsActivity : AppCompatActivity() {
         if (group.childCount > 0) {
             val div = View(this).apply { setBackgroundColor(DIVIDER) }
             val lp = LinearLayout.LayoutParams(MATCH_PARENT, (d * 0.5f).toInt().coerceAtLeast(1))
-            lp.setMargins(dp(16), 0, dp(16), 0); div.layoutParams = lp
+            lp.setMargins(dp(18), 0, dp(18), 0); div.layoutParams = lp
             group.addView(div)
         }
         group.addView(row)
@@ -694,6 +675,7 @@ class SettingsActivity : AppCompatActivity() {
         })
         storageSub = TextView(this).apply {
             setTextColor(VALUE); typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setLineSpacing(dp(3).toFloat(), 1f)
             includeFontPadding = false; text = "Calculating\u2026"
             val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT); lp.topMargin = dp(2); layoutParams = lp
         }
@@ -787,17 +769,15 @@ class SettingsActivity : AppCompatActivity() {
     private fun ghostButton(text: String, textColor: Int = BLUE, onClick: () -> Unit) = TextView(this).apply {
         this.text = text; setTextColor(textColor); typeface = tfReg
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-        // iOS 27: a full capsule with a LEFT-aligned label (like a grouped row's leading title),
-        // not a centered full-width slab.
-        gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
-        val h = dp(52)
-        val r = h / 2f                                    // >= half-height ⇒ pill at this height
-        setPadding(dp(20), 0, dp(20), 0)
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        minimumHeight = dp(56)
+        val r = dp(16).toFloat()
+        setPadding(dp(18), dp(10), dp(18), dp(10))
         background = GradientDrawable().apply { setColor(GROUP); cornerRadius = r }
         val mask = GradientDrawable().apply { setColor(android.graphics.Color.WHITE); cornerRadius = r }
         foreground = android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(if (light) 0x14000000 else 0x22FFFFFF), null, mask)
-        val lp = LinearLayout.LayoutParams(MATCH_PARENT, h)
+        val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
         lp.setMargins(dp(16), dp(14), dp(16), 0); layoutParams = lp
         isClickable = true; isFocusable = true
         setOnClickListener { onClick() }
@@ -951,7 +931,17 @@ class SettingsActivity : AppCompatActivity() {
         idleJob = lifecycleScope.launch { kotlinx.coroutines.delay(30_000); save() }
     }
     override fun onUserInteraction() { super.onUserInteraction(); resetIdle() }
-    override fun onResume() { super.onResume(); resetIdle(); refreshUpdateRow() }
+    override fun onResume() {
+        super.onResume()
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        resetIdle()
+        refreshUpdateRow()
+    }
     override fun onPause() { super.onPause(); idleJob?.cancel() }
 
     private fun save() {

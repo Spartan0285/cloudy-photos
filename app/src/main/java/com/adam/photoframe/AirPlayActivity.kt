@@ -155,11 +155,11 @@ class AirPlayActivity : AppCompatActivity() {
     }
 
     private fun closePill() = TextView(this).apply {
-        text = "Close"; setTextColor(Color.WHITE); typeface = tfSemi
+        text = "Close"; setTextColor(Theme.label(light)); typeface = tfSemi
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
         gravity = Gravity.CENTER
         setPadding(dp(18), dp(8), dp(18), dp(8))
-        background = Glass.glow(dp(19).toFloat())
+        Glass.closeControl(this, light)
         isClickable = true; isSoundEffectsEnabled = false
         setOnClickListener { finish() }
     }

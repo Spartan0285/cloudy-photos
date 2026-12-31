@@ -31,18 +31,27 @@ Browse screens (Library, Albums, Settings) follow the light/dark toggle: pass `l
 `glassCircle` / `glassPill` and set `GlassToolbar.light`, and tint glyphs with `Theme.icon(light)`.
 The full-screen **viewers stay dark always** — pass `light = false` (the default).
 
-## The one exception: the Frame tab
+## Frame controls and menus
 
-The Frame tab's top-right toolbar is **not** a `GlassToolbar`. It uses **live AGSL refraction**
-(`Glass.apply(view, glassBackdrop, radius)` re-refracts the moving slideshow every frame) plus the
-tab-fan scaling (`applyChromeScale`). Its dropdowns use `openMorph`/`showChoiceMorph`, which are the
-live-refracting sibling of `MenuCard`. This is deliberate: only the Frame sits over a moving backdrop.
-It stays bespoke in `SlideshowActivity`, and it is the behavior the other pieces were built to match.
+The Frame uses a fixed neutral gradient and a thin edge highlight. Apply
+`Glass.stableSurface` to the control container once. Sampling the current photo
+or animating the fill opacity at slide boundaries causes a visible color shift.
+Keep the toolbar unified and preserve its existing morph into each card.
 
-The menu **rows and heading are shared**, though: `MenuCard.row()` and `MenuCard.titleView()` are the
-one definition of a check-row and title, used by both `MenuCard.show()` (static glass) and the Frame's
-`choiceRow` / choice title (live glass). So the two card looks can't drift; only the glass backing and
-the scale/dismiss engine differ.
+Use `MenuCard.titleView` for the 15 sp heading with an 18 dp leading inset.
+`MenuCard.row` reserves a checkmark column and starts the 19 sp choices at
+48 dp. Run footer separators across the full card. In short landscape layouts,
+keep the heading and footer pinned while the choices scroll.
+
+The tab bar measures each single-line label at its expanded width. Animate the
+column width and reveal the label without reflowing its text.
+
+## Settings surfaces
+
+Use flat grouped backgrounds with 16 dp corners. Standard rows have a 56 dp
+minimum height, 18 dp horizontal padding and 10 dp vertical padding. Allow
+multi-line rows to grow. Keep one fixed 48 dp Close control above the scrolling
+content while the large and compact titles crossfade.
 
 ## Settings-as-data
 
@@ -53,12 +62,3 @@ is a new entry in `buildSections()`** — no new view code. Common rows persist 
 `set` lambda the moment they change (iOS-style); only the two free-text fields (weather location,
 local folders) defer to `save()` on Close/idle. `Custom` is the escape hatch for composite/async rows
 (text fields, Storage, Updates, AirPlay).
-
-## Deferred (next steps)
-
-1. **Full morph-engine merge** — the row/title are already shared (above). The remaining step is to give
-   `MenuCard` an optional live-glass backing so `openMorph` / `showChoiceMorph` collapse into it entirely
-   and the Frame's dropdowns, brightness and Wi-Fi all route through one engine. Deferred as higher-risk:
-   the Frame can't be screenshotted, and its live-refraction lifecycle is deeply coupled.
-2. **Live mode for `GlassToolbar`** — an opt-in `applyLiveGlass(backdrop, radius)` so the Frame's
-   toolbar can adopt the component too.

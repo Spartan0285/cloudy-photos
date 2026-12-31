@@ -65,8 +65,6 @@ class SlideshowActivity : AppCompatActivity() {
 
     private var barHideJob: Job? = null
     private var morphHost: FrameLayout? = null   // the open Wi-Fi picker (morphed from the toolbar)
-    private var morphGlass: ImageView? = null       // open morph card's glass layer, refreshed each slide
-    private var morphRadius = 0f                     // open morph card's corner radius (pill for brightness)
     private var clockJob: Job? = null
     private var clockHideJob: Job? = null
     private var weatherJob: Job? = null
@@ -163,7 +161,6 @@ class SlideshowActivity : AppCompatActivity() {
         "1 minute", "2 minutes", "5 minutes", "10 minutes", "30 minutes", "1 hour")
     private val transitionNames = listOf("Ken Burns", "Crossfade", "Dissolve", "Slide", "None")
     private var topBarUp = false
-    private var glassBackdrop: android.graphics.Bitmap? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private var clockRevealed = false
@@ -202,6 +199,11 @@ class SlideshowActivity : AppCompatActivity() {
         // Swipes are fed through the Activity's dispatchTouchEvent (below), not a root OnTouchListener,
         // so the gesture detector sees every touch even when the PlayerView (video) is on top and would
         // otherwise consume the swipe before it reached the root.
+        // Install once. Re-sampling a photo and fading the controls on every slide
+        // made the toolbar pulse even when the user had selected no transition.
+        for (layer in listOf(b.settingsWrap, b.playPauseWrap, b.muteWrap, b.quickWrap)) {
+            layer.background = Glass.stableSurface(dp(33).toFloat())
+        }
         b.btnSettings.setOnClickListener { openSettings() }
         // Same glass edge glow as the widget cards, at 50%, on the round chrome buttons.
         b.settingsWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
@@ -437,7 +439,6 @@ class SlideshowActivity : AppCompatActivity() {
             b.chrome.animate().alpha(1f).setDuration(220).start()
         }
         updatePlayPauseChrome()
-        applyChromeGlass()
         b.wifiSignal.refresh()   // current signal each time the chrome appears
         barHideJob?.cancel()
         barHideJob = lifecycleScope.launch { delay(45_000); hideTopBar() }
@@ -519,7 +520,6 @@ class SlideshowActivity : AppCompatActivity() {
         b.chrome.alpha = 1f
         b.chrome.visibility = View.VISIBLE
         b.frameTabs.setExpandedInstant(FrameTabsView.Tab.FRAME)   // arrive fanned, focused on Frame
-        applyChromeGlass()
         barHideJob?.cancel()
         // Hold the open bar briefly, then collapse (≈300ms), then fade the whole chrome away.
         b.frameTabs.postDelayed({
@@ -528,59 +528,12 @@ class SlideshowActivity : AppCompatActivity() {
         }, 300)
     }
 
-    /** Refract the blurred backdrop through the three chrome pills (Apple liquid glass). When [fade]
-     *  (a slide swap while the chrome is up), the refraction dissolves to the new photo rather than
-     *  snapping, so the fills don't jump with each slide. */
-    private fun applyChromeGlass(fade: Boolean = false) {
-        // Each chrome button is laid out at the 66dp open-state size (then scaled down to rest), so a
-        // full-circle glass uses a half-size radius of 33dp. applyChromeScale() shrinks it to the 48dp
-        // resting circle (radius 24 visual) without softening — the glass is rendered at 66dp and scaled down.
-        Glass.apply(b.settingsGlass, glassBackdrop, dp(33).toFloat())
-        if (b.playPauseWrap.visibility == View.VISIBLE) Glass.apply(b.playPauseGlass, glassBackdrop, dp(33).toFloat())
-        if (b.muteWrap.visibility == View.VISIBLE) Glass.apply(b.muteGlass, glassBackdrop, dp(33).toFloat())
-        // The pills are wrap_content, so a match_parent glass layer measures to 0 there:
-        // size each glass layer to its content and use a half-height radius for a TRUE pill.
-        glassOverContent(b.quickGlass, b.quickBar)
-        // An open morph card (Wi-Fi picker, dropdown, brightness) re-refracts with the moving slides.
-        morphGlass?.let { Glass.apply(it, glassBackdrop, morphRadius); if (fade) dissolveGlass(it) }
-        // The tab bar is now the self-contained FrameTabsView with its own capsule background.
-        if (fade) dissolveGlass(b.settingsGlass, b.playPauseGlass, b.muteGlass, b.quickGlass)
-    }
-
-    /** Soft dissolve for the glass layers when the backdrop changes: drop to partial opacity and ease
-     *  back to full, timed to the slide crossfade so the refraction changes gently, not in a jump. */
-    private fun dissolveGlass(vararg layers: android.widget.ImageView) {
-        for (g in layers) {
-            if (g.visibility != View.VISIBLE) continue
-            g.animate().cancel()
-            g.alpha = 0.3f
-            g.animate().alpha(1f).setDuration(520).start()
-        }
-    }
-
-    private fun glassOverContent(glass: android.widget.ImageView, content: View) {
-        content.post {
-            val w = content.width; val h = content.height
-            if (w > 0 && h > 0) {
-                val lp = glass.layoutParams
-                if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; glass.layoutParams = lp }
-            }
-            Glass.apply(glass, glassBackdrop, h / 2f)   // half-height = capsule ends
-        }
-    }
-
-    /** Generic toolbar->glass-card morph shared by the Wi-Fi picker, dropdowns and brightness.
-     *  [build] (given the card's glass layer, so async fills can re-refract it) returns the card
-     *  content. The card is pinned to the toolbar's top-right corner and grown from the toolbar's
-     *  footprint while the bar fades out; tapping outside reverses the morph. */
-    private fun openMorph(cardW: Int, radiusPx: Int = dp(22), build: (ImageView) -> View) {
+    /** Anchor the card to the toolbar. Its material stays constant as the media advances. */
+    private fun openMorph(cardW: Int, radiusPx: Int = dp(22), build: () -> View) {
         if (morphHost != null) return
         barHideJob?.cancel()
-        morphRadius = radiusPx.toFloat()
-        val glass = ImageView(this)
-        val content = build(glass)
-        // Programmatic card bg so the corner radius can match the content (a true pill for brightness).
-        val bg = Glass.cardBg(radiusPx.toFloat(), false, dp(1))   // canonical frosted card (Theme spec)
+        val content = build()
+        val bg = Glass.stableSurface(radiusPx.toFloat())
         val card = FrameLayout(this).apply {
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -588,8 +541,6 @@ class SlideshowActivity : AppCompatActivity() {
                     o.setRoundRect(0, 0, v.width, v.height, radiusPx.toFloat())
             }
             elevation = dp(16).toFloat()
-            addView(glass, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(content, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             background = bg
@@ -605,9 +556,7 @@ class SlideshowActivity : AppCompatActivity() {
         b.chrome.addView(host, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         morphHost = host
-        morphGlass = glass
         card.post {
-            Glass.apply(glass, glassBackdrop, morphRadius)
             val tbW = b.quickWrap.width.coerceAtLeast(1)
             val tbH = b.quickWrap.height.coerceAtLeast(1)
             card.pivotX = card.width.toFloat(); card.pivotY = 0f
@@ -654,9 +603,7 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
-    /** One choice row — the shared MenuCard row, so the Frame's live-glass morph and the browse-screen
-     *  dropdowns use one definition and can never drift. (The Frame keeps its own live glass + scale +
-     *  dismiss engine; only the row/title DNA is shared.) */
+    /** Share the check and label columns with viewer menus. */
     private fun choiceRow(label: String, checked: Boolean, onTap: () -> Unit): View =
         MenuCard.row(this, label, checked, onTap = onTap)   // Frame stays dark (light defaults false)
 
@@ -664,8 +611,7 @@ class SlideshowActivity : AppCompatActivity() {
      *  to the label column, opening Settings scrolled to the Slideshow section. */
     private fun addSlideshowSettingsRow(list: android.widget.LinearLayout) {
         list.addView(View(this).apply { setBackgroundColor(0x1AFFFFFF) },
-            android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))).apply {
-                marginStart = dp(48) })
+            android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))))
         list.addView(android.widget.TextView(this).apply {
             text = "Slideshow Settings\u2026"; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f); includeFontPadding = false
@@ -711,12 +657,7 @@ class SlideshowActivity : AppCompatActivity() {
         if (morphHost != null) return
         val list = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
         openMorph(dp(300)) {
-            val title = android.widget.TextView(this).apply {
-                text = "Wi\u2011Fi"; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f)
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
-                setPadding(dp(48), dp(14), dp(18), dp(6))
-            }
+            val title = MenuCard.titleView(this, "Wi\u2011Fi")
             val scroll = android.widget.ScrollView(this).apply {
                 isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
                 addView(list, FrameLayout.LayoutParams(
@@ -732,7 +673,7 @@ class SlideshowActivity : AppCompatActivity() {
                 list.addView(wifiStatusRow("Scanning\u2026"))
             }
         }
-        val host = morphHost; val glass = morphGlass
+        val host = morphHost
         wifiJob?.cancel()
         wifiJob = lifecycleScope.launch {
             val rooted = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { WifiController.available() }
@@ -740,24 +681,22 @@ class SlideshowActivity : AppCompatActivity() {
             val nets = withContext(Dispatchers.IO) { WifiController.scan() }
             val current = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { WifiController.currentSsid() }
             if (morphHost !== host) return@launch   // closed meanwhile
-            fillWifiList(list, nets, current, glass!!)
+            fillWifiList(list, nets, current)
         }
     }
 
     private fun fillWifiList(list: android.widget.LinearLayout, nets: List<WifiController.Net>,
-                             current: String?, glass: ImageView) {
+                             current: String?) {
         list.removeAllViews()
         if (nets.isEmpty()) list.addView(wifiStatusRow("No networks found"))
-        else for (net in nets) list.addView(wifiRow(net, net.ssid == current, list, glass))
-        glass.post { Glass.apply(glass, glassBackdrop, morphRadius) }
+        else for (net in nets) list.addView(wifiRow(net, net.ssid == current, list))
     }
 
     /** Footer: a hairline divider then "Wi\u2011Fi Settings\u2026", which opens Android's full Wi-Fi
      *  settings (the floating return-to-frame button brings them back). */
     private fun addWifiSettingsRow(list: android.widget.LinearLayout) {
         list.addView(View(this).apply { setBackgroundColor(0x1AFFFFFF) },
-            android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))).apply {
-                marginStart = dp(48) })
+            android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))))
         list.addView(android.widget.TextView(this).apply {
             text = "Wi\u2011Fi Settings\u2026"; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f); includeFontPadding = false
@@ -791,7 +730,7 @@ class SlideshowActivity : AppCompatActivity() {
 
     /** One network row: [check slot] [signal glyph + lock] [SSID]. */
     private fun wifiRow(net: WifiController.Net, connected: Boolean,
-                        list: android.widget.LinearLayout, glass: ImageView): View {
+                        list: android.widget.LinearLayout): View {
         val row = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -813,14 +752,14 @@ class SlideshowActivity : AppCompatActivity() {
         }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
         row.setOnClickListener {
             if (connected) return@setOnClickListener
-            if (net.secured) wifiPasswordPrompt(net.ssid) { pw -> wifiConnect(net, pw, list, glass) }
-            else wifiConnect(net, "", list, glass)
+            if (net.secured) wifiPasswordPrompt(net.ssid) { pw -> wifiConnect(net, pw, list) }
+            else wifiConnect(net, "", list)
         }
         return row
     }
 
     private fun wifiConnect(net: WifiController.Net, password: String,
-                            list: android.widget.LinearLayout, glass: ImageView) {
+                            list: android.widget.LinearLayout) {
         list.removeAllViews()
         list.addView(wifiStatusRow("Connecting to \u201C${net.ssid}\u201D\u2026"))
         wifiJob?.cancel()
@@ -834,7 +773,7 @@ class SlideshowActivity : AppCompatActivity() {
                 if (morphHost == null) return@launch
                 list.removeAllViews()
                 list.addView(wifiStatusRow("Couldn\u2019t join \u201C${net.ssid}\u201D"))
-                for (n in nets) list.addView(wifiRow(n, n.ssid == cur, list, glass))
+                for (n in nets) list.addView(wifiRow(n, n.ssid == cur, list))
             }
         }
     }
@@ -923,7 +862,6 @@ class SlideshowActivity : AppCompatActivity() {
         wifiJob?.cancel()
         wifiJob = null
         morphHost = null
-        morphGlass = null
         cast.stopDiscovery()   // discovery runs only while a card (AirPlay) is open
         val card = host.getChildAt(1)
         b.quickWrap.animate().alpha(1f).setDuration(180).start()
@@ -945,12 +883,7 @@ class SlideshowActivity : AppCompatActivity() {
         if (morphHost != null) return
         val list = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
         openMorph(dp(300)) {
-            val title = android.widget.TextView(this).apply {
-                text = "AirPlay"; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f)
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
-                setPadding(dp(48), dp(14), dp(18), dp(6))
-            }
+            val title = MenuCard.titleView(this, "AirPlay")
             val scroll = android.widget.ScrollView(this).apply {
                 isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
                 addView(list, FrameLayout.LayoutParams(
@@ -966,7 +899,7 @@ class SlideshowActivity : AppCompatActivity() {
             }
         }
         val host = morphHost
-        cast.startDiscovery { if (morphHost === host) renderApList(list, morphGlass) }
+        cast.startDiscovery { if (morphHost === host) renderApList(list) }
     }
 
     private fun apStatusRow(text: String) = android.widget.TextView(this).apply {
@@ -975,16 +908,15 @@ class SlideshowActivity : AppCompatActivity() {
         setPadding(dp(18), dp(14), dp(18), dp(14)); isSoundEffectsEnabled = false
     }
 
-    private fun renderApList(list: android.widget.LinearLayout, glass: ImageView?) {
+    private fun renderApList(list: android.widget.LinearLayout) {
         list.removeAllViews()
         if (cast.devices.isEmpty()) list.addView(apStatusRow("Searching for receivers\u2026"))
-        else for (device in cast.devices.values) list.addView(apRow(device, list, glass))
-        glass?.post { Glass.apply(glass, glassBackdrop, morphRadius) }
+        else for (device in cast.devices.values) list.addView(apRow(device, list))
     }
 
     /** One receiver row: [check/spinner] [AirPlay glyph] [name]. Tap to connect (pairing if needed);
      *  tap the one you're casting to to stop. No separate Start/Stop footer. */
-    private fun apRow(device: AirPlayDevice, list: android.widget.LinearLayout, glass: ImageView?): View {
+    private fun apRow(device: AirPlayDevice, list: android.widget.LinearLayout): View {
         val castingThis = cast.casting && cast.castingName == device.name
         val connectingThis = cast.connecting == device.name
         val row = android.widget.LinearLayout(this).apply {
@@ -1018,13 +950,13 @@ class SlideshowActivity : AppCompatActivity() {
         row.setOnClickListener {
             if (!device.isResolved || cast.connecting != null) return@setOnClickListener
             if (cast.casting && cast.castingName == device.name) {
-                cast.stop(); renderApList(list, glass)
+                cast.stop(); renderApList(list)
             } else {
                 lifecycleScope.launch {
                     val jpeg = currentCastJpeg()
                     if (!row.isAttachedToWindow || cast.connecting != null) return@launch
                     cast.connect(device, jpeg, prefs.slideSeconds,
-                    onState = { renderApList(list, glass) },
+                    onState = { renderApList(list) },
                     onConnected = { cast.sendPhoto(castBmpA, castBmpB); dismissMorph() },   // start on the live slide
                     onFailed = { toast(it) })
                 }
@@ -1080,7 +1012,7 @@ class SlideshowActivity : AppCompatActivity() {
                 o.setRoundRect(0, 0, view.width, view.height, r.toFloat())
         }
     }
-    private fun openAddAlbum() { barHideJob?.cancel(); AddAlbumSheet.show(this, prefs, glassBackdrop) { reloadSoon() } }
+    private fun openAddAlbum() { barHideJob?.cancel(); AddAlbumSheet.show(this, prefs, null) { reloadSoon() } }
     private fun openSettings() {
         val gear = b.settingsWrap
         val options = android.app.ActivityOptions.makeClipRevealAnimation(gear, 0, 0, gear.width, gear.height)
@@ -1160,7 +1092,6 @@ class SlideshowActivity : AppCompatActivity() {
         player?.stop()
         castBmpA = null
         castBmpB = null
-        glassBackdrop = null
         currentPhotoId = null
         b.bottomScrim.visibility = View.GONE
     }
@@ -1354,7 +1285,7 @@ class SlideshowActivity : AppCompatActivity() {
         val matchSingle = !two && photoFits(items[0], portraitScreen)
         // The fill and chrome use the same soft image. Upsample once on the GPU.
         val showFill = !two && !matchSingle && prefs.blurredFill
-        val gb = if (showFill || (topBarUp && Glass.supported)) withContext(Dispatchers.Default) {
+        val gb = if (showFill) withContext(Dispatchers.Default) {
             BlurUtil.blurredFill(first, vw / 2, vh / 2)
         } else null
         // Face-aimed Ken Burns only for a single full photo with the Ken Burns transition.
@@ -1366,7 +1297,6 @@ class SlideshowActivity : AppCompatActivity() {
             if (fromClip) curtain(1f)
             b.bgImage.setImageBitmap(if (showFill) gb else null)
             b.bgScrim.alpha = 1f
-            glassBackdrop = gb ?: first
 
             val targetStage = if (showingFront) b.stageBack else b.stageFront
             val outgoingStage = if (showingFront) b.stageFront else b.stageBack
@@ -1403,7 +1333,6 @@ class SlideshowActivity : AppCompatActivity() {
                 cast.setOverlay(false)                           // cast ended elsewhere → drop the cover
             }
             startActivityOverlay(items)
-            if (topBarUp) applyChromeGlass(fade = true)
         }
         return true
     }
@@ -1568,7 +1497,6 @@ class SlideshowActivity : AppCompatActivity() {
             b.bgImage.setImageBitmap(blur)
             b.playerView.alpha = 1f
             b.hintBox.visibility = View.GONE
-            glassBackdrop = blur
             castBmpA = poster
             castBmpB = null
             applyInfo(photo)
@@ -1577,7 +1505,7 @@ class SlideshowActivity : AppCompatActivity() {
             curtain(0f)
             if (p.playbackState == Player.STATE_IDLE) return false
             p.play()
-            if (topBarUp) { updatePlayPauseChrome(); applyChromeGlass(fade = true) }
+            if (topBarUp) updatePlayPauseChrome()
         }
         // While casting, pump the player's decoded frames into the live canvas so the clip plays on
         // the TV too (one continuous stream, no re-handshake). ~11fps, aspect-preserved, capped at 720.

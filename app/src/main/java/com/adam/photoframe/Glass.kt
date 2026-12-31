@@ -219,6 +219,24 @@ object Glass {
      * bright [GlassEdgeDrawable] glow is dropped — matching how the round icon buttons theme. Use this
      * for every glass TEXT button so the shape/fill/glow never drift apart again.
      */
+    /** Neutral material for controls over moving media. Only the edge catches light. */
+    fun stableSurface(radius: Float, light: Boolean = false): Drawable = GradientDrawable().apply {
+        cornerRadius = radius
+        colors = if (light) intArrayOf(0xffffffff.toInt(), 0xfff4f5f8.toInt())
+            else intArrayOf(0xff393b40.toInt(), 0xff292b30.toInt())
+        setStroke(1, if (light) 0x19000000 else 0x38ffffff)
+    }
+
+    fun closeControl(view: android.view.View, light: Boolean) {
+        val d = view.resources.displayMetrics.density
+        view.minimumHeight = (48 * d).toInt()
+        val material = stableSurface(32 * d, light)
+        view.background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(if (light) 0x15000000 else 0x22ffffff), material, null)
+        view.foreground = GlassEdgeDrawable(d, -1f, if (light) .9f else .45f)
+        view.elevation = d * 3
+    }
+
     fun glassPill(view: android.view.View, light: Boolean) {
         view.background = pill(light)
         view.foreground = if (light) null

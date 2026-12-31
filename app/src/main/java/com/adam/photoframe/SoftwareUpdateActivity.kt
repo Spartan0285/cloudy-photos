@@ -167,7 +167,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
     private fun showUpdateCard(upd: UpdateChecker.Update) {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Glass.cardBg(dp(24).toFloat(), light, 1)
+            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(20).toFloat() }
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
@@ -272,7 +272,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
     private fun showStatus(text: String, retry: Boolean = false) {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Glass.cardBg(dp(24).toFloat(), light, 1)
+            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(20).toFloat() }
             setPadding(dp(18), dp(18), dp(18), dp(16))
         }
         val head = rowBase().apply { setPadding(0, 0, 0, 0) }
@@ -343,7 +343,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
 
     private fun rowBase() = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(50); setPadding(dp(16), dp(6), dp(16), dp(6))
+        minimumHeight = dp(56); setPadding(dp(18), dp(10), dp(18), dp(10))
     }
 
     private fun labelView(text: String) = TextView(this).apply {

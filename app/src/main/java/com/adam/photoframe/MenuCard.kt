@@ -106,7 +106,7 @@ object MenuCard {
         return TextView(ctx).apply {
             this.text = text; setTextColor(Theme.label(light)); semi?.let { typeface = it }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(dp(48), dp(14), dp(18), dp(5))
+            setPadding(dp(18), dp(14), dp(18), dp(5))
         }
     }
 

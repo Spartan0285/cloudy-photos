@@ -268,12 +268,6 @@
             android:layout_marginTop="22dp"
             android:layout_marginEnd="24dp">
 
-            <ImageView
-                android:id="@+id/quickGlass"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="@null" />
-
             <LinearLayout
                 android:id="@+id/quickBar"
                 android:layout_width="wrap_content"
@@ -349,12 +343,6 @@
             android:visibility="gone">
 
             <ImageView
-                android:id="@+id/playPauseGlass"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="@null" />
-
-            <ImageView
                 android:id="@+id/btnPlayPause"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
@@ -375,12 +363,6 @@
             android:visibility="gone">
 
             <ImageView
-                android:id="@+id/muteGlass"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="@null" />
-
-            <ImageView
                 android:id="@+id/btnMute"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
@@ -397,12 +379,6 @@
             android:layout_gravity="bottom|end"
             android:layout_marginEnd="15dp"
             android:layout_marginBottom="26dp">
-
-            <ImageView
-                android:id="@+id/settingsGlass"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="@null" />
 
             <ImageView
                 android:id="@+id/btnSettings"
