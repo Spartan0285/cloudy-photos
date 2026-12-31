@@ -73,40 +73,35 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
     fun connect(device: AirPlayDevice, firstJpeg: ByteArray?, slideSeconds: Int,
                 onState: () -> Unit, onConnected: () -> Unit, onFailed: (String) -> Unit,
                 showOverlay: Boolean = true) {
-        this.showOverlay = showOverlay
+        if (connecting != null) return
         val id = device.txt["deviceid"] ?: device.name
-        if (AirPlayStore.pairing(act, id) == null) beginPairing(device, id, slideSeconds, onState, onConnected, onFailed)
-        else startCast(device, firstJpeg, slideSeconds, onState, onConnected) {
-            beginPairing(device, id, slideSeconds, onState, onConnected, onFailed)   // stale creds → re-pair
-        }
+        connecting = device.name
+        onState()
+        startWithPairing(firstJpeg,
+            start = { image, done -> caster.start(device, image, slideSeconds, done) },
+            pair = { resume -> beginPairing(device, id, resume, onState, onFailed) },
+            finish = { result ->
+                connecting = null
+                onState()
+                when (result) {
+                    AirPlay2Caster.Result.OK -> {
+                        if (showOverlay) setOverlay(true, device.name)
+                        onConnected()
+                    }
+                    AirPlay2Caster.Result.NEEDS_PAIRING -> onFailed("Pairing could not be verified. Please reconnect.")
+                    AirPlay2Caster.Result.UNREACHABLE -> onFailed("Couldn’t reach ${device.name}. Check Wi-Fi and try again.")
+                    AirPlay2Caster.Result.NO_IMAGE -> onFailed("Wait for a photo to load, then try AirPlay again.")
+                    AirPlay2Caster.Result.ENCODER -> onFailed("This frame couldn’t prepare the video stream.")
+                    AirPlay2Caster.Result.NO_PLAYBACK -> onFailed("TV connected but didn’t load video. Check that both devices share Wi-Fi.")
+                    AirPlay2Caster.Result.FAILED -> onFailed("AirPlay setup with ${device.name} failed. Please reconnect.")
+                }
+            })
     }
-
-    private var showOverlay = true   // slideshow shows the dark cover; the Library viewer casts in place
 
     fun stop() { caster.stop(); setOverlay(false) }
 
-    private fun startCast(device: AirPlayDevice, firstJpeg: ByteArray?, slideSeconds: Int,
-                          onState: () -> Unit, onConnected: () -> Unit, onNeedsPairing: () -> Unit) {
-        connecting = device.name; onState()
-        caster.start(device, firstJpeg, slideSeconds) { result ->
-            connecting = null
-            when (result) {
-                AirPlay2Caster.Result.OK -> { if (showOverlay) setOverlay(true, device.name); onState(); onConnected() }
-                AirPlay2Caster.Result.NEEDS_PAIRING -> onNeedsPairing()
-                AirPlay2Caster.Result.UNREACHABLE -> {
-                    onState(); onFailedMsg("Couldn\u2019t reach ${device.name} \u2014 make sure it\u2019s awake on this Wi\u2011Fi") }
-                AirPlay2Caster.Result.FAILED -> { onState(); onFailedMsg("${device.name} didn\u2019t accept the stream \u2014 see logcat") }
-            }
-        }
-    }
-
-    // onFailed is captured per-connect; stash it so startCast's result branch can reach it.
-    private var onFailedMsg: (String) -> Unit = {}
-
-    private fun beginPairing(device: AirPlayDevice, id: String, slideSeconds: Int,
-                             onState: () -> Unit, onConnected: () -> Unit, onFailed: (String) -> Unit) {
-        onFailedMsg = onFailed
-        connecting = device.name; onState()
+    private fun beginPairing(device: AirPlayDevice, id: String, resumeCast: () -> Unit,
+                             onState: () -> Unit, onFailed: (String) -> Unit) {
         act.lifecycleScope.launch {
             val link = AirPlay2Link(device.host ?: "", device.port)
             val started = withContext(Dispatchers.IO) {
@@ -117,12 +112,12 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
                 withContext(Dispatchers.IO) { try { link.close() } catch (_: Exception) {} }
                 connecting = null; onState(); onFailed("Couldn\u2019t reach ${device.name}"); return@launch
             }
-            promptPin(device, id, link, slideSeconds, onState, onConnected, onFailed)
+            promptPin(device, id, link, resumeCast, onState, onFailed)
         }
     }
 
-    private fun promptPin(device: AirPlayDevice, id: String, link: AirPlay2Link, slideSeconds: Int,
-                          onState: () -> Unit, onConnected: () -> Unit, onFailed: (String) -> Unit) {
+    private fun promptPin(device: AirPlayDevice, id: String, link: AirPlay2Link, resumeCast: () -> Unit,
+                          onState: () -> Unit, onFailed: (String) -> Unit) {
         val cancel = {
             act.lifecycleScope.launch { withContext(Dispatchers.IO) { try { link.close() } catch (_: Exception) {} } }
             connecting = null; onState()
@@ -135,14 +130,14 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
             hint = "0000", maxLen = 4, confirmLabel = "Pair",
             onConfirm = { pin ->
                 if (pin.length < 4) { cancel(); onFailed("Need the 4\u2011digit code") }
-                else completePairing(device, id, pin, link, slideSeconds, onState, onConnected, onFailed)
+                else completePairing(device, id, pin, link, resumeCast, onState, onFailed)
             },
             onCancel = { cancel() },
         )
     }
 
     private fun completePairing(device: AirPlayDevice, id: String, pin: String, link: AirPlay2Link,
-                                slideSeconds: Int, onState: () -> Unit, onConnected: () -> Unit, onFailed: (String) -> Unit) {
+                                resumeCast: () -> Unit, onState: () -> Unit, onFailed: (String) -> Unit) {
         act.lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 val cid = AirPlayStore.clientId(act); val ltsk = AirPlayStore.clientLtsk(act)
@@ -152,9 +147,8 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
                 } catch (t: Throwable) { android.util.Log.w("AirPlay2", "pairing error", t); false }
                 finally { try { link.close() } catch (_: Exception) {} }
             }
-            connecting = null
-            if (ok) startCast(device, null, slideSeconds, onState, onConnected) { }   // paired → cast now
-            else { AirPlayStore.forgetPairing(act, id); onState()
+            if (ok) resumeCast()
+            else { connecting = null; AirPlayStore.forgetPairing(act, id); onState()
                 onFailed("Pairing with ${device.name} failed \u2014 check the code and try again") }
         }
     }
@@ -224,5 +218,21 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
         })
         wrap.addView(col)
         return wrap
+    }
+}
+
+// Hold the original image and callbacks for this attempt only, across the asynchronous PIN prompt.
+// Saved credentials can expire. Allow one fresh pairing, never a repeating prompt.
+internal fun startWithPairing(
+    firstJpeg: ByteArray?,
+    start: (ByteArray, (AirPlay2Caster.Result) -> Unit) -> Unit,
+    pair: (() -> Unit) -> Unit,
+    finish: (AirPlay2Caster.Result) -> Unit
+) {
+    if (firstJpeg == null || firstJpeg.isEmpty()) return finish(AirPlay2Caster.Result.NO_IMAGE)
+    start(firstJpeg) { result ->
+        if (result == AirPlay2Caster.Result.NEEDS_PAIRING) {
+            pair { start(firstJpeg, finish) }
+        } else finish(result)
     }
 }

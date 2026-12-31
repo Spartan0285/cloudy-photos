@@ -70,6 +70,7 @@ class SettingsActivity : AppCompatActivity() {
     private val clockPosLabels = listOf("Top center", "Top left", "Top right", "Center", "Bottom left", "Bottom right")
 
     // The only deferred writes: free-text fields committed in save() (everything else persists live).
+    private lateinit var receiverNameEt: EditText
     private lateinit var placeEt: EditText
     // Curated US zones (the frame is a US gift: weather is a US zip, units are °F). "" = follow device.
     private val tzIds = listOf("", "America/New_York", "America/Chicago", "America/Denver",
@@ -232,6 +233,17 @@ class SettingsActivity : AppCompatActivity() {
                 Setting.Toggle("24-hour time", { prefs.clock24Hour }) { prefs.clock24Hour = it },
                 Setting.Toggle("Hide until I tap", { prefs.clockHideUntilTap }) { prefs.clockHideUntilTap = it },
             )),
+            SettingsSection("AirPlay",
+                "Receive photos, video and screen mirroring while the frame is showing the slideshow. " +
+                    "You can still cast to an Apple TV when receiving is off.",
+                listOf(
+                    Setting.Toggle("Receive AirPlay", { prefs.airPlayReceiving }) { prefs.airPlayReceiving = it },
+                    Setting.Custom { g ->
+                        receiverNameEt = inlineEditRow(g, "Receiver name", Prefs.DEFAULT_AIRPLAY_NAME,
+                            prefs.airPlayName, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+                        receiverNameEt.isSingleLine = true
+                    },
+                )),
             SettingsSection("Weather",
                 "Enter a ZIP code (e.g. 10001) or a city (e.g. Austin, TX).",
                 listOf(
@@ -294,7 +306,6 @@ class SettingsActivity : AppCompatActivity() {
                     catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
                 },
             )),
-            // AirPlay now lives in the Frame and full-screen viewer dropdowns, not Settings.
             SettingsSection("Device",
                 "Restart and Power Off control the frame itself. Reset erases everything and returns Cloudy to a fresh setup.",
                 listOf(
@@ -919,7 +930,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun save() {
         idleJob?.cancel()
-        // Everything else persists live as it is changed; only the two free-text fields commit here.
+        prefs.airPlayName = receiverNameEt.text.toString()
         prefs.localFolders = localEt.text.toString().split("\n").map { it.trim() }.filter { it.isNotEmpty() }
 
         val place = placeEt.text.toString().trim()

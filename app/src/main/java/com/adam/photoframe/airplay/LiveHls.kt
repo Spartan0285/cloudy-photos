@@ -29,6 +29,8 @@ class LiveHls(private val maxSegments: Int = 12) {
     @Volatile private var targetDur = 1
     @Volatile private var segmentsSeen = 0
 
+    @Volatile var servedVideo = false
+        private set
     @Volatile private var running = false
     private var server: ServerSocket? = null
     private var clients = SessionClients()
@@ -37,14 +39,14 @@ class LiveHls(private val maxSegments: Int = 12) {
     /** How many segments have been produced since start — the caster waits for a few before queueing. */
     val ready: Int get() = segmentsSeen
 
-    fun start(): Int {
-        val s = try { ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(8771)) } }
+    fun start(preferredPort: Int = 8771): Int {
+        val s = try { ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(preferredPort)) } }
                 catch (_: Exception) { ServerSocket(0) }
+        servedVideo = false
         val session = SessionClients()
         clients = session
         server = s; port = s.localPort; running = true
         Thread({ loop(s, session) }, "airplay-hls").apply { isDaemon = true }.start()
-        Log.i(TAG, "live HLS server on :$port")
         return port
     }
 
@@ -140,6 +142,7 @@ class LiveHls(private val maxSegments: Int = 12) {
             out.write(head.toString().toByteArray(Charsets.US_ASCII))
             if (method != "HEAD" && len > 0) out.write(body, start, len)
             out.flush()
+            if (method == "GET" && ctype == "video/MP2T" && len > 0 && session === clients) servedVideo = true
         } catch (t: Exception) {
             Log.w(TAG, "hls conn error: ${t.message}")
         } finally { session.release(c) }

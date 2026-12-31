@@ -22,8 +22,8 @@ android {
         applicationId = "com.adam.photoframe"
         minSdk = 24
         targetSdk = 30
-        versionCode = 18
-        versionName = "1.087"
+        versionCode = 19
+        versionName = "1.088"
         // RK3326 / Allwinner A133 frames are 32-bit ARM; arm64 kept for other hardware.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }

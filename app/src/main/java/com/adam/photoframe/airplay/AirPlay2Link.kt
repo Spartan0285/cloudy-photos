@@ -297,7 +297,7 @@ class AirPlay2Link(private val host: String, private val port: Int) {
         return r.status
     }
 
-    /** Queue + start a media URL: insertPlayQueueItem → setProperty → setRate. Returns the insert status. */
+    /** Queue + start a media URL: insertPlayQueueItem → setProperty → setRate. Return a failed insert or the playback command status. */
     fun playQueue(url: String): Int {
         val itemUuid = UUID.randomUUID().toString().uppercase()
         val item = linkedMapOf<String, Any?>(
@@ -320,8 +320,7 @@ class AirPlay2Link(private val host: String, private val port: Int) {
         command(linkedMapOf<String, Any?>(
             "type" to "setProperty", "property" to "isInterestedInDateRange", "value" to true,
             "item" to linkedMapOf<String, Any?>("uuid" to itemUuid)))
-        command(linkedMapOf<String, Any?>("type" to "setRate", "rate" to 1.0))
-        return ins
+        return command(linkedMapOf<String, Any?>("type" to "setRate", "rate" to 1.0))
     }
 
     /** GET /playback-info — polled to keep the session alive; returns the decoded body (or null). */

@@ -25,19 +25,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * Casts to a PAIRED AirPlay 2 receiver over the full video session: pair-verify (encrypted control
- * channel) → RTSP SETUP → open the event channel → RECORD → POST /play → /rate, then a feedback +
- * playback-info keep-alive. Every control-socket call is serialized through [mutex] so the channel's
- * cipher counters stay in order. Mirrors the old caster surface ([casting]/[device]/[start]/[send]/
- * [stop]); [casting] flips true synchronously on [start] so the toolbar label updates at once.
- *
- * DIAGNOSTIC: [start] currently /plays a known Apple HLS sample to validate the whole handshake. Once
- * playback is confirmed, swap to serving the slide as video from [MediaServer]. TODO.
- */
+/** Cast a live slideshow over AirPlay 2. Serialize control messages through [mutex]. */
 class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope) {
 
-    enum class Result { OK, NEEDS_PAIRING, UNREACHABLE, FAILED }
+    enum class Result { OK, NEEDS_PAIRING, UNREACHABLE, NO_IMAGE, ENCODER, NO_PLAYBACK, FAILED }
 
     // Live-canvas mode: one continuous HLS stream of the slideshow (instant swaps, no per-clip loop)
     // instead of a fresh MP4 per slide. Flip to false to fall back to the proven clip path.
@@ -77,12 +68,11 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
 
     private fun idOf(device: AirPlayDevice) = device.txt["deviceid"] ?: device.name
 
-    fun start(device: AirPlayDevice, firstJpeg: ByteArray?, slideSeconds: Int, onResult: (Result) -> Unit) {
+    fun start(device: AirPlayDevice, firstJpeg: ByteArray, slideSeconds: Int, onResult: (Result) -> Unit) {
         stop()
         val id = idOf(device)
         val creds = AirPlayStore.pairing(ctx, id)
         if (creds == null) { onResult(Result.NEEDS_PAIRING); return }
-        if (firstJpeg == null) { onResult(Result.FAILED); return }
         clipSeconds = slideSeconds.coerceIn(5, 60)
         this.device = device
         val myGen = generation
@@ -103,7 +93,7 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         }
                         val shared = l.verifyShared ?: run { l.close(); return@withLock Result.UNREACHABLE }
                         val bmp = BitmapFactory.decodeByteArray(firstJpeg, 0, firstJpeg.size)
-                            ?: run { cleanup(l, srv, tmr, null, null, null); return@withLock Result.FAILED }
+                            ?: run { cleanup(l, srv, tmr, null, null, null); return@withLock Result.NO_IMAGE }
                         if (LIVE_CANVAS) {
                             // One continuous HLS stream: start the encoder + server now; it builds .ts
                             // segments in the background while the rest of the handshake runs.
@@ -114,7 +104,12 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                             enc = CanvasEncoder(slideSeconds = slideSeconds, kenBurns = kenBurns, epochNanos = epoch,
                                 onSegment = { i, b, dur -> server.addSegment(i, b, dur) })
                             val hp = server.start()
-                            enc!!.start(bmp)
+                            Log.i("AirPlay2", "Live HLS server on :$hp")
+                            try { enc.start(bmp) } catch (e: Exception) {
+                                Log.w("AirPlay2", "Video encoder failed", e)
+                                cleanup(l, srv, tmr, null, enc, lv)
+                                return@withLock Result.ENCODER
+                            }
                             // Continuous AAC alongside the video; audio failure must not sink the cast.
                             try {
                                 val encRef = enc!!
@@ -132,17 +127,26 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         val encKey = Hkdf.sha512("Events-Salt", "Events-Read-Encryption-Key", shared)
                         val decKey = Hkdf.sha512("Events-Salt", "Events-Write-Encryption-Key", shared)
                         ev = AirPlay2EventChannel(device.host ?: "", eventPort, encKey, decKey, onEvent = ::onTvEvent)
-                            .also { it.start() }
+                        if (!ev.start()) {
+                            cleanup(l, srv, tmr, ev, enc, lv, au)
+                            return@withLock Result.UNREACHABLE
+                        }
                         // Modern play-queue path: GET /info (psi) → RECORD → type-130 stream → POST /command.
                         val psi = l.info()?.get("psi") as? String
                         Log.i("AirPlay2", "psi=$psi")
-                        l.record()
-                        if (!l.setupStream(psi)) { cleanup(l, srv, tmr, ev, enc, lv, au); return@withLock Result.FAILED }
-                        // Live HLS needs a few segments before the TV will start; wait briefly.
-                        lv?.let { var waited = 0; while (it.ready < 3 && waited < 7000) { Thread.sleep(150); waited += 150 }
-                            Log.i("AirPlay2", "live segments ready=${it.ready} after ${waited}ms") }
+                        if (l.record() !in 200..299 || !l.setupStream(psi)) { cleanup(l, srv, tmr, ev, enc, lv, au); return@withLock Result.FAILED }
+                        // Never queue an empty playlist or report success just because a
+                        // control command succeeded. Wait for an actual segment transfer.
+                        if (lv != null && !awaitCast(myGen, 7000) { lv.ready >= 3 }) {
+                            cleanup(l, srv, tmr, ev, enc, lv, au)
+                            return@withLock Result.ENCODER
+                        }
                         val status = l.playQueue(url())
                         if (status in 200..299) {
+                            if (lv != null && !awaitCast(myGen, 12000) { lv.servedVideo }) {
+                                cleanup(l, srv, tmr, ev, enc, lv, au)
+                                return@withLock Result.NO_PLAYBACK
+                            }
                             // A stop()/new start() during the handshake invalidated this session: tear
                             // down the locals we just built instead of publishing an orphan.
                             val accepted = synchronized(this@AirPlay2Caster) {
@@ -288,6 +292,15 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         }
         try { l?.close() } catch (_: Exception) {}
         srv?.stop(); tmr?.stop()
+    }
+
+    private fun awaitCast(attempt: Int, timeoutMs: Long, ready: () -> Boolean): Boolean {
+        val end = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        while (attempt == generation && android.os.SystemClock.elapsedRealtime() < end) {
+            if (ready()) return true
+            Thread.sleep(100)
+        }
+        return false
     }
 
     private fun startKeepAlive() {

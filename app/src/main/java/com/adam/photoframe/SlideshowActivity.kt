@@ -79,7 +79,7 @@ class SlideshowActivity : AppCompatActivity() {
     private var castBmpA: Bitmap? = null          // the live slide's bitmaps, so a fresh cast starts on it
     private var castBmpB: Bitmap? = null
 
-    // AirPlay RECEIVER: the frame advertises itself as a full AirPlay-2 receiver ("Cloudy Photos")
+    // AirPlay RECEIVER: the frame advertises itself as a full AirPlay-2 receiver
     // via the ported PhairPlay subsystem (mDNS + RTSP + HomeKit pairing + native FairPlay). An
     // incoming still is shown full-screen over the slideshow; screen mirroring and AirPlay video-URL
     // playback decode onto an overlay Surface. Crash-safe (the frame is the HOME launcher) — see
@@ -299,14 +299,15 @@ class SlideshowActivity : AppCompatActivity() {
 
     // ---------------- AirPlay receiver (incoming photos) ----------------
 
-    /** Advertise the frame as a full AirPlay-2 receiver ("Cloudy Photos") and display incoming
+    /** Advertise the frame as a full AirPlay-2 receiver and display incoming
      *  photos / video / screen-mirroring. Idempotent; any failure is logged, never thrown (this
      *  Activity is the device launcher). Drives the ported PhairPlay receiver via AirPlayReceiverHost. */
     private fun startAirPlayReceiver() {
-        if (airplayHost != null) return
+        if (!prefs.airPlayReceiving || airplayHost != null) return
         try {
             val host = com.adam.photoframe.airplay.AirPlayReceiverHost(
                 activity = this,
+                displayName = prefs.airPlayName,
                 root = b.root,
                 onPhoto = { bmp -> showReceivedPhoto(bmp) },
                 onPhotoCleared = { dismissReceivedPhoto() }

@@ -38,9 +38,6 @@ class AirPlayDiscovery(context: Context) {
     private val found = ConcurrentHashMap<String, AirPlayDevice>()
     private var listener: Listener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
-    /** This frame's own AirPlay-receiver device id, so discovery hides the frame's own advertisement
-     *  (the frame runs [AirPlayPhotoReceiver], which NsdManager would otherwise report back to us). */
-    private var selfDeviceId: String? = null
     /** Held while discovering so the OS keeps delivering mDNS multicast to this app (needed on this
      *  frame's Wi-Fi stack — see `docs/airplay-research.md` §4). Released in [stop]. */
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -61,7 +58,6 @@ class AirPlayDiscovery(context: Context) {
         if (running) return
         this.listener = listener
         running = true
-        selfDeviceId = try { AirPlayPhotoReceiver.localDeviceId(appContext) } catch (_: Throwable) { null }
 
         // mDNS arrives over multicast; some OEM Wi-Fi stacks (this frame included) drop it unless a
         // MulticastLock is held. Acquire before browsing; released in stop(). Needs the manifest's
@@ -136,21 +132,19 @@ class AirPlayDiscovery(context: Context) {
         }
         listener = null
         found.clear()
-        selfDeviceId = null
         running = false
     }
 
     /** Snapshot of currently-known devices. */
     fun devices(): List<AirPlayDevice> = found.values.toList()
 
-    /** True when a resolved service is the frame's OWN AirPlay receiver (so it isn't listed as a cast
-     *  target). Primary match is the advertised `deviceid`; the instance name is a backstop for when
-     *  NsdManager fails to surface our TXT. */
-    private fun isSelf(info: NsdServiceInfo, device: AirPlayDevice): Boolean {
-        val id = selfDeviceId
-        val txtId = device.txt["deviceid"]
-        if (id != null && txtId != null && txtId.equals(id, ignoreCase = true)) return true
-        return info.serviceName == AirPlayPhotoReceiver.SERVICE_NAME
+    // Names are customizable and can collide. Exclude the receiver on our own interface.
+    @Suppress("DEPRECATION")
+    private fun isSelf(info: NsdServiceInfo): Boolean {
+        val host = info.host ?: return false
+        return host.isLoopbackAddress || runCatching {
+            java.net.NetworkInterface.getByInetAddress(host) != null
+        }.getOrDefault(false)
     }
 
     // ---------------- Serialized resolution ----------------
@@ -213,7 +207,7 @@ class AirPlayDiscovery(context: Context) {
             override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                 synchronized(resolveLock) { retryCounts.remove(serviceInfo.serviceName) }
                 val device = serviceInfo.toAirPlayDevice()
-                if (isSelf(serviceInfo, device)) {
+                if (isSelf(serviceInfo)) {
                     Log.d(TAG, "ignoring own advertisement: ${serviceInfo.serviceName}")
                     finishResolve()
                     return

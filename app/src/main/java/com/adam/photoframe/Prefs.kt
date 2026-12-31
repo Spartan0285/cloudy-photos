@@ -38,6 +38,14 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_PLAY_VIDEOS, true)
         set(v) = sp.edit().putBoolean(KEY_PLAY_VIDEOS, v).apply()
 
+    var airPlayReceiving: Boolean
+        get() = sp.getBoolean("airplay_receiving", true)
+        set(v) = sp.edit().putBoolean("airplay_receiving", v).apply()
+
+    var airPlayName: String
+        get() = sp.getString("airplay_name", DEFAULT_AIRPLAY_NAME) ?: DEFAULT_AIRPLAY_NAME
+        set(v) = sp.edit().putString("airplay_name", receiverName(v)).apply()
+
     var clock24Hour: Boolean
         get() = sp.getBoolean(KEY_CLOCK_24_HOUR, false)
         set(v) = sp.edit().putBoolean(KEY_CLOCK_24_HOUR, v).apply()
@@ -291,6 +299,13 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putInt(KEY_THUMB_CACHE_VER, v).apply()
 
     companion object {
+        const val DEFAULT_AIRPLAY_NAME = "Cloudy Photos"
+        internal fun receiverName(input: String): String {
+            val names = com.phairplay.airplay.MdnsServiceName
+            return names.sanitize(input, DEFAULT_AIRPLAY_NAME)
+                .take(names.MAX_LENGTH - names.AIRPLAY_SUFFIX.length).trimEnd()
+        }
+
         private const val KEY_ICLOUD = "icloud_albums"
         private const val KEY_LOCAL = "local_folders"
         private const val KEY_SLIDE_SECS = "slide_seconds"

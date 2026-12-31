@@ -27,7 +27,7 @@ import com.phairplay.airplay.AirPlayReceiver as PhairReceiver
  * the RTSP server, HomeKit pairing, native FairPlay `fp-setup`, and the photo/video/mirror
  * handlers) is the PhairPlay port under `com.phairplay.*`; this class is the thin bridge that:
  *
- *  - gives it a display name of **"Cloudy Photos"** (the only mDNS advertisement — the old
+ *  - uses the receiver name from Settings (the only mDNS advertisement — the old
  *    receiver is no longer started, so the frame advertises exactly once),
  *  - routes an AirPlay'd still photo to [onPhoto] → `SlideshowActivity.showReceivedPhoto`,
  *  - provides a full-screen decode Surface for screen mirroring and AirPlay video-URL playback,
@@ -41,6 +41,7 @@ import com.phairplay.airplay.AirPlayReceiver as PhairReceiver
  */
 class AirPlayReceiverHost(
     private val activity: Activity,
+    private val displayName: String,
     private val root: ViewGroup,
     /** Show an AirPlay'd still full-screen over the slideshow. Called on the main thread. */
     private val onPhoto: (Bitmap) -> Unit,
@@ -85,7 +86,7 @@ class AirPlayReceiverHost(
             val (w, h) = displaySize()
             val rx = PhairReceiver(
                 context = activity.applicationContext,
-                displayName = DISPLAY_NAME,
+                displayName = displayName,
                 mirrorWidth = w,
                 mirrorHeight = h,
                 // Audio MUST be enabled. When iOS mirrors a PLAYING video it opens BOTH the video
@@ -101,7 +102,7 @@ class AirPlayReceiverHost(
                 onVideoSessionChanged = { hasVideo -> onVideoSession(hasVideo) },
                 onPhotoReceived = { bytes, type -> onPhotoBytes(bytes, type) },
                 onPhotoCleared = { activity.runOnUiThread { runCatching { onPhotoCleared() } } },
-                onActualNameRegistered = { name -> Log.i(TAG, "advertised as \"$name\"") }
+                onActualNameRegistered = { Log.i(TAG, "Receiver advertised") }
             )
             receiver = rx
             rx.start()
@@ -293,7 +294,6 @@ class AirPlayReceiverHost(
 
     companion object {
         private const val TAG = "AirPlayRx"
-        const val DISPLAY_NAME = "Cloudy Photos"
         private const val ASPECT_REFRESH_MS = 200L
         private const val OVERLAY_TAG = "airplay_video_overlay"
     }
