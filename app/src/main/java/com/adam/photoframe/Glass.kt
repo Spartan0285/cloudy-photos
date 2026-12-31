@@ -21,7 +21,7 @@ import androidx.annotation.RequiresApi
  */
 object Glass {
 
-    private const val SRC = """
+    internal const val SRC = """
         uniform shader content;
         uniform float2 iSize;
         uniform float iRadius;

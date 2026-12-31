@@ -285,6 +285,7 @@ class SettingsActivity : AppCompatActivity() {
                         setPadding(dp(16), dp(12), dp(16), dp(12))
                         if (android.os.Build.VERSION.SDK_INT >= 26) setAutofillHints()
                     }
+                    editInSheet(localEt, "Local photo folders", multiline = true)
                     g.addView(localEt)
                 })),
             SettingsSection("Library", null, listOf(Setting.Custom { group ->
@@ -343,6 +344,7 @@ class SettingsActivity : AppCompatActivity() {
             if (groupItems.isNotEmpty()) {
                 val g = groupOf(c)
                 for (item in groupItems) renderInGroup(g, item)
+                if (g.childCount == 1) (g.background as GradientDrawable).cornerRadius = dp(1000).toFloat()
             }
             for (item in sec.items) if (item is Setting.Action) {
                 c.addView(ghostButton(item.label, item.tint ?: BLUE) { item.onClick() })
@@ -578,6 +580,16 @@ class SettingsActivity : AppCompatActivity() {
         return String.format(java.util.Locale.getDefault(), "%d:%02d %s", h12, m, if (h < 12) "AM" else "PM")
     }
 
+    private fun editInSheet(field: EditText, title: String, multiline: Boolean = false) {
+        field.showSoftInputOnFocus = false
+        field.isFocusable = false
+        field.isLongClickable = false
+        field.setOnClickListener {
+            IosEntry.show(this, title, field.text.toString(), field.hint.toString(), "Save",
+                light = light, multiline = multiline) { field.setText(it) }
+        }
+    }
+
     private fun inlineEditRow(group: LinearLayout, label: String, hint: String, text: String, inType: Int): EditText {
         val row = rowBase()
         row.addView(labelView(label))
@@ -588,6 +600,8 @@ class SettingsActivity : AppCompatActivity() {
             maxLines = 1; inputType = inType; setPadding(dp(10), 0, 0, 0)
             if (android.os.Build.VERSION.SDK_INT >= 26) setAutofillHints()
         }
+        editInSheet(et, label)
+        row.setOnClickListener { et.performClick() }
         row.addView(et, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addRow(group, row)
         return et
@@ -667,7 +681,7 @@ class SettingsActivity : AppCompatActivity() {
 
     /** "Photo cache — N used · M free" with a blue Clear action. */
     private fun storageRow(group: LinearLayout) {
-        val row = rowBase()
+        val row = rowBase().apply { setPadding(dp(48), dp(16), dp(32), dp(16)) }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(this).apply {
             text = "Offline media"; setTextColor(LABEL); typeface = tfReg
@@ -771,7 +785,7 @@ class SettingsActivity : AppCompatActivity() {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         minimumHeight = dp(56)
-        val r = dp(16).toFloat()
+        val r = dp(1000).toFloat()
         setPadding(dp(18), dp(10), dp(18), dp(10))
         background = GradientDrawable().apply { setColor(GROUP); cornerRadius = r }
         val mask = GradientDrawable().apply { setColor(android.graphics.Color.WHITE); cornerRadius = r }
@@ -864,7 +878,7 @@ class SettingsActivity : AppCompatActivity() {
                 setStroke(dp(1), 0xFF2C2C2E.toInt())
             }
             isClickable = true
-            setOnClickListener { AddAlbumSheet.show(this@SettingsActivity, prefs, null) { onAlbumsChanged() } }
+            setOnClickListener { AddAlbumSheet.show(this@SettingsActivity, prefs) { onAlbumsChanged() } }
         }
         card.layoutParams = LinearLayout.LayoutParams(size, size)
         val col = LinearLayout(this).apply {
@@ -928,7 +942,10 @@ class SettingsActivity : AppCompatActivity() {
     private var idleJob: kotlinx.coroutines.Job? = null
     private fun resetIdle() {
         idleJob?.cancel()
-        idleJob = lifecycleScope.launch { kotlinx.coroutines.delay(30_000); save() }
+        idleJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(30_000)
+            if (hasWindowFocus()) save() else resetIdle()
+        }
     }
     override fun onUserInteraction() { super.onUserInteraction(); resetIdle() }
     override fun onResume() {

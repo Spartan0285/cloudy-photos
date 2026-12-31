@@ -1019,76 +1019,7 @@ class WidgetsActivity : AppCompatActivity() {
 
     /** iOS text-entry sheet: a titled field over an in-app iOS keyboard (no system keyboard). */
     private fun iosTextSheet(title: String, current: String, hint: String, saveLabel: String, onSave: (String) -> Unit) {
-        lateinit var dialog: Dialog
-        val field = EditText(this).apply {
-            setText(current); setSelection(text.length); this.hint = hint
-            setHintTextColor(0x66FFFFFF); setTextColor(Color.WHITE); typeface = regular
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); setSingleLine()
-            background = GradientDrawable().apply { cornerRadius = dpf(10f); setColor(0xFF2C2C2E.toInt()) }
-            setPadding(dp(14), dp(13), dp(14), dp(13))
-            isFocusableInTouchMode = true
-            showSoftInputOnFocus = false   // never raise the generic Android keyboard
-        }
-        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        nav.addView(TextView(this).apply {
-            text = "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = regular
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
-            setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(WC, WC))
-        nav.addView(TextView(this).apply {
-            text = title; setTextColor(Color.WHITE); typeface = semi
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(0, WC, 1f))
-        nav.addView(TextView(this).apply {
-            text = saveLabel; setTextColor(0xFF0091FF.toInt()); typeface = bold
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
-            setOnClickListener { dialog.dismiss(); onSave(field.text.toString().trim()) }
-        }, LinearLayout.LayoutParams(WC, WC))
-
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(14))
-            background = GradientDrawable().apply {
-                cornerRadii = floatArrayOf(dpf(16f), dpf(16f), dpf(16f), dpf(16f), 0f, 0f, 0f, 0f)
-                setColor(0xF21C1C1E.toInt())
-            }
-        }
-        panel.addView(nav, LinearLayout.LayoutParams(MP, WC))
-        panel.addView(field, LinearLayout.LayoutParams(MP, WC).apply { topMargin = dp(12) })
-
-        val kb = IosKeyboardView(this).apply {
-            returnLabel = saveLabel
-            onChar = { s ->
-                val st = field.selectionStart.coerceAtLeast(0)
-                val en = field.selectionEnd.coerceAtLeast(st)
-                field.text.replace(st, en, s)
-            }
-            onDelete = {
-                val st = field.selectionStart; val en = field.selectionEnd
-                if (en > st) field.text.delete(st, en) else if (st > 0) field.text.delete(st - 1, st)
-            }
-            onDone = { dialog.dismiss(); onSave(field.text.toString().trim()) }
-        }
-
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(panel, LinearLayout.LayoutParams(MP, WC))
-        col.addView(kb, LinearLayout.LayoutParams(MP, WC))
-
-        col.silenceTapSounds()   // field sheet + keys make no system click tone
-        dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
-            setContentView(col)
-            window?.apply {
-                setLayout(MP, WC); setGravity(Gravity.BOTTOM)
-                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setDimAmount(0.45f)
-                // Keep the generic Android IME from ever appearing — our own keyboard drives the field.
-                addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            }
-            setOnShowListener { field.requestFocus() }
-        }
-        activeSheet = dialog
-        dialog.show()
+        activeSheet = IosEntry.show(this, title, current, hint, saveLabel) { onSave(it.trim()) }
     }
 
     private fun editWeather() = textDialog("Weather location", prefs.widgetZip, "ZIP or city") {

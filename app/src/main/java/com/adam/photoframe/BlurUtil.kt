@@ -25,6 +25,30 @@ object BlurUtil {
         return out
     }
 
+    /** Build a low-resolution copy of the actual crop, including both cells on paired slides. */
+    fun backdrop(images: List<Bitmap>, width: Int, height: Int): Bitmap {
+        val scale = 144f / maxOf(width, height).coerceAtLeast(1)
+        val w = (width * scale).toInt().coerceAtLeast(2)
+        val h = (height * scale).toInt().coerceAtLeast(2)
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(output)
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val cw = if (width >= height) w.toFloat() / images.size else w.toFloat()
+        val ch = if (height > width) h.toFloat() / images.size else h.toFloat()
+        images.forEachIndexed { i, image ->
+            val x = if (width >= height) cw * i else 0f
+            val y = if (height > width) ch * i else 0f
+            val zoom = maxOf(cw / image.width, ch / image.height)
+            canvas.save()
+            canvas.clipRect(x, y, x + cw, y + ch)
+            canvas.translate(x + (cw - image.width * zoom) / 2, y + (ch - image.height * zoom) / 2)
+            canvas.scale(zoom, zoom)
+            canvas.drawBitmap(image, 0f, 0f, paint)
+            canvas.restore()
+        }
+        return stackBlur(output)
+    }
+
     private fun stackBlur(bitmap: Bitmap): Bitmap {
         val radius = RADIUS
         val w = bitmap.width; val h = bitmap.height

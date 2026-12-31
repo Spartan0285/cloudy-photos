@@ -129,7 +129,6 @@ class CastController(private val act: AppCompatActivity, private val overlayRoot
         }
         IosAlert.showInput(
             context = act, light = Prefs(act).lightMode,
-            tfTitle = tfSemi, tfBody = tfReg, tfButton = tfSemi,
             title = "Pair with ${device.name}",
             message = "Enter the 4\u2011digit code shown on the TV.",
             hint = "0000", maxLen = 4, confirmLabel = "Pair",

@@ -181,7 +181,7 @@ class AirPlayActivity : AppCompatActivity() {
     private fun groupOf(parent: LinearLayout): LinearLayout {
         val g = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(12).toFloat() }
+            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(1000).toFloat() }
             clipToOutline = true
         }
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
@@ -240,6 +240,7 @@ class AirPlayActivity : AppCompatActivity() {
 
     private fun renderList() {
         listGroup.removeAllViews()
+        (listGroup.background as GradientDrawable).cornerRadius = dp(if (devices.size <= 1) 1000 else 16).toFloat()
         if (devices.isEmpty()) {
             listGroup.addView(searchingRow())
             return
@@ -303,7 +304,6 @@ class AirPlayActivity : AppCompatActivity() {
     private fun promptPin(device: AirPlayDevice, id: String) {
         IosAlert.showInput(
             context = this, light = light,
-            tfTitle = tfSemi, tfBody = tfReg, tfButton = tfSemi,
             title = "Pair with ${device.name}",
             message = "Enter the 4\u2011digit code shown on the TV.",
             hint = "0000", maxLen = 4, confirmLabel = "Pair",

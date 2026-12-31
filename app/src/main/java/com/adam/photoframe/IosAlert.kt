@@ -287,9 +287,6 @@ object IosAlert {
     fun showInput(
         context: Context,
         light: Boolean,
-        tfTitle: Typeface,
-        tfBody: Typeface,
-        tfButton: Typeface,
         title: String,
         message: String,
         hint: String,
@@ -298,112 +295,11 @@ object IosAlert {
         onConfirm: (String) -> Unit,
         onCancel: () -> Unit = {},
     ) {
-        val d = context.resources.displayMetrics.density
-        fun dp(v: Float) = (v * d)
-        fun dpi(v: Float) = dp(v).toInt()
-        val hairPx = dp(0.5f).coerceAtLeast(1f).toInt()
-        val radius = dp(28f)
-
-        val labelColor = Theme.label(light)
-        val subtleColor = Theme.subtle(light)
-        val blue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
-        val separator = Color.TRANSPARENT
-
-        val dialog = Dialog(context)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-
-        val card = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Glass.cardBg(radius, light, 1)
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
-            }
-            clipToOutline = true
-        }
-
-        val textBlock = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpi(18f), dpi(20f), dpi(18f), dpi(16f))
-        }
-        textBlock.addView(TextView(context).apply {
-            text = title; typeface = tfTitle; setTextColor(labelColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
-        })
-        if (message.isNotEmpty()) textBlock.addView(TextView(context).apply {
-            text = message; typeface = tfBody; setTextColor(subtleColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); gravity = Gravity.CENTER
-            setLineSpacing(dp(1.5f), 1f)
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dpi(3f) }
-        })
-        val field = android.widget.EditText(context).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            if (maxLen > 0) filters = arrayOf(android.text.InputFilter.LengthFilter(maxLen))
-            this.hint = hint; typeface = tfBody; gravity = Gravity.CENTER
-            setTextColor(labelColor); setHintTextColor(subtleColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f); letterSpacing = 0.25f
-            setPadding(dpi(14f), dpi(10f), dpi(14f), dpi(10f))
-            background = inputBg(dp(12f), light)
-        }
-        textBlock.addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dpi(16f) })
-        card.addView(textBlock, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-
-        card.addView(View(context).apply { setBackgroundColor(separator) },
-            LinearLayout.LayoutParams(MATCH_PARENT, hairPx))
-
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dpi(14f), 0, dpi(14f), dpi(14f))
-        }
-        val animateOutThen: (() -> Unit) -> Unit = { after ->
-            card.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(140L)
-                .withEndAction { try { dialog.dismiss() } catch (_: Exception) {}; after() }.start()
-        }
-        fun actionButton(label: String, emphasized: Boolean, bottomLeft: Boolean, onTap: () -> Unit): TextView =
-            TextView(context).apply {
-                text = label; typeface = if (emphasized) tfButton else tfBody
-                setTextColor(blue); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
-                setTextColor(if (bottomLeft) labelColor else Color.WHITE)
-                background = pill(if (bottomLeft) { if (light) 0x14000000 else 0x24ffffff } else blue, radius)
-                setOnClickListener { animateOutThen(onTap) }
-            }
-        val cancelBtn = actionButton("Cancel", emphasized = false, bottomLeft = true) { onCancel() }
-        val confirmBtn = actionButton(confirmLabel, emphasized = true, bottomLeft = false) {
-            onConfirm(field.text?.toString()?.trim().orEmpty())
-        }
-        val btnLp = LinearLayout.LayoutParams(0, dpi(50f), 1f)
-        row.addView(cancelBtn, btnLp)
-        row.addView(View(context).apply { setBackgroundColor(separator) }, LinearLayout.LayoutParams(dpi(10f), MATCH_PARENT))
-        row.addView(confirmBtn, LinearLayout.LayoutParams(0, dpi(50f), 1f))
-        card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-
-        val container = FrameLayout(context)
-        container.addView(card, FrameLayout.LayoutParams(minOf(dpi(344f), context.resources.displayMetrics.widthPixels - dpi(28f)), WRAP_CONTENT, Gravity.CENTER))
-        container.silenceTapSounds()   // no system click tone on the card's buttons / field
-        dialog.setContentView(container)
-        dialog.setCanceledOnTouchOutside(false)
-        dialog.setOnCancelListener { onCancel() }
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(MATCH_PARENT, MATCH_PARENT)
-            setDimAmount(0.45f)
-            setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        }
-        card.alpha = 0f; card.scaleX = 1.12f; card.scaleY = 1.12f
-        dialog.setOnShowListener {
-            card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200L).start()
-            field.requestFocus()
-        }
-        dialog.show()
+        IosEntry.show(context, title, "", hint, confirmLabel, light = light, digits = maxLen,
+            message = message, cancel = onCancel, save = onConfirm)
     }
 
-    /** Rounded iOS text-field fill. */
     private fun pill(tint: Int, radius: Float): Drawable = android.graphics.drawable.RippleDrawable(
         android.content.res.ColorStateList.valueOf(0x30ffffff),
         GradientDrawable().apply { cornerRadius = radius; setColor(tint) }, null)
-
-    private fun inputBg(radius: Float, light: Boolean): Drawable = GradientDrawable().apply {
-        setColor(if (light) 0x0D000000 else 0x24FFFFFF)
-        cornerRadius = radius
-        if (light) setStroke(1, 0x14000000)
-    }
 }

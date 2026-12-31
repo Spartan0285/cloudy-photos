@@ -199,10 +199,8 @@ class SlideshowActivity : AppCompatActivity() {
         // Swipes are fed through the Activity's dispatchTouchEvent (below), not a root OnTouchListener,
         // so the gesture detector sees every touch even when the PlayerView (video) is on top and would
         // otherwise consume the swipe before it reached the root.
-        // Animate the color stops only. Keep the edge, opacity and control geometry fixed.
-        for (layer in listOf(b.settingsWrap, b.playPauseWrap, b.muteWrap, b.quickWrap)) {
-            layer.background = Glass.stableSurface(dp(33).toFloat())
-        }
+        for (layer in listOf(b.settingsWrap, b.playPauseWrap, b.muteWrap, b.quickWrap)) frameGlass.attach(layer)
+        b.frameTabs.attachGlass(frameGlass)
         b.btnSettings.setOnClickListener { openSettings() }
         // Same glass edge glow as the widget cards, at 50%, on the round chrome buttons.
         b.settingsWrap.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)
@@ -288,8 +286,8 @@ class SlideshowActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        toneAnimation?.cancel()
-        toneAnimation = null
+        mediaAnimation?.cancel()
+        mediaAnimation = null
         clockJob?.cancel()
         if (wifiJob != null) dismissMorph()
         slideshowJob?.cancel()
@@ -469,6 +467,9 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
 
+    private var videoSample: String? = null
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun updatePlayPauseChrome() {
         val onVideo = b.playerView.visibility == View.VISIBLE && b.playerView.alpha == 1f && player?.currentMediaItem != null
         b.playPauseWrap.visibility = if (onVideo) View.VISIBLE else View.GONE
@@ -478,7 +479,23 @@ class SlideshowActivity : AppCompatActivity() {
         if (onVideo) b.btnPlayPause.setImageResource(
             if (player?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play
         )
-        if (onVideo) updateMuteIcon()
+        if (onVideo) {
+            updateMuteIcon()
+            // Sample one small decoded frame on demand. A playing clip never drives
+            // repeated readbacks or additional network requests for the controls.
+            val id = currentPhotoId ?: return
+            if (videoSample == id) return
+            val texture = b.playerView.videoSurfaceView as? android.view.TextureView ?: return
+            val frame = runCatching { texture.getBitmap(80, 80) }.getOrNull() ?: return
+            videoSample = id
+            lifecycleScope.launch {
+                val backdrop = withContext(Dispatchers.Default) { BlurUtil.backdrop(listOf(frame), 80, 80) }
+                if (videoSample == id && currentPhotoId == id && b.playerView.alpha == 1f && b.playerView.visibility == View.VISIBLE) {
+                    frameGlass.begin(backdrop)
+                    frameGlass.progress(1f)
+                }
+            }
+        }
     }
 
     private fun togglePlayPause() {
@@ -529,54 +546,13 @@ class SlideshowActivity : AppCompatActivity() {
         }, 300)
     }
 
-    private var glassTone = PhotoTint.NEUTRAL
-    private var toneAnimation: android.animation.ValueAnimator? = null
+    private val frameGlass by lazy { FrameGlass(b.root) }
+    private var mediaAnimation: android.animation.ValueAnimator? = null
 
-    private fun paintGlass(tone: Int) {
-        if (glassTone == tone) return
-        glassTone = tone
-        val colors = PhotoTint.gradient(tone)
-        fun applyTo(view: View?) {
-            (view?.background as? android.graphics.drawable.GradientDrawable)?.colors = colors
-        }
-        applyTo(b.quickWrap)
-        applyTo(b.settingsWrap)
-        applyTo(b.playPauseWrap)
-        applyTo(b.muteWrap)
-        applyTo(morphHost?.getChildAt(1))
-        b.frameTabs.tintFrame(colors)
-    }
-
-    private fun tintGlass(tone: Int, videoBoundary: Boolean = false) {
-        toneAnimation?.cancel()
-        toneAnimation = null
-        val style = prefs.transition
-        if (!topBarUp || style == 4 || glassTone == tone) {
-            paintGlass(tone)
-            return
-        }
-        // Start from the currently displayed color, even on a rapid swipe.
-        toneAnimation = android.animation.ValueAnimator.ofArgb(glassTone, tone).apply {
-            duration = when {
-                videoBoundary -> 240L
-                style == 2 -> 420L
-                style == 3 -> 620L
-                else -> 1100L
-            }
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { paintGlass(it.animatedValue as Int) }
-            start()
-        }
-    }
-
-    /** Anchor the card to the toolbar and inherit its current tint mid-transition. */
     private fun openMorph(cardW: Int, radiusPx: Int = dp(22), build: () -> View) {
         if (morphHost != null) return
         barHideJob?.cancel()
         val content = build()
-        val bg = Glass.stableSurface(radiusPx.toFloat()).apply {
-            colors = PhotoTint.gradient(glassTone)
-        }
         val card = FrameLayout(this).apply {
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -586,7 +562,6 @@ class SlideshowActivity : AppCompatActivity() {
             elevation = dp(16).toFloat()
             addView(content, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            background = bg
             alpha = 0f   // hidden until the morph-in sets scale, so there's no full-size flash
         }
         val host = FrameLayout(this)
@@ -598,6 +573,7 @@ class SlideshowActivity : AppCompatActivity() {
         })
         b.chrome.addView(host, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        frameGlass.attach(card, radiusPx.toFloat())
         morphHost = host
         card.post {
             val tbW = b.quickWrap.width.coerceAtLeast(1)
@@ -823,80 +799,7 @@ class SlideshowActivity : AppCompatActivity() {
 
     /** Bottom-sheet password entry driven by the app's own iOS keyboard (no system IME). */
     private fun wifiPasswordPrompt(ssid: String, onJoin: (String) -> Unit) {
-        val field = android.widget.EditText(this).apply {
-            hint = "Password for \u201C$ssid\u201D"; setHintTextColor(0x66FFFFFF)
-            setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f)
-            background = null; setPadding(dp(4), dp(10), dp(4), dp(10))
-            showSoftInputOnFocus = false
-        }
-        val nav = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        }
-        lateinit var dialog: android.app.Dialog
-        nav.addView(android.widget.TextView(this).apply {
-            text = "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = tfSemi
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
-            setOnClickListener { dialog.dismiss() }
-        }, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        nav.addView(android.widget.TextView(this).apply {
-            text = ssid; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
-            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-        }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val join = {
-            val pw = field.text.toString()
-            dialog.dismiss(); onJoin(pw)
-        }
-        nav.addView(android.widget.TextView(this).apply {
-            text = "Join"; setTextColor(0xFF0091FF.toInt()); typeface = tfSemi
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); isClickable = true
-            setOnClickListener { join() }
-        }, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        val panel = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(14))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f)
-                setColor(0xF21C1C1E.toInt())
-            }
-            addView(nav, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(field, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-        }
-        val kb = IosKeyboardView(this).apply {
-            returnLabel = "Join"
-            onChar = { s ->
-                val st = field.selectionStart.coerceAtLeast(0); val en = field.selectionEnd.coerceAtLeast(st)
-                field.text.replace(st, en, s)
-            }
-            onDelete = {
-                val st = field.selectionStart; val en = field.selectionEnd
-                if (en > st) field.text.delete(st, en) else if (st > 0) field.text.delete(st - 1, st)
-            }
-            onDone = { join() }
-        }
-        val col = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            addView(panel, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(kb, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            silenceTapSounds()   // Cancel/Join + keys make no system click tone
-        }
-        dialog = android.app.Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
-            setContentView(col)
-            window?.apply {
-                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                setGravity(Gravity.BOTTOM)
-                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setDimAmount(0.45f)
-                addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-            }
-            setOnShowListener { field.requestFocus() }
-        }
-        activeDialog = dialog
-        dialog.show()
+        activeDialog = IosEntry.show(this, ssid, "", "Password", "Join", password = true, save = onJoin)
     }
 
     /** Morph the card back into the toolbar and remove it. */
@@ -907,6 +810,7 @@ class SlideshowActivity : AppCompatActivity() {
         morphHost = null
         cast.stopDiscovery()   // discovery runs only while a card (AirPlay) is open
         val card = host.getChildAt(1)
+        if (card != null) frameGlass.detach(card)
         b.quickWrap.animate().alpha(1f).setDuration(180).start()
         if (card != null) {
             val tbW = b.quickWrap.width.coerceAtLeast(1); val tbH = b.quickWrap.height.coerceAtLeast(1)
@@ -1055,7 +959,7 @@ class SlideshowActivity : AppCompatActivity() {
                 o.setRoundRect(0, 0, view.width, view.height, r.toFloat())
         }
     }
-    private fun openAddAlbum() { barHideJob?.cancel(); AddAlbumSheet.show(this, prefs, null) { reloadSoon() } }
+    private fun openAddAlbum() { barHideJob?.cancel(); AddAlbumSheet.show(this, prefs) { reloadSoon() } }
     private fun openSettings() {
         val gear = b.settingsWrap
         val options = android.app.ActivityOptions.makeClipRevealAnimation(gear, 0, 0, gear.width, gear.height)
@@ -1123,8 +1027,9 @@ class SlideshowActivity : AppCompatActivity() {
     // ---------------- Slideshow loop ----------------
 
     private fun clearSlide() {
-        toneAnimation?.cancel()
-        paintGlass(PhotoTint.NEUTRAL)
+        mediaAnimation?.cancel()
+        frameGlass.begin(null)
+        frameGlass.progress(1f)
         clearFreeze()
         b.curtain.alpha = 0f
         for (stage in listOf(b.stageFront, b.stageBack)) {
@@ -1328,7 +1233,7 @@ class SlideshowActivity : AppCompatActivity() {
         // A single photo that matches the screen orientation fills it (centerCrop, no bars). Only a
         // leftover unpaired off-orientation photo is letterboxed with a blurred fill behind.
         val matchSingle = !two && photoFits(items[0], portraitScreen)
-        val tone = withContext(Dispatchers.Default) { PhotoTint.sample(bmps) }
+        val backdrop = withContext(Dispatchers.Default) { BlurUtil.backdrop(bmps, vw, vh) }
         val showFill = !two && !matchSingle && prefs.blurredFill
         val gb = if (showFill) withContext(Dispatchers.Default) {
             BlurUtil.blurredFill(first, vw / 2, vh / 2)
@@ -1357,7 +1262,10 @@ class SlideshowActivity : AppCompatActivity() {
             targetStage.layout(0, 0, vw, vh)
             outgoingStage.animate().cancel()
             outgoingStage.translationX = 0f
-            tintGlass(tone, videoBoundary = fromClip)
+            videoSample = null
+            mediaAnimation?.cancel()
+            frameGlass.begin(backdrop, slide = prefs.transition == 3)
+            frameGlass.progress(if (fromClip || prefs.transition == 4) 1f else 0f)
             runTransition(targetStage, outgoingStage, cellA, if (two) cellB else null, vw, face, fromClip)
             showingFront = !showingFront
             if (fromClip) {
@@ -1540,8 +1448,10 @@ class SlideshowActivity : AppCompatActivity() {
                 stage.alpha = 0f
             }
             clearFreeze()
-            // Keep the tint steady during motion. No extra poster fetch or texture readback.
-            tintGlass(poster?.let { PhotoTint.sample(listOf(it)) } ?: PhotoTint.NEUTRAL, videoBoundary = true)
+            videoSample = null
+            mediaAnimation?.cancel()
+            frameGlass.begin(blur)
+            frameGlass.progress(1f)
             b.bgImage.setImageBitmap(blur)
             b.playerView.alpha = 1f
             b.hintBox.visibility = View.GONE
@@ -1650,24 +1560,42 @@ class SlideshowActivity : AppCompatActivity() {
             .setInterpolator(AccelerateDecelerateInterpolator()).start()
     }
 
+    /** One progress value drives the media and the refracted controls in the same frame. */
+    private fun animateMedia(durationMs: Long, render: (Float) -> Unit) {
+        fun draw(p: Float) {
+            render(p)
+            frameGlass.progress(p)
+        }
+        draw(0f)
+        mediaAnimation = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { draw(it.animatedFraction) }
+            start()
+        }
+    }
+
     private fun crossfade(incoming: View, outgoing: View, dur: Long) {
         incoming.visibility = View.VISIBLE
-        if (incoming === b.stageFront) {
-            incoming.alpha = 0f
-            incoming.animate().alpha(1f).setDuration(dur).setInterpolator(DecelerateInterpolator())
-                .withEndAction { outgoing.alpha = 0f }.start()
-        } else {
-            incoming.alpha = 1f
-            outgoing.animate().alpha(0f).setDuration(dur).setInterpolator(DecelerateInterpolator()).start()
+        animateMedia(dur) { p ->
+            if (incoming === b.stageFront) {
+                incoming.alpha = p
+                if (p >= 1f) outgoing.alpha = 0f
+            } else {
+                incoming.alpha = 1f
+                outgoing.alpha = 1f - p
+            }
         }
     }
 
     private fun slide(incoming: View, outgoing: View, vw: Int) {
-        incoming.alpha = 1f; incoming.visibility = View.VISIBLE
-        incoming.translationX = vw.toFloat()
-        incoming.animate().translationX(0f).setDuration(620).setInterpolator(DecelerateInterpolator()).start()
-        outgoing.animate().translationX(-vw.toFloat()).setDuration(620).setInterpolator(DecelerateInterpolator())
-            .withEndAction { outgoing.alpha = 0f; outgoing.translationX = 0f }.start()
+        incoming.alpha = 1f
+        incoming.visibility = View.VISIBLE
+        animateMedia(620) { p ->
+            incoming.translationX = vw * (1f - p)
+            outgoing.translationX = -vw * p
+            if (p >= 1f) { outgoing.alpha = 0f; outgoing.translationX = 0f }
+        }
     }
 
     /** Memories-style caption (from iCloud), bottom-left. Date is shown by the clock. */

@@ -33,12 +33,10 @@ The full-screen **viewers stay dark always** — pass `light = false` (the defau
 
 ## Frame controls and menus
 
-The Frame starts with a neutral gradient and a thin edge highlight. Sample each
-still once on an 8 × 8 grid, weighting the two photos equally on a paired slide.
-Blend 24% of the sampled color into the dark material. Interpolate the color
-stops with the slideshow transition and keep opacity and edge highlights fixed.
-An open menu follows the toolbar. A video holds its poster tint or the neutral
-finish throughout playback. Settings surfaces stay independent of photo colors.
+The frame uses the original refracting shader over a small blurred copy of the
+visible photo crop. For paired photos, compose both cells before blurring. Each
+control samples the region under it. A single animator drives the image and glass
+together. Cuts switch both immediately. Never fade the toolbar to refresh its fill.
 Keep the toolbar unified and preserve its existing morph into each card.
 
 Use `MenuCard.titleView` for the 15 sp heading with an 18 dp leading inset.
@@ -51,7 +49,7 @@ column width and reveal the label without reflowing its text.
 
 ## Settings surfaces
 
-Use flat grouped backgrounds with 16 dp corners. Standard rows have a 56 dp
+Use flat pills for single rows and 16 dp corners for multi-row groups. Standard rows have a 56 dp
 minimum height, 18 dp horizontal padding and 10 dp vertical padding. Allow
 multi-line rows to grow. Keep one fixed 48 dp Close control above the scrolling
 content while the large and compact titles crossfade.
@@ -65,3 +63,10 @@ is a new entry in `buildSections()`** — no new view code. Common rows persist 
 `set` lambda the moment they change (iOS-style); only the two free-text fields (weather location,
 local folders) defer to `save()` on Close/idle. `Custom` is the escape hatch for composite/async rows
 (text fields, Storage, Updates, AirPlay).
+
+## Text entry
+
+Use IosEntry for text, password, multiline and pairing sheets. The album editor
+uses the same IosKeyboardView beneath its scrolling form. Keep the system IME
+disabled for app-owned fields. Use IosAlert for messages and confirmations and
+IosTimePicker for wheel selection.

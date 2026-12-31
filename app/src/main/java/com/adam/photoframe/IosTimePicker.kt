@@ -54,9 +54,7 @@ object IosTimePicker {
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (light)
-                GradientDrawable().apply { setColor(0xF2F7F7FA.toInt()); cornerRadius = radius; setStroke(2, 0x14000000) }
-            else Glass.glow(radius)
+            background = Glass.cardBg(radius, light)
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
             }
@@ -117,10 +115,6 @@ object IosTimePicker {
             topMargin = dpi(4f); leftMargin = dpi(12f); rightMargin = dpi(12f); bottomMargin = dpi(6f)
         })
 
-        // ---- Hairline + Cancel | Done ----
-        card.addView(View(context).apply { setBackgroundColor(separator) },
-            LinearLayout.LayoutParams(MATCH_PARENT, hairPx))
-
         val animateOutThen: (() -> Unit) -> Unit = { after ->
             card.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(140L)
                 .withEndAction { try { dialog.dismiss() } catch (_: Exception) {}; after() }.start()
@@ -128,17 +122,24 @@ object IosTimePicker {
         fun btn(label: String, emphasized: Boolean, onTap: () -> Unit) = TextView(context).apply {
             text = label; typeface = if (emphasized) semi else reg
             setTextColor(blue); setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
-            background = pressBg(radius, light)
+            setTextColor(if (emphasized) Color.WHITE else labelColor)
+            background = GradientDrawable().apply {
+                cornerRadius = radius
+                setColor(if (emphasized) blue else if (light) 0x14000000 else 0x24ffffff)
+            }
             setOnClickListener { animateOutThen(onTap) }
         }
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(btn("Cancel", emphasized = false) {}, LinearLayout.LayoutParams(0, dpi(44f), 1f))
-        row.addView(View(context).apply { setBackgroundColor(separator) }, LinearLayout.LayoutParams(hairPx, MATCH_PARENT))
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dpi(14f), dpi(6f), dpi(14f), dpi(14f))
+        }
+        row.addView(btn("Cancel", emphasized = false) {}, LinearLayout.LayoutParams(0, dpi(50f), 1f))
+        row.addView(View(context), LinearLayout.LayoutParams(dpi(10f), MATCH_PARENT))
         row.addView(btn("Done", emphasized = true) {
             val hr12 = selHourIdx + 1
             val h24 = (hr12 % 12) + if (selAmPmIdx == 1) 12 else 0
             onPick(h24, if (showMinute) selMinIdx else 0)
-        }, LinearLayout.LayoutParams(0, dpi(44f), 1f))
+        }, LinearLayout.LayoutParams(0, dpi(50f), 1f))
         card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         val container = FrameLayout(context)
@@ -162,11 +163,7 @@ object IosTimePicker {
         dialog.show()
     }
 
-    private fun pressBg(radius: Float, light: Boolean) = android.graphics.drawable.StateListDrawable().apply {
-        val pressed = GradientDrawable().apply { setColor(if (light) 0x14000000 else 0x1FFFFFFF) }
-        addState(intArrayOf(android.R.attr.state_pressed), pressed)
-        addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
-    }
+
 }
 
 /** A single snapping wheel column for [IosTimePicker]: a padded RecyclerView that centre-snaps its

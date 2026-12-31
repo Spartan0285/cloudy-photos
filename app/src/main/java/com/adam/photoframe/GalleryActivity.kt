@@ -389,7 +389,7 @@ class GalleryActivity : AppCompatActivity() {
             when {
                 filtered -> { mediaFilter = MediaFilter.ALL; b.filterChip.clearColorFilter(); applyFilter() }
                 retry -> loadPhotos()
-                else -> AddAlbumSheet.show(this, prefs, MenuCard.captureBackdrop(this)) {
+                else -> AddAlbumSheet.show(this, prefs) {
                     albumAdapter.notifyDataSetChanged()
                     refreshMeta()
                     loadPhotos()
@@ -758,7 +758,7 @@ class GalleryActivity : AppCompatActivity() {
                 // Separate the + and the label: lift the icon, drop the label (was ~3px apart).
                 plus.translationY = -dp(24).toFloat()
                 name.translationY = dp(32).toFloat()
-                h.itemView.setOnClickListener { AddAlbumSheet.show(this@GalleryActivity, prefs, null) { refreshMeta(); loadPhotos() } }
+                h.itemView.setOnClickListener { AddAlbumSheet.show(this@GalleryActivity, prefs) { refreshMeta(); loadPhotos() } }
                 h.itemView.setOnLongClickListener(null)
                 return
             }

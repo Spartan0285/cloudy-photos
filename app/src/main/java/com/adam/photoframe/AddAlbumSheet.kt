@@ -1,67 +1,28 @@
 package com.adam.photoframe
 
-import android.app.Dialog
 import androidx.core.widget.doAfterTextChanged
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewGroup
-import android.view.WindowManager
-import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/**
- * iOS-style "Add Shared Album" card: enter the code from a public iCloud link, add it, and
- * manage the albums already added. Shown as a floating card near the top so the
- * on-screen keyboard (bottom) never covers the field on short landscape frames.
- * When a [backdrop] (blurred screenshot) is supplied, the card renders on
- * liquid glass. Calls [onChanged] after any change so the slideshow can reload.
- */
+/** Public album code editor with a fixed header and an independently scrolling form. */
 object AddAlbumSheet {
 
-    fun show(ctx: Context, prefs: Prefs, backdrop: Bitmap?, onChanged: () -> Unit) {
-        val dialog = Dialog(ctx, R.style.Theme_PhotoFrame_Dialog)
-        val view = LayoutInflater.from(ctx).inflate(R.layout.sheet_add_album, null)
-
+    fun show(ctx: Context, prefs: Prefs, onChanged: () -> Unit) {
+        val dialog = IosEntry.dialog(ctx)
+        val view = LayoutInflater.from(ctx).inflate(R.layout.sheet_add_album, null) as android.widget.ScrollView
         val dm = ctx.resources.displayMetrics
-        val useGlass = backdrop != null && Glass.supported
-        var glassLayer: ImageView? = null
-        if (useGlass) {
-            view.setBackgroundColor(Color.TRANSPARENT)
-            val frame = FrameLayout(ctx)
-            val glass = ImageView(ctx)
-            glassLayer = glass
-            frame.addView(glass, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            frame.addView(view, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            dialog.setContentView(frame)
-        } else {
-            dialog.setContentView(view)
-        }
-        view.silenceTapSounds()   // add / remove taps make no system click tone
-
-        val widthPx = (minOf(560f * dm.density, dm.widthPixels * 0.92f)).toInt()
-        dialog.window?.apply {
-            setLayout(widthPx, WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-            attributes = attributes.also { it.y = (28f * dm.density).toInt() }
-            setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                    WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-            )
-        }
-
         val input = view.findViewById<EditText>(R.id.linkInput)
+        input.showSoftInputOnFocus = false
         view.findViewById<View>(R.id.cancelAlbum).setOnClickListener { dialog.dismiss() }
         val addBtn = view.findViewById<ImageView>(R.id.addBtn)
+        addBtn.setColorFilter(Color.WHITE)
         addBtn.background = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
             setColor(Theme.accent)
@@ -90,6 +51,7 @@ object AddAlbumSheet {
         fun setStatus(msg: String) {
             status.text = msg
             status.visibility = View.VISIBLE
+            status.post { status.requestRectangleOnScreen(android.graphics.Rect(0, 0, status.width, status.height)) }
         }
 
         var prefix = ""
@@ -111,13 +73,6 @@ object AddAlbumSheet {
             view.findViewById<TextView>(R.id.tip).text = "Type only the part after $marker. Match uppercase and lowercase letters."
             update()
         }
-        input.setOnEditorActionListener { _, action, _ ->
-            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) false
-            else {
-                if (addBtn.isEnabled) addBtn.performClick() else setStatus("Check the album code")
-                true
-            }
-        }
         addBtn.setOnClickListener {
             val link = prefix + input.text.toString().trim()
             val token = ICloudSharedAlbum.extractToken(link)
@@ -138,14 +93,36 @@ object AddAlbumSheet {
 
         refreshList()
 
-        dialog.setOnShowListener {
-            glassLayer?.let { g -> g.post { Glass.apply(g, backdrop, 22f * dm.density) } }
-            input.requestFocus()
-            input.postDelayed({
-                val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-            }, 150)
+        fun dp(n: Int) = (dm.density * n).toInt()
+        val keyboard = IosKeyboardView(ctx, input, "Add") {
+            if (addBtn.isEnabled) addBtn.performClick() else setStatus("Check the album code")
         }
+        val body = view.getChildAt(0) as LinearLayout
+        val nav = body.getChildAt(0)
+        body.removeView(nav)
+        body.setPadding(dp(18), 0, dp(18), dp(12))
+        nav.setPadding(dp(14), dp(10), dp(14), dp(4))
+        view.background = null
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Glass.cardBg(dp(24).toFloat(), false)
+            clipToOutline = true
+            addView(nav)
+            addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        val stack = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(card, LinearLayout.LayoutParams(-1, 0, 1f).apply {
+                marginStart = dp(12); marginEnd = dp(12)
+                topMargin = dp(8); bottomMargin = dp(8)
+            })
+            addView(keyboard, LinearLayout.LayoutParams(-1, -2))
+            silenceTapSounds()
+        }
+        dialog.setContentView(stack)
+        dialog.window?.setLayout(-1, -1)
+        dialog.setOnShowListener { input.requestFocus(); view.post { view.scrollTo(0, 0) } }
         dialog.show()
     }
 

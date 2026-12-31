@@ -144,9 +144,7 @@ class FrameTabsView @JvmOverloads constructor(
     /** Condensed (resting) height. Other bottom chrome (settings gear, the switcher) matches this. */
     fun barHeight() = restingH()
 
-    internal fun tintFrame(colors: IntArray) {
-        if (!light) (bar.background as? android.graphics.drawable.GradientDrawable)?.colors = colors
-    }
+    internal fun attachGlass(glass: FrameGlass) = glass.attach(bar)
 
     /** Light/dark: the Library and Albums screens are themeable; the Frame (slideshow) stays dark. */
     fun setLight(on: Boolean) {

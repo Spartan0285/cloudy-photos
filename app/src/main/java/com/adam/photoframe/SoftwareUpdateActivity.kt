@@ -122,7 +122,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         summary.addView(state)
         val arrow = ImageView(this).apply { setImageResource(R.drawable.ic_chevron); setColorFilter(VALUE) }
         summary.addView(arrow, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(8) })
-        addRow(groupOf(), summary)
+        addRow(groupOf().apply { (background as GradientDrawable).cornerRadius = dp(1000).toFloat() }, summary)
         val details = groupOf()
         val sw = switchRow(details, "Automatic Updates", prefs.autoUpdate)
         sw.setOnCheckedChangeListener { _, on ->
