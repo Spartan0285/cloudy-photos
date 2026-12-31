@@ -220,7 +220,7 @@ object Glass {
      * for every glass TEXT button so the shape/fill/glow never drift apart again.
      */
     /** Neutral material for controls over moving media. Only the edge catches light. */
-    fun stableSurface(radius: Float, light: Boolean = false): Drawable = GradientDrawable().apply {
+    fun stableSurface(radius: Float, light: Boolean = false): GradientDrawable = GradientDrawable().apply {
         cornerRadius = radius
         colors = if (light) intArrayOf(0xffffffff.toInt(), 0xfff4f5f8.toInt())
             else intArrayOf(0xff393b40.toInt(), 0xff292b30.toInt())

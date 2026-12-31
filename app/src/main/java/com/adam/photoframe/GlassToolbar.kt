@@ -17,10 +17,8 @@ import androidx.annotation.DrawableRes
  *
  * Adding an icon is a one-place change: drop an `ImageView` child in the XML, or call [addIcon].
  *
- * NOTE: the Frame tab's top-right toolbar is the one exception — it uses LIVE AGSL refraction
- * (`Glass.apply`) over the moving slideshow plus the tab-fan scaling, so it stays bespoke in
- * `SlideshowActivity`. This component is the STATIC-glass standard for every other screen; see
- * `docs/toolbar-system.md`.
+ * The Frame toolbar uses a photo-derived gradient synchronized with slide transitions.
+ * See docs/toolbar-system.md.
  */
 class GlassToolbar @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null)
     : LinearLayout(context, attrs) {

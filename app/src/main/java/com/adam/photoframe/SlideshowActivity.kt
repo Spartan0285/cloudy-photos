@@ -199,8 +199,7 @@ class SlideshowActivity : AppCompatActivity() {
         // Swipes are fed through the Activity's dispatchTouchEvent (below), not a root OnTouchListener,
         // so the gesture detector sees every touch even when the PlayerView (video) is on top and would
         // otherwise consume the swipe before it reached the root.
-        // Install once. Re-sampling a photo and fading the controls on every slide
-        // made the toolbar pulse even when the user had selected no transition.
+        // Animate the color stops only. Keep the edge, opacity and control geometry fixed.
         for (layer in listOf(b.settingsWrap, b.playPauseWrap, b.muteWrap, b.quickWrap)) {
             layer.background = Glass.stableSurface(dp(33).toFloat())
         }
@@ -289,6 +288,8 @@ class SlideshowActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        toneAnimation?.cancel()
+        toneAnimation = null
         clockJob?.cancel()
         if (wifiJob != null) dismissMorph()
         slideshowJob?.cancel()
@@ -528,12 +529,54 @@ class SlideshowActivity : AppCompatActivity() {
         }, 300)
     }
 
-    /** Anchor the card to the toolbar. Its material stays constant as the media advances. */
+    private var glassTone = PhotoTint.NEUTRAL
+    private var toneAnimation: android.animation.ValueAnimator? = null
+
+    private fun paintGlass(tone: Int) {
+        if (glassTone == tone) return
+        glassTone = tone
+        val colors = PhotoTint.gradient(tone)
+        fun applyTo(view: View?) {
+            (view?.background as? android.graphics.drawable.GradientDrawable)?.colors = colors
+        }
+        applyTo(b.quickWrap)
+        applyTo(b.settingsWrap)
+        applyTo(b.playPauseWrap)
+        applyTo(b.muteWrap)
+        applyTo(morphHost?.getChildAt(1))
+        b.frameTabs.tintFrame(colors)
+    }
+
+    private fun tintGlass(tone: Int, videoBoundary: Boolean = false) {
+        toneAnimation?.cancel()
+        toneAnimation = null
+        val style = prefs.transition
+        if (!topBarUp || style == 4 || glassTone == tone) {
+            paintGlass(tone)
+            return
+        }
+        // Start from the currently displayed color, even on a rapid swipe.
+        toneAnimation = android.animation.ValueAnimator.ofArgb(glassTone, tone).apply {
+            duration = when {
+                videoBoundary -> 240L
+                style == 2 -> 420L
+                style == 3 -> 620L
+                else -> 1100L
+            }
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { paintGlass(it.animatedValue as Int) }
+            start()
+        }
+    }
+
+    /** Anchor the card to the toolbar and inherit its current tint mid-transition. */
     private fun openMorph(cardW: Int, radiusPx: Int = dp(22), build: () -> View) {
         if (morphHost != null) return
         barHideJob?.cancel()
         val content = build()
-        val bg = Glass.stableSurface(radiusPx.toFloat())
+        val bg = Glass.stableSurface(radiusPx.toFloat()).apply {
+            colors = PhotoTint.gradient(glassTone)
+        }
         val card = FrameLayout(this).apply {
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -1080,6 +1123,8 @@ class SlideshowActivity : AppCompatActivity() {
     // ---------------- Slideshow loop ----------------
 
     private fun clearSlide() {
+        toneAnimation?.cancel()
+        paintGlass(PhotoTint.NEUTRAL)
         clearFreeze()
         b.curtain.alpha = 0f
         for (stage in listOf(b.stageFront, b.stageBack)) {
@@ -1283,7 +1328,7 @@ class SlideshowActivity : AppCompatActivity() {
         // A single photo that matches the screen orientation fills it (centerCrop, no bars). Only a
         // leftover unpaired off-orientation photo is letterboxed with a blurred fill behind.
         val matchSingle = !two && photoFits(items[0], portraitScreen)
-        // The fill and chrome use the same soft image. Upsample once on the GPU.
+        val tone = withContext(Dispatchers.Default) { PhotoTint.sample(bmps) }
         val showFill = !two && !matchSingle && prefs.blurredFill
         val gb = if (showFill) withContext(Dispatchers.Default) {
             BlurUtil.blurredFill(first, vw / 2, vh / 2)
@@ -1312,6 +1357,7 @@ class SlideshowActivity : AppCompatActivity() {
             targetStage.layout(0, 0, vw, vh)
             outgoingStage.animate().cancel()
             outgoingStage.translationX = 0f
+            tintGlass(tone, videoBoundary = fromClip)
             runTransition(targetStage, outgoingStage, cellA, if (two) cellB else null, vw, face, fromClip)
             showingFront = !showingFront
             if (fromClip) {
@@ -1494,6 +1540,8 @@ class SlideshowActivity : AppCompatActivity() {
                 stage.alpha = 0f
             }
             clearFreeze()
+            // Keep the tint steady during motion. No extra poster fetch or texture readback.
+            tintGlass(poster?.let { PhotoTint.sample(listOf(it)) } ?: PhotoTint.NEUTRAL, videoBoundary = true)
             b.bgImage.setImageBitmap(blur)
             b.playerView.alpha = 1f
             b.hintBox.visibility = View.GONE

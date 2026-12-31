@@ -33,9 +33,12 @@ The full-screen **viewers stay dark always** — pass `light = false` (the defau
 
 ## Frame controls and menus
 
-The Frame uses a fixed neutral gradient and a thin edge highlight. Apply
-`Glass.stableSurface` to the control container once. Sampling the current photo
-or animating the fill opacity at slide boundaries causes a visible color shift.
+The Frame starts with a neutral gradient and a thin edge highlight. Sample each
+still once on an 8 × 8 grid, weighting the two photos equally on a paired slide.
+Blend 24% of the sampled color into the dark material. Interpolate the color
+stops with the slideshow transition and keep opacity and edge highlights fixed.
+An open menu follows the toolbar. A video holds its poster tint or the neutral
+finish throughout playback. Settings surfaces stay independent of photo colors.
 Keep the toolbar unified and preserve its existing morph into each card.
 
 Use `MenuCard.titleView` for the 15 sp heading with an 18 dp leading inset.
