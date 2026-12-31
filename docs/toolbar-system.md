@@ -37,6 +37,10 @@ The frame uses the original refracting shader over a small blurred copy of the
 visible photo crop. For paired photos, compose both cells before blurring. Each
 control samples the region under it. A single animator drives the image and glass
 together. Cuts switch both immediately. Never fade the toolbar to refresh its fill.
+Blend the small backdrops once per visible frame before refraction. Keep the
+same single-input shader and a continuous rounded base fill on each control.
+When testing, leave the toolbar and then a menu open over contrasting slides.
+Check the fill and rim during the transition as well as at both endpoints.
 Keep the toolbar unified and preserve its existing morph into each card.
 
 Use `MenuCard.titleView` for the 15 sp heading with an 18 dp leading inset.

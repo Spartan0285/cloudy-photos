@@ -12,6 +12,40 @@ internal class FrameGlass(private val root: View) {
     private var current: Bitmap? = null
     private var fraction = 1f
     private var sliding = false
+    private var mixed: Bitmap? = null
+    private var buffer: Canvas? = null
+    private var dirty = true
+    private val blend = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val dst = RectF()
+    private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99202024.toInt() }
+
+    // Composite once per visible animation tick, shared by all panels. Keep a single
+    // texture input throughout so the GPU never switches programs mid-transition.
+    private fun backdrop(): Bitmap? {
+        val next = current ?: return null
+        val prior = old ?: return next
+        if (fraction <= 0f) return prior
+        if (!dirty) return mixed
+        val w = root.width.coerceAtLeast(1)
+        val h = root.height.coerceAtLeast(1)
+        val scale = 144f / maxOf(w, h)
+        val bw = (w * scale).toInt().coerceAtLeast(2)
+        val bh = (h * scale).toInt().coerceAtLeast(2)
+        if (mixed?.width != bw || mixed?.height != bh) {
+            mixed = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            buffer = Canvas(mixed!!)
+        }
+        val canvas = buffer!!
+        canvas.drawColor(Color.BLACK)
+        val offset = if (sliding) -(bw * fraction).toInt().toFloat() else 0f
+        dst.set(offset, 0f, offset + bw, bh.toFloat())
+        blend.alpha = 255
+        canvas.drawBitmap(prior, null, dst, blend)
+        if (sliding) dst.offset(bw.toFloat(), 0f) else blend.alpha = (fraction * 255 + .5f).toInt()
+        canvas.drawBitmap(next, null, dst, blend)
+        dirty = false
+        return mixed
+    }
 
     fun attach(view: View, radius: Float = 0f) {
         layers.removeAll { it.view === view }
@@ -24,13 +58,18 @@ internal class FrameGlass(private val root: View) {
     fun detach(view: View) { layers.removeAll { it.view === view } }
 
     fun begin(next: Bitmap?, slide: Boolean = false) {
-        old = current
+        // A second swipe can interrupt an unfinished blend.
+        old = if (old != null && fraction < 1f && next != null) {
+            backdrop()?.let { if (it === mixed) it.copy(Bitmap.Config.ARGB_8888, false) else it }
+        } else current
+        dirty = true
         current = next
         sliding = slide
     }
 
     fun progress(value: Float) {
         fraction = value
+        dirty = true
         if (value >= 1f) old = null
         layers.forEach { it.invalidateSelf() }
     }
@@ -40,9 +79,7 @@ internal class FrameGlass(private val root: View) {
         private val location = IntArray(2)
         private val matrix = Matrix()
         private var source: Bitmap? = null
-        private var previous: Bitmap? = null
         private var front: BitmapShader? = null
-        private var back: BitmapShader? = null
         private var effect: Shader? = null
         private var disabled = false
 
@@ -53,23 +90,15 @@ internal class FrameGlass(private val root: View) {
             val h = bounds.height().toFloat()
             if (w <= 0 || h <= 0) return
             val r = if (radius > 0) radius else minOf(w, h) / 2
-            val image = this@FrameGlass.current
-            if (image == null || root.width == 0 || root.height == 0) {
-                paint.shader = null
-                paint.color = 0x99202024.toInt()
-                canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
-                return
-            }
+            // Always draw the same pill/card, even if a sample is unavailable.
+            canvas.drawRoundRect(0f, 0f, w, h, r, r, base)
+            if (root.width == 0 || root.height == 0) return
+            val image = backdrop() ?: return
             if (source !== image) { source = image; front = texture(image) }
-            if (previous !== old) { previous = old; back = old?.let { texture(it) } }
             view.getLocationInWindow(location)
-            fun position(shader: BitmapShader, bitmap: Bitmap) {
-                matrix.setScale(root.width.toFloat() / bitmap.width, root.height.toFloat() / bitmap.height)
-                matrix.postTranslate(-location[0].toFloat(), -location[1].toFloat())
-                shader.setLocalMatrix(matrix)
-            }
-            position(front!!, image)
-            previous?.let { position(back!!, it) }
+            matrix.setScale(root.width.toFloat() / image.width, root.height.toFloat() / image.height)
+            matrix.postTranslate(-location[0].toFloat(), -location[1].toFloat())
+            front!!.setLocalMatrix(matrix)
             paint.color = Color.WHITE
             if (Glass.supported && canvas.isHardwareAccelerated && !disabled) {
                 try {
@@ -81,12 +110,7 @@ internal class FrameGlass(private val root: View) {
                 }
             }
             // Earlier Android versions still sample the same photo region.
-            back?.let {
-                paint.shader = it
-                canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
-            }
             paint.shader = front
-            paint.alpha = if (back == null) 255 else (fraction * 255).toInt()
             canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
             paint.shader = null
             paint.color = 0x660b0c12
@@ -95,7 +119,7 @@ internal class FrameGlass(private val root: View) {
 
         @RequiresApi(33)
         private fun drawGlass(canvas: Canvas, w: Float, h: Float, r: Float) {
-            val sh = (effect as? RuntimeShader) ?: RuntimeShader(program).also {
+            val sh = (effect as? RuntimeShader) ?: RuntimeShader(Glass.SRC).also {
                 effect = it
                 it.setFloatUniform("iRefract", 18f)
                 it.setFloatUniform("iTint", .30f)
@@ -104,11 +128,7 @@ internal class FrameGlass(private val root: View) {
             }
             sh.setFloatUniform("iSize", w, h)
             sh.setFloatUniform("iRadius", r)
-            sh.setFloatUniform("blendFraction", if (back == null) 1f else fraction)
-            sh.setFloatUniform("slideWidth", if (sliding && back != null) root.width.toFloat() else 0f)
-            sh.setFloatUniform("leftEdge", location[0].toFloat())
             sh.setInputShader("content", front!!)
-            sh.setInputShader("prior", back ?: front!!)
             paint.shader = sh
             canvas.drawRect(0f, 0f, w, h, paint)
         }
@@ -116,23 +136,5 @@ internal class FrameGlass(private val root: View) {
         override fun setAlpha(alpha: Int) {}
         override fun setColorFilter(colorFilter: ColorFilter?) {}
         @Deprecated("Deprecated in Android") override fun getOpacity() = PixelFormat.TRANSLUCENT
-    }
-
-    private companion object {
-        val program = """
-            uniform shader prior;
-            uniform float blendFraction;
-            uniform float slideWidth;
-            uniform float leftEdge;
-            uniform shader content;
-            half4 backdrop(float2 p) {
-                if (slideWidth > 0.0) {
-                    float edge = slideWidth * (1.0 - blendFraction);
-                    if (leftEdge + p.x < edge) return prior.eval(p + float2(slideWidth - edge, 0.0));
-                    return content.eval(p - float2(edge, 0.0));
-                }
-                return mix(prior.eval(p), content.eval(p), blendFraction);
-            }
-        """ + Glass.SRC.replace("uniform shader content;", "").replace("content.eval(", "backdrop(")
     }
 }
