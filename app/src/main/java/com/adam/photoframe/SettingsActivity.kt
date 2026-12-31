@@ -229,6 +229,7 @@ class SettingsActivity : AppCompatActivity() {
             SettingsSection("Clock & date", null, listOf(
                 Setting.Choice("Position", clockPosLabels, { prefs.clockPosition }) { prefs.clockPosition = it },
                 Setting.Toggle("Show clock & date", { prefs.showClock }) { prefs.showClock = it },
+                Setting.Toggle("24-hour time", { prefs.clock24Hour }) { prefs.clock24Hour = it },
                 Setting.Toggle("Hide until I tap", { prefs.clockHideUntilTap }) { prefs.clockHideUntilTap = it },
             )),
             SettingsSection("Weather",

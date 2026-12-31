@@ -13,6 +13,18 @@ class ReliabilityTest {
     private val shared = Photo("shared", "shared")
     private val initial = SourcePlaylist(mapOf("one" to listOf(a, shared), "two" to listOf(shared, b)))
 
+    @Test fun chicagoClockFormatsMidnightNoonAndAfternoon() {
+        val chicago = java.util.TimeZone.getTimeZone("America/Chicago")
+        val twelve = frameClockFormat(false).apply { timeZone = chicago }
+        val twentyFour = frameClockFormat(true).apply { timeZone = chicago }
+        val utc = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        for ((hour, expected) in listOf(6 to "12:03", 7 to "1:03", 18 to "12:03", 20 to "2:03")) {
+            utc.set(2026, java.util.Calendar.DECEMBER, 31, hour, 3, 0)
+            assertEquals(expected, twelve.format(utc.time))
+        }
+        assertEquals("14:03", twentyFour.format(utc.time))
+    }
+
     @Test fun sharedAlbumsOwnTheFrameEvenOffline() {
         val sources = PhotoRepository.Sources(1, 0, listOf("folder"), listOf("testAlbum"))
         val disk = SourcePlaylist(mapOf("local:folder" to listOf(a), "album:testAlbum" to listOf(b)))

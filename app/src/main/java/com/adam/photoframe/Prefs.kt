@@ -38,6 +38,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_PLAY_VIDEOS, true)
         set(v) = sp.edit().putBoolean(KEY_PLAY_VIDEOS, v).apply()
 
+    var clock24Hour: Boolean
+        get() = sp.getBoolean(KEY_CLOCK_24_HOUR, false)
+        set(v) = sp.edit().putBoolean(KEY_CLOCK_24_HOUR, v).apply()
+
     var showClock: Boolean
         get() = sp.getBoolean(KEY_CLOCK, true)
         set(v) = sp.edit().putBoolean(KEY_CLOCK, v).apply()
@@ -291,6 +295,7 @@ class Prefs(context: Context) {
         private const val KEY_LOCAL = "local_folders"
         private const val KEY_SLIDE_SECS = "slide_seconds"
         private const val KEY_PLAY_VIDEOS = "play_videos"
+        private const val KEY_CLOCK_24_HOUR = "clock_24_hour"
         private const val KEY_CLOCK = "show_clock"
         private const val KEY_WEATHER = "show_weather"
         private const val KEY_ACTIVITY = "show_activity"

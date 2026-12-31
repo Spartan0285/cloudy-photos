@@ -66,6 +66,7 @@ class SlideshowActivity : AppCompatActivity() {
     private var morphHost: FrameLayout? = null   // the open Wi-Fi picker (morphed from the toolbar)
     private var morphGlass: ImageView? = null       // open morph card's glass layer, refreshed each slide
     private var morphRadius = 0f                     // open morph card's corner radius (pill for brightness)
+    private var clockJob: Job? = null
     private var clockHideJob: Job? = null
     private var weatherJob: Job? = null
     private var player: ExoPlayer? = null
@@ -231,7 +232,6 @@ class SlideshowActivity : AppCompatActivity() {
         clipRound(b.newBannerThumb, dp(12))
         b.newBanner.setOnClickListener { it.visibility = View.GONE; openGallery(false) }
 
-        startClock()
         startNightDimLoop()
         startUpdateLoop()
     }
@@ -253,7 +253,7 @@ class SlideshowActivity : AppCompatActivity() {
             b.frameTabs.collapse()
         }
         applyClockPosition()
-        refreshClock()
+        startClock()
         startSlideshow()
         startWeatherLoop()
         refreshUpdateDot()
@@ -286,6 +286,7 @@ class SlideshowActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        clockJob?.cancel()
         if (wifiJob != null) dismissMorph()
         slideshowJob?.cancel()
         activityJob?.cancel(); b.activityOverlay.visibility = View.GONE
@@ -1741,8 +1742,9 @@ class SlideshowActivity : AppCompatActivity() {
     // ---------------- Overlays ----------------
 
     private fun startClock() {
-        lifecycleScope.launch {
-            val timeFmt = SimpleDateFormat(if (android.text.format.DateFormat.is24HourFormat(this@SlideshowActivity)) "HH:mm" else "h:mm", Locale.getDefault())
+        clockJob?.cancel()
+        clockJob = lifecycleScope.launch {
+            val timeFmt = frameClockFormat(prefs.clock24Hour)
             val dateFmt = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault())
             while (isActive) {
                 // Honor the in-app time-zone override so the shown clock matches the night-dim window.
@@ -1826,3 +1828,8 @@ class SlideshowActivity : AppCompatActivity() {
         private const val RECEIVED_PHOTO_HOLD_MS = 2 * 60_000L
     }
 }
+
+
+// The frame has its own display preference, independent of Android's system clock.
+internal fun frameClockFormat(use24Hour: Boolean) =
+    SimpleDateFormat(if (use24Hour) "HH:mm" else "h:mm", Locale.getDefault())
