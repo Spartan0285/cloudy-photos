@@ -1,0 +1,148 @@
+package com.adam.photoframe
+
+import com.adam.photoframe.airplay.LiveHls
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.util.Locale
+
+class ReliabilityTest {
+    private val a = Photo("a", "local-a")
+    private val b = Photo("b", "local-b")
+    private val shared = Photo("shared", "shared")
+    private val initial = SourcePlaylist(mapOf("one" to listOf(a, shared), "two" to listOf(shared, b)))
+
+    @Test fun offlineRemovalSurvivesRestartAndKeepsSharedItems() {
+        val restart = SourcePlaylist.decode(initial.encode()).select(listOf("two"))
+        assertEquals(listOf(shared, b), restart.visible(emptySet()))
+        val removed = SourcePlaylist.decode(restart.select(emptyList()).encode())
+        assertTrue(removed.visible(emptySet()).isEmpty())
+    }
+
+    @Test fun outageIsDifferentFromEmptyAndHidden() {
+        val result = initial.select(listOf("one", "two"), mapOf("one" to null, "two" to emptyList()))
+        assertEquals(listOf(a, shared), result.visible(emptySet()))
+        assertTrue(result.visible(setOf(a.id, shared.id)).isEmpty())
+        assertEquals(listOf(shared), result.visible(setOf(a.id)))
+    }
+
+    @Test fun simultaneousRefreshesShareWorkAndRevisionChangesDoNotWait() = runBlocking {
+        val refresh = SharedRefresh<Int, Int>(this)
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val waiting = List(10) { async(start = CoroutineStart.UNDISPATCHED) {
+            refresh.run(1) { calls++; gate.await(); 1 }
+        } }
+        waiting.first().cancel()
+        assertEquals(2, refresh.run(2) { 2 })
+        gate.complete(Unit)
+        assertEquals(List(9) { 1 }, waiting.drop(1).awaitAll())
+        assertEquals(1, calls)
+    }
+
+    @Test fun pendingCheckSurvivesFailureAndBacksOff() {
+        assertEquals("1.085", UpdateManager.pendingAfterCheck("1.085", null))
+        assertEquals("", UpdateManager.pendingAfterCheck("1.085", UpdateChecker.ReleaseCheck(null)))
+        assertFalse(UpdateManager.retryDue(1_800_001, 1))
+        assertTrue(UpdateManager.retryDue(21_600_001, 1))
+        assertTrue(UpdateManager.inWindow(1, 22, 3))
+        assertFalse(UpdateManager.inWindow(3, 22, 3))
+        assertTrue(UpdateChecker.isNewer("1.085", "1.084"))
+    }
+
+    @Test fun onlyVerifiedStagedBytesAreReusable() {
+        val file = File.createTempFile("staged", ".test")
+        try {
+            val update = UpdateChecker.Update("2", "", "", 3,
+                "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            file.writeText("abc")
+            assertTrue(UpdateChecker.verified(file, update))
+            file.writeText("def")
+            assertFalse(UpdateChecker.verified(file, update))
+            file.writeText("a")
+            assertFalse(UpdateChecker.verified(file, update))
+        } finally { file.delete() }
+    }
+
+    @Test(timeout = 3000) fun commandTimeoutAndFailureAreBounded() {
+        assertNull(BoundedProcess.output(listOf("sleep", "10"), 100))
+        assertNull(BoundedProcess.output(listOf("false"), 1000))
+        assertEquals("ok", BoundedProcess.output(listOf("printf", "ok"), 1000))
+    }
+
+    @Test fun cancellingColdScanStopsReads() = runBlocking {
+        var calls = 0
+        val worker = launch(start = CoroutineStart.UNDISPATCHED) {
+            WifiController.awaitResults { calls++; emptyList() }
+        }
+        worker.cancelAndJoin()
+        assertEquals(1, calls)
+    }
+
+    @Test fun hlsDurationsAreIndependentOfDeviceLocale() {
+        val old = Locale.getDefault()
+        try {
+            val hls = LiveHls()
+            hls.addSegment(0, byteArrayOf(), 0.5)
+            val playlists = listOf(Locale.US, Locale.FRANCE, Locale.GERMANY).map {
+                Locale.setDefault(it)
+                hls.playlist()
+            }
+            assertEquals(1, playlists.distinct().size)
+            assertTrue(playlists.first().contains("#EXTINF:0.500,"))
+        } finally { Locale.setDefault(old) }
+    }
+
+    @Test fun scheduleCacheExpiresAndLiveGamesAreNeverReused() {
+        val game = WidgetData.SportsGame("UPCOMING", "", "", "", "", 0, 0, "", "", "", "", "", false)
+        var now = 0L
+        val cache = ScheduleCache { now }
+        assertEquals(game, cache.get(2) { game })
+        assertEquals(game, cache.get(2) { error("unexpected fetch") })
+        now += 1_800_000L
+        val live = game.copy(state = "LIVE")
+        assertEquals(live, cache.get(2) { live })
+        assertNull(cache.get(2) { null })
+        SportsCache.remember(true, 2, live)
+        assertEquals(live, SportsCache.last(true, 2)?.game)
+        assertNull(SportsCache.last(false, 2))
+    }
+
+    @Test fun incompleteRostersCannotReplaceOfflineTeams() {
+        assertNull(SportsTeams.parse("""{"teams":[]}""", false))
+        assertNull(SportsTeams.parse("bad response", true))
+    }
+
+    @Test fun stoppingCastTwiceClosesActiveAndLateClients() {
+        repeat(20) {
+            val clients = com.adam.photoframe.airplay.SessionClients()
+            val first = java.net.Socket()
+            val late = java.net.Socket()
+            assertTrue(clients.add(first))
+            clients.close()
+            clients.close()
+            assertTrue(first.isClosed)
+            assertFalse(clients.add(late))
+            assertTrue(late.isClosed)
+        }
+    }
+
+    @Test fun missingSituationStillDisplaysQuarterAndScores() {
+        val body = """{"events":[{"competitions":[{"competitors":[
+            {"id":"12","homeAway":"home","score":7},{"id":"27","homeAway":"away","score":3}],
+            "status":{"period":2,"displayClock":"4:59","type":{"state":"in"}}}]}]}"""
+        val result = Nfl.parse(body, 12)!!
+        assertEquals("2nd 4:59", result.statusLine)
+        assertEquals(7, result.homeScore)
+        assertTrue(result.possession.isEmpty() && result.downAndDistance.isEmpty())
+    }
+
+    @Test fun completeFeedRefreshesLabelsByPermanentId() {
+        val teams = SportsTeams.mlb.joinToString { t ->
+            """{"id":${t.id},"teamName":"Team ${t.id}","abbreviation":"${t.abbreviation}"}"""
+        }
+        val result = SportsTeams.parse("""{"teams":[$teams]}""", false)!!
+        assertEquals("Team 147", result.single { it.id == 147 }.name)
+    }
+}

@@ -33,13 +33,10 @@ object WifiController {
             listOf("su", "-c", cmd.joinToString(" "))   // last resort; breaks on spaces
         )
         for (full in forms) {
-            try {
-                val p = ProcessBuilder(full).redirectErrorStream(true).start()
-                val out = p.inputStream.bufferedReader().use { it.readText() }
-                val code = p.waitFor()
-                if (code == 0 && !out.contains("invalid uid") && !out.contains("not permitted") &&
-                    !out.contains("inaccessible or not found")) return out
-            } catch (_: Exception) { /* try next form */ }
+            if (Thread.currentThread().isInterrupted) return null
+            val out = BoundedProcess.output(full, 2500L) ?: continue
+            if (!out.contains("not permitted") && !out.contains("not found") &&
+                !out.contains("invalid uid")) return out
         }
         return null
     }
@@ -63,11 +60,11 @@ object WifiController {
      */
     suspend fun scan(): List<Net> {
         su("cmd", "wifi", "start-scan")
-        return awaitResults { readResults() }
+        return awaitResults { kotlinx.coroutines.runInterruptible { readResults() } }
     }
 
     // start-scan only enqueues work. Keep "Scanning…" visible on a cold cache.
-    internal suspend fun awaitResults(read: () -> List<Net>): List<Net> {
+    internal suspend fun awaitResults(read: suspend () -> List<Net>): List<Net> {
         for (wait in listOf(0L, 350L, 650L, 1000L, 1500L, 2000L)) {
             kotlinx.coroutines.delay(wait)
             val networks = read()

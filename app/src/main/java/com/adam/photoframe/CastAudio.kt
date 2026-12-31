@@ -18,6 +18,7 @@ import java.nio.ByteBuffer
  * PCM is simply dropped. Build players with [buildPlayer] instead of a bare ExoPlayer.Builder so the tap
  * is in place.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object CastAudio {
 
     @Volatile private var encoder: AacEncoder? = null

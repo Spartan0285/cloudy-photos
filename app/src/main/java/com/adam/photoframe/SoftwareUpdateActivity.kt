@@ -144,13 +144,13 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         busy = true
         showStatus("Checking for updates\u2026")
         lifecycleScope.launch {
-            val upd = withContext(Dispatchers.IO) {
-                UpdateChecker.check(UpdateManager.currentVersion(this@SoftwareUpdateActivity))
-            }
-            prefs.pendingUpdateVersion = upd?.version ?: ""
-            prefs.lastUpdateCheck = System.currentTimeMillis()
+            val result = UpdateManager.check(this@SoftwareUpdateActivity, prefs)
             busy = false
-            if (upd != null) showUpdateCard(upd) else showUpToDate()
+            when {
+                result == null -> showCheckResult("Couldn’t check for updates. Check your connection.")
+                result.update != null -> showUpdateCard(result.update)
+                else -> showCheckResult("Your frame is up to date.")
+            }
         }
     }
 
@@ -230,7 +230,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         progress.isIndeterminate = false; progress.progress = 0; status.text = "Downloading\u2026 0%"
         val ctx = this
         lifecycleScope.launch {
-            val apk = UpdateChecker.download(ctx, upd.apkUrl) { pct ->
+            val apk = UpdateChecker.download(ctx, upd) { pct ->
                 runOnUiThread {
                     if (pct < 0) { progress.isIndeterminate = true; status.text = "Downloading\u2026" }
                     else { progress.isIndeterminate = false; progress.progress = pct; status.text = "Downloading\u2026 $pct%" }
@@ -258,7 +258,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         }
     }
 
-    private fun showUpToDate() {
+    private fun showCheckResult(message: String) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
             background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(16).toFloat() }
@@ -271,7 +271,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
             val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT); lp.topMargin = dp(12); layoutParams = lp
         })
         box.addView(TextView(this).apply {
-            text = "Your frame is up to date."; setTextColor(VALUE); typeface = tfReg
+            text = message; setTextColor(VALUE); typeface = tfReg
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT); lp.topMargin = dp(4); layoutParams = lp
         })
@@ -309,7 +309,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
     private fun fmtSize(bytes: Long): String {
         if (bytes <= 0) return "Update"
         val mb = bytes / 1_000_000.0
-        return if (mb >= 10) String.format("%.0f MB", mb) else String.format("%.1f MB", mb)
+        return if (mb >= 10) String.format(java.util.Locale.getDefault(), "%.0f MB", mb) else String.format(java.util.Locale.getDefault(), "%.1f MB", mb)
     }
 
     // ---------------- Shared row/style helpers (mirror SettingsActivity) ----------------
@@ -397,7 +397,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
 
     private fun fmtHour(h: Int): String {
         val h12 = when { h == 0 -> 12; h > 12 -> h - 12; else -> h }
-        return String.format("%d:00 %s", h12, if (h < 12) "AM" else "PM")
+        return String.format(java.util.Locale.getDefault(), "%d:00 %s", h12, if (h < 12) "AM" else "PM")
     }
 
     private fun finishToFrame() {

@@ -6,7 +6,8 @@ internal data class SportsTeam(val id: Int, val name: String, val abbreviation: 
 }
 
 internal object SportsTeams {
-    val mlb = listOf(
+    // Bundled rosters are always usable offline. Refresh labels and additions by stable feed ID.
+    @Volatile var mlb = listOf(
         SportsTeam(108, "Angels", "LAA", 0xFFBA0021.toInt()),
         SportsTeam(117, "Astros", "HOU", 0xFF002D62.toInt()),
         SportsTeam(133, "Athletics", "ATH", 0xFF003831.toInt()),
@@ -38,7 +39,8 @@ internal object SportsTeams {
         SportsTeam(145, "White Sox", "CHW", 0xFF000000.toInt()),
         SportsTeam(147, "Yankees", "NYY", 0xFF132448.toInt()),
     )
-    val nfl = listOf(
+        private set
+    @Volatile var nfl = listOf(
         SportsTeam(25, "49ers", "SF", 0xFFAA0000.toInt()),
         SportsTeam(3, "Bears", "CHI", 0xFF0B1C3A.toInt()),
         SportsTeam(4, "Bengals", "CIN", 0xFFFB4F14.toInt()),
@@ -72,4 +74,40 @@ internal object SportsTeams {
         SportsTeam(10, "Titans", "TEN", 0xFF4495D2.toInt()),
         SportsTeam(16, "Vikings", "MIN", 0xFF4F2683.toInt()),
     )
+        private set
+
+    private val lastCheck = mutableMapOf<Boolean, Long>()
+
+    fun refresh(football: Boolean) {
+        val now = System.currentTimeMillis()
+        synchronized(lastCheck) {
+            if (now - (lastCheck[football] ?: 0L) in 0 until 86_400_000L) return
+            lastCheck[football] = now
+        }
+        val url = if (football) "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams"
+            else "https://statsapi.mlb.com/api/v1/teams?sportId=1&activeStatus=Y"
+        val updated = WidgetData.get(url)?.let { parse(it, football) }
+        if (updated == null) synchronized(lastCheck) { lastCheck.remove(football) }
+        else if (football) nfl = updated else mlb = updated
+    }
+
+    internal fun parse(raw: String, football: Boolean): List<SportsTeam>? = runCatching {
+        val root = org.json.JSONObject(raw)
+        val teams = if (football) root.getJSONArray("sports").getJSONObject(0)
+            .getJSONArray("leagues").getJSONObject(0).getJSONArray("teams") else root.getJSONArray("teams")
+        val known = (if (football) nfl else mlb).associateBy { it.id }
+        val roster = (0 until teams.length()).map { i ->
+            val row = teams.getJSONObject(i)
+            val team = if (football) row.getJSONObject("team") else row
+            val id = team.getInt("id")
+            val name = team.getString(if (football) "name" else "teamName")
+            val abbr = team.getString("abbreviation")
+            require(id > 0 && name.isNotBlank() && abbr.matches(Regex("[A-Z0-9]{2,5}")))
+            val color = team.optString("color").toIntOrNull(16)?.or(0xFF000000.toInt())
+                ?: known[id]?.color ?: 0xFF243954.toInt()
+            SportsTeam(id, name, abbr, color)
+        }
+        require(roster.map { it.id }.toSet().containsAll(known.keys))
+        roster.distinctBy { it.id }.sortedBy { it.name }
+    }.getOrNull()
 }

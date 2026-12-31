@@ -6,11 +6,14 @@ import org.json.JSONObject
 internal object Nfl {
     private const val BASE = "https://site.api.espn.com/apis/site/v2/sports/football/nfl"
 
+    private val schedules = ScheduleCache()
+
     fun game(teamId: Int): WidgetData.SportsGame? {
-        val week = WidgetData.get("$BASE/scoreboard")?.let { parse(it, teamId) }
-        if (week != null && week.state in listOf("LIVE", "UPCOMING")) return week
-        val schedule = WidgetData.get("$BASE/teams/$teamId/schedule")?.let { parse(it, teamId) }
-        return if (schedule == null || schedule.state == "NONE") week ?: schedule else schedule
+        val week = WidgetData.get("$BASE/scoreboard")?.let { parse(it, teamId) } ?: return null
+        if (week.state != "NONE") return week
+        return schedules.get(teamId) {
+            WidgetData.get("$BASE/teams/$teamId/schedule")?.let { parse(it, teamId) }
+        }
     }
 
     internal fun parse(body: String, teamId: Int): WidgetData.SportsGame? = runCatching {
@@ -29,6 +32,8 @@ internal object Nfl {
             if (h.id != teamId && a.id != teamId) return@mapNotNull null
             val status = game.optJSONObject("status") ?: event.optJSONObject("status") ?: return@mapNotNull null
             val type = status.optJSONObject("type") ?: return@mapNotNull null
+            if (type.optString("name") in setOf("STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_CANCELLED"))
+                return@mapNotNull null
             val state = when (type.optString("state")) {
                 "in" -> "LIVE"
                 "post" -> if (type.optBoolean("completed")) "FINAL" else return@mapNotNull null

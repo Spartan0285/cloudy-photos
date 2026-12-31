@@ -70,12 +70,19 @@ object ICloudSharedAlbum {
     /** Photos with resolved https download URLs (reactions attached) plus the album's comments, in
      *  ONE network pass. Either list is empty on failure. */
     fun fetchAlbum(link: String, withActivity: Boolean = true): Pair<List<Photo>, List<AlbumComment>> {
-        val token = extractToken(link) ?: run { Log.w(TAG, "No token in: $link"); return emptyList<Photo>() to emptyList() }
+        val token = extractToken(link) ?: run { Log.w(TAG, "Missing shared album identifier"); return emptyList<Photo>() to emptyList() }
         // New CloudKit flow first; fall back to legacy webstream for old # links (no comments there).
         val ck = try { fetchViaCloudKit(token, withActivity) } catch (e: Exception) { Log.w(TAG, "CloudKit failed", e); emptyList<Photo>() to emptyList() }
         if (ck.first.isNotEmpty()) return ck
         val ws = try { fetchViaWebstream(token) } catch (e: Exception) { Log.w(TAG, "webstream failed", e); emptyList() }
         return ws to emptyList()
+    }
+
+    /** Require a complete asset listing before replacing a known-good playlist. */
+    internal fun fetchPlaylist(token: String): List<Photo>? {
+        val cloud = runCatching { fetchViaCloudKit(token, true, strict = true).first }.getOrNull()
+        if (cloud != null) return cloud
+        return runCatching { fetchViaWebstream(token, strict = true) }.getOrNull()
     }
 
     /** Returns photos with resolved https download URLs, or empty on failure. */
@@ -230,8 +237,8 @@ object ICloudSharedAlbum {
         return nc.optJSONObject("value") ?: nc
     }
 
-    private fun fetchViaCloudKit(key: String, withActivity: Boolean): Pair<List<Photo>, List<AlbumComment>> {
-        val ctx = resolveShared(key) ?: return emptyList<Photo>() to emptyList()
+    private fun fetchViaCloudKit(key: String, withActivity: Boolean, strict: Boolean = false): Pair<List<Photo>, List<AlbumComment>> {
+        val ctx = resolveShared(key) ?: error("No shared context")
 
         // Page through the asset records.
         val queryUrl = URL(
@@ -250,7 +257,12 @@ object ICloudSharedAlbum {
                 .put("zoneID", ctx.zoneID)
                 .put("resultsLimit", PAGE)
             if (marker != null) body.put("continuationMarker", marker)
-            val resp = postJson(queryUrl, body.toString()) ?: break
+            val resp = postJson(queryUrl, body.toString())
+            if (resp == null) {
+                if (strict) error("Incomplete album page")
+                break
+            }
+            if (strict) check(resp.has("records") && !resp.has("serverErrorCode"))
             val records = resp.optJSONArray("records") ?: JSONArray()
             for (i in 0 until records.length()) {
                 val rec = records.optJSONObject(i) ?: continue
@@ -273,6 +285,7 @@ object ICloudSharedAlbum {
         } while (marker != null && masters.size < MAX_PHOTOS && guard < 60)
 
         val photos = masters.mapNotNull { masterToPhoto(it, captions) }
+        if (strict && masters.isNotEmpty() && photos.isEmpty()) error("No usable assets")
         if (!withActivity || photos.isEmpty()) return photos to emptyList()
 
         // Best-effort: one activity pass yields BOTH reactions (attached per photo) and the
@@ -421,11 +434,13 @@ object ICloudSharedAlbum {
 
     // ---------------- Legacy webstream (old "Public Website" links) ----------------
 
-    private fun fetchViaWebstream(token: String): List<Photo> {
-        val (host, stream) = fetchWebstream(token) ?: return emptyList()
+    private fun fetchViaWebstream(token: String, strict: Boolean = false): List<Photo> {
+        val (host, stream) = fetchWebstream(token) ?: error("Stream unavailable")
+        if (strict) check(stream.optJSONArray("photos") != null)
         val photos = parseWebstreamPhotos(stream)
         if (photos.isEmpty()) return emptyList()
         val urls = resolveWebstreamUrls(host, token, photos.map { it.guid })
+        if (strict) check(photos.all { it.checksum in urls })
         return photos.mapNotNull { p ->
             val u = urls[p.checksum] ?: return@mapNotNull null
             Photo(id = "icloud:${p.guid}", uri = u, width = p.width, height = p.height,

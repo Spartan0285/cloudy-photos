@@ -1,118 +1,131 @@
 package com.adam.photoframe
 
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
+import android.util.AtomicFile
+import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Merges all configured sources into one playlist. */
+/** A missing result is a failed fetch. An empty list is a successful deletion. */
+internal class SourcePlaylist(private val entries: Map<String, List<Photo>> = emptyMap()) {
+    fun select(keys: List<String>, updates: Map<String, List<Photo>?> = emptyMap()) =
+        SourcePlaylist(keys.associateWith { updates[it] ?: entries[it].orEmpty() })
+
+    fun visible(hidden: Set<String>) = entries.values.asSequence().flatten()
+        .filterNot { it.id in hidden }.distinctBy { it.id }.toList()
+
+    fun encode(): String = JSONObject().apply {
+        entries.forEach { (key, list) -> put(key, PhotoJson.encode(list)) }
+    }.toString()
+
+    companion object {
+        fun decode(text: String): SourcePlaylist {
+            // Old flat caches cannot prove album membership. Rebuild those from configured sources.
+            val obj = JSONObject(text)
+            return SourcePlaylist(obj.keys().asSequence().associateWith { PhotoJson.decode(obj.getString(it)) })
+        }
+    }
+}
+
+/** One application-wide writer. Waiters share work without cancelling another screen's refresh. */
+internal class SharedRefresh<K, V>(private val scope: CoroutineScope) {
+    private val lock = Mutex()
+    private var flight: Pair<K, Deferred<V>>? = null
+
+    suspend fun run(key: K, fetch: suspend () -> V): V {
+        val task = lock.withLock {
+            flight?.takeIf { it.first == key && it.second.isActive }?.second
+                ?: scope.async { fetch() }.also { flight = key to it }
+        }
+        return task.await()
+    }
+}
+
 class PhotoRepository(private val appContext: Context) {
     private val prefs = Prefs(appContext)
+    private val file = AtomicFile(File(appContext.filesDir, "playlist_cache.json"))
+    private val writer = Mutex()
+    private val refresh = SharedRefresh<Sources, Unit>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    private var playlist: SourcePlaylist? = null
+    @Volatile private var generation = 0L
+    @Volatile var showingDefaults = false
+        private set
 
-    // Last good playlist, persisted so a 24/7 frame shows photos INSTANTLY on restart instead of
-    // waiting out the ~minute-long CloudKit cold fetch. Reactions aren't cached (they refresh on
-    // the background reload); everything needed to display and group a slide is.
-    private val cacheFile get() = File(appContext.filesDir, "playlist_cache.json")
+    private data class Sources(val version: Long, val generation: Long, val folders: List<String>, val albums: List<String>) {
+        val keys = folders.map { "local:$it" } + albums.map { "album:$it" }
+    }
 
-    @Volatile var photos: List<Photo> = emptyList(); private set
-    /** True when [photos] is the bundled stock set (all real sources were empty/unreachable). */
-    @Volatile var showingDefaults: Boolean = false; private set
+    private fun sources() = Sources(prefs.sourceVersion, generation, prefs.localFolders.distinct(),
+        prefs.icloudAlbums.mapNotNull { ICloudSharedAlbum.extractToken(it) }.distinct())
 
-    // Serializes reloads so two can't race on [photos]/[showingDefaults] or interleave cache writes.
-    private val reloadMutex = Mutex()
+    private fun read(): SourcePlaylist = playlist ?: run {
+        val cache = try {
+            val raw = file.readFully().toString(Charsets.UTF_8)
+            if (raw.startsWith("[")) {
+                // 1.084 had a flat playlist. Only reuse photos whose membership is known.
+                val old = PhotoJson.decode(raw).associateBy { it.id }
+                val albums = sources().albums.associate { token ->
+                    "album:$token" to AlbumCache.load(appContext, token).mapNotNull { old[it.id] }
+                }
+                SourcePlaylist(albums)
+            } else SourcePlaylist.decode(raw)
+        } catch (_: Exception) { SourcePlaylist() }
+        playlist = cache
+        cache
+    }
 
-    /** Reload everything from all sources. Safe to call on a background dispatcher. Single-flighted. */
-    suspend fun reload(): List<Photo> = withContext(Dispatchers.IO) {
-        reloadMutex.withLock {
-            LocalFolderSource.requestScan(appContext, prefs.localFolders)
-            // give the scanner a moment to index freshly-dropped files
-            kotlinx.coroutines.delay(800)
-            val all = ArrayList<Photo>()
-            all.addAll(LocalFolderSource.scan(appContext, prefs.localFolders))
-            for (link in prefs.icloudAlbums) {
-                // Photos carry their own reactions (attached per-photo); comments are album-wide and
-                // aren't shown on the frame, so one activity pass for reactions is all we need.
-                all.addAll(try { ICloudSharedAlbum.fetch(link) } catch (_: Exception) { emptyList() })
-            }
-            // de-dup by id, then drop any the user hid from the frame
-            val seen = HashSet<String>()
-            val hidden = prefs.hiddenPhotos
-            val unique = all.filter { seen.add(it.id) && !hidden.contains(it.id) }
-            val ordered = if (prefs.shuffle) unique.shuffled()
-            else unique.sortedByDescending { it.dateTaken }
-            if (ordered.isEmpty()) {
-                // Everything was empty/unreachable. If we already have REAL photos loaded, keep them
-                // (a brief Wi-Fi blip must never swap the family photos for stock images). Only fall
-                // back to the bundled defaults on a true cold start with nothing yet.
-                if (photos.isNotEmpty() && !showingDefaults) return@withLock photos
-                showingDefaults = true
-                defaultPhotos().also { photos = it }
-            } else {
-                showingDefaults = false
-                photos = ordered
-                saveCache(ordered)
-                ordered
-            }
+    private fun save(next: SourcePlaylist) {
+        playlist = next
+        val out = try { file.startWrite() } catch (_: Exception) { return }
+        try {
+            out.write(next.encode().toByteArray())
+            file.finishWrite(out)
+        } catch (_: Exception) { file.failWrite(out) }
+    }
+
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        writer.withLock {
+            generation++
+            playlist = SourcePlaylist()
+            file.delete()
         }
     }
 
-    /** Populate [photos] from the last persisted playlist, without any network. Returns the list
-     *  (minus anything the user has since hidden), or empty if there's no usable cache. */
-    fun loadCache(): List<Photo> {
-        if (photos.isNotEmpty()) return photos
-        val list = try {
-            val f = cacheFile
-            if (!f.exists()) return emptyList()
-            val arr = JSONArray(f.readText())
-            val hidden = prefs.hiddenPhotos
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                if (hidden.contains(id)) return@mapNotNull null
-                Photo(
-                    id = id,
-                    uri = o.optString("uri"),
-                    fallbackUri = o.optString("fallbackUri").takeIf { it.isNotEmpty() },
-                    width = o.optInt("width"),
-                    height = o.optInt("height"),
-                    dateTaken = o.optLong("dateTaken"),
-                    caption = o.optString("caption").takeIf { it.isNotEmpty() },
-                    source = o.optString("source"),
-                    isVideo = o.optBoolean("isVideo"),
-                    videoUrl = o.optString("videoUrl").takeIf { it.isNotEmpty() }
-                )
-            }
-        } catch (_: Exception) { emptyList() }
-        if (list.isNotEmpty()) { photos = list; showingDefaults = false }
-        return list
+    suspend fun loadCache(library: Boolean = false): List<Photo> = withContext(Dispatchers.IO) {
+        writer.withLock {
+            val selected = read().select(sources().keys)
+            val items = selected.visible(if (library) emptySet() else prefs.hiddenPhotos)
+            if (!library) showingDefaults = false
+            if (library || !prefs.shuffle) items.sortedByDescending { it.dateTaken } else items.shuffled()
+        }
     }
 
-    private fun saveCache(list: List<Photo>) {
-        try {
-            val arr = JSONArray()
-            for (p in list) {
-                arr.put(JSONObject().apply {
-                    put("id", p.id); put("uri", p.uri)
-                    p.fallbackUri?.let { put("fallbackUri", it) }
-                    put("width", p.width); put("height", p.height)
-                    put("dateTaken", p.dateTaken)
-                    p.caption?.let { put("caption", it) }
-                    put("source", p.source)
-                    put("isVideo", p.isVideo)
-                    p.videoUrl?.let { put("videoUrl", it) }
-                })
+    suspend fun reload(library: Boolean = false): List<Photo> {
+        val config = sources()
+        refresh.run(config) {
+            val results = mutableMapOf<String, List<Photo>?>()
+            if (config.folders.any { it != "*" && File(it).isDirectory }) {
+                runCatching { LocalFolderSource.requestScan(appContext, config.folders) }
+                delay(800)
             }
-            // Atomic write: a crash/concurrent write mid-writeText would leave truncated JSON. Write a
-            // temp file, then rename into place.
-            val f = cacheFile
-            val tmp = File(f.parentFile, "${f.name}.tmp")
-            tmp.writeText(arr.toString())
-            if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() }
-        } catch (_: Exception) { /* cache is best-effort */ }
+            for (folder in config.folders) {
+                if (config != sources()) return@run
+                results["local:$folder"] = LocalFolderSource.scan(appContext, listOf(folder))
+            }
+            for (token in config.albums) {
+                if (config != sources()) return@run
+                results["album:$token"] = ICloudSharedAlbum.fetchPlaylist(token)
+            }
+            writer.withLock {
+                if (config == sources()) save(read().select(config.keys, results))
+            }
+        }
+        val items = loadCache(library)
+        if (items.isNotEmpty() || library) return items
+        showingDefaults = true
+        return withContext(Dispatchers.IO) { defaultPhotos() }
     }
 
     /** Bundled Pexels landscapes shown until the user adds their own photos/albums. */
@@ -137,7 +150,7 @@ class PhotoRepository(private val appContext: Context) {
      * stock defaults are showing, so the new-photo banner only fires for real arrivals.
      */
     fun detectNewPhotos(current: List<Photo>): List<Photo> {
-        if (showingDefaults || current.isEmpty()) return emptyList()
+        if (current.isEmpty() || current.first().id.startsWith("default:")) return emptyList()
         val known = prefs.knownPhotoIds
         val curIds = current.map { it.id }.toSet()
         val fresh = if (known.isEmpty()) emptyList() else current.filter { it.id !in known }

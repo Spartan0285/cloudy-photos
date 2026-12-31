@@ -71,7 +71,12 @@ object Storage {
         try {
             coil.Coil.imageLoader(ctx).apply { diskCache?.clear(); memoryCache?.clear() }
         } catch (_: Throwable) {}
-        dirDelete(photoCacheDir(ctx))   // the slideshow's separate 1 GB loader cache (Coil recreates it on next use)
+        runCatching {
+            (ctx.applicationContext as CloudyApp).slideshowLoader.apply {
+                diskCache?.clear()
+                memoryCache?.clear()
+            }
+        }
         dirDelete(File(ctx.cacheDir, "albumcovers"))
     }
 

@@ -48,12 +48,13 @@ import java.io.File
  * and a Shared Albums tab (album cards + Add tile). Replaces the album list that used to
  * live inside Settings.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class GalleryActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityGalleryBinding
     private lateinit var prefs: Prefs
 
-    private val repo by lazy { PhotoRepository(this) }
+    private val repo by lazy { (application as CloudyApp).repository }
     private var allPhotos: List<Photo> = emptyList()
     private var visiblePhotos: List<Photo> = emptyList()   // allPhotos after the photos/videos filter
     private var mediaFilter = MediaFilter.ALL
@@ -263,8 +264,6 @@ class GalleryActivity : AppCompatActivity() {
             b.frameTabs.setExpandedInstant(if (showingAlbums) FrameTabsView.Tab.ALBUMS else FrameTabsView.Tab.LIBRARY)
         }
         updateSwitcherVisibility()
-        loadPhotos()
-        refreshMeta()
     }
 
     private val idle by lazy { IdleReturn(this) { CastState.isCasting } }   // don't return to the frame while ANY screen is casting
@@ -284,6 +283,7 @@ class GalleryActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         albumAdapter.notifyDataSetChanged()
+        if (loadedRevision != prefs.sourceVersion) loadPhotos()
         refreshMeta()
         idle.reset()
         if (currentVideoVH != null) { seekHandler.removeCallbacks(seekTick); seekHandler.post(seekTick) }
@@ -354,19 +354,23 @@ class GalleryActivity : AppCompatActivity() {
 
     // ---------------- Library (all photos) ----------------
 
+    private var loadedRevision = -1L
+    private var libraryJob: kotlinx.coroutines.Job? = null
+    private var metaJob: kotlinx.coroutines.Job? = null
+    private var metaRevision = -1L
+
     private fun loadPhotos() {
-        // Cache-first. The always-on slideshow keeps a persisted playlist fresh (every ~15 min), so
-        // the Library opens INSTANTLY from that cache instead of re-fetching every shared album over
-        // the network on each open — the old path took ~a minute and usually lost the race with the
-        // idle-return, leaving the grid empty. Only cold-fetch when there's no cache yet.
-        val cached = repo.loadCache()
-        if (cached.isNotEmpty()) { allPhotos = cached; applyFilter() }
-        // Refresh URLs in the background even when we showed the cache: cells whose thumbnail isn't
-        // local yet need a FRESH (unexpired) derivative URL, and new photos should appear. Thumbnails
-        // we already have stay put (they load from the local ThumbStore regardless of URL).
-        lifecycleScope.launch {
-            val list = withContext(Dispatchers.IO) { repo.reload() }
-            if (list.isNotEmpty() && !repo.showingDefaults) { allPhotos = list; applyFilter() }
+        libraryJob?.cancel()
+        loadedRevision = prefs.sourceVersion
+        libraryJob = lifecycleScope.launch {
+            val cached = repo.loadCache(library = true)
+            if (loadedRevision != prefs.sourceVersion) return@launch
+            allPhotos = cached
+            applyFilter()
+            val fresh = repo.reload(library = true)
+            if (loadedRevision != prefs.sourceVersion) return@launch
+            allPhotos = fresh
+            applyFilter()
         }
     }
 
@@ -607,7 +611,10 @@ class GalleryActivity : AppCompatActivity() {
     // ---------------- Shared Albums ----------------
 
     private fun refreshMeta() {
-        lifecycleScope.launch {
+        if (metaJob?.isActive == true && metaRevision == prefs.sourceVersion) return
+        metaJob?.cancel()
+        metaRevision = prefs.sourceVersion
+        metaJob = lifecycleScope.launch {
             val links = prefs.icloudAlbums
             val have = prefs.cachedAlbumMeta().associateBy { it.token }.toMutableMap()
             for (link in links) {
@@ -616,6 +623,7 @@ class GalleryActivity : AppCompatActivity() {
                 if (existing?.coverPath != null && File(existing.coverPath).exists()) continue
                 val m = withContext(Dispatchers.IO) { ICloudSharedAlbum.fetchMeta(link, coverDir()) }
                     ?: existing ?: AlbumMeta(tok, "Shared Album", "", null)
+                if (metaRevision != prefs.sourceVersion) return@launch
                 have[tok] = m
                 prefs.cacheAlbumMeta(links.mapNotNull { l -> ICloudSharedAlbum.extractToken(l)?.let { have[it] } })
                 albumAdapter.notifyDataSetChanged()

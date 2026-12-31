@@ -74,6 +74,9 @@ class WidgetsActivity : AppCompatActivity() {
     private var sportsJob: kotlinx.coroutines.Job? = null
     private val sportsRefresh = Runnable { loadSports(refresh = true) }
     private val newsHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var newsJob: kotlinx.coroutines.Job? = null
+    private var newsTopicLoaded: String? = null
+    private var dashboardActive = false
     private val newsRefresh = Runnable { loadNews() }
     private var newsHeadlines: List<WidgetData.Headline> = emptyList()
     private var newsIndex = 0
@@ -140,13 +143,16 @@ class WidgetsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         idle.reset()
+        dashboardActive = true
+        lifecycleScope.launch(Dispatchers.IO) { SportsTeams.refresh(prefs.widgetNfl) }
         if (editMode) startJiggle() else {
             loadSports()
-            scheduleNews()
-            scheduleNewsRotation()
+            resumeNews()
         }
     }
     override fun onPause() {
+        dashboardActive = false
+        pauseNews()
         super.onPause(); idle.cancel()
         sportsHandler.removeCallbacks(sportsRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
         sportsJob?.cancel()
@@ -309,7 +315,7 @@ class WidgetsActivity : AppCompatActivity() {
     }
 
     private fun renderAll() {
-        loadWeather(); buildClock(); buildCalendar(); loadNews()
+        loadWeather(); buildClock(); buildCalendar()
     }
 
     /** The cards are ~2.4× an iPhone small widget, so all content type is scaled up to match. */
@@ -475,20 +481,43 @@ class WidgetsActivity : AppCompatActivity() {
 
     // ---------------- News (square: image behind one headline) ----------------
 
+    private fun pauseNews() {
+        newsJob?.cancel()
+        newsHandler.removeCallbacks(newsRefresh)
+        newsHandler.removeCallbacks(newsRotate)
+        if (newsCard !in flipping) {
+            newsCard.animate().cancel()
+            newsCard.alpha = 1f
+        }
+    }
+
+    private fun resumeNews() {
+        if (!dashboardActive || editMode) return
+        if (newsTopicLoaded != prefs.widgetNewsTopic || newsHeadlines.isEmpty()) loadNews()
+        else { scheduleNews(); scheduleNewsRotation() }
+    }
+
     private fun loadNews() {
-        if (newsHeadlines.isEmpty()) placeholder(newsCard, "News\u2026")
-        lifecycleScope.launch {
-            val list = withContext(Dispatchers.IO) { WidgetData.topHeadlines(prefs.widgetNewsTopic) }
-            if (list.isEmpty()) {
-                // Fall back to the single-headline path so the card still shows something.
-                val h = withContext(Dispatchers.IO) { WidgetData.topHeadline(prefs.widgetNewsTopic) }
-                if (h == null) { if (newsHeadlines.isEmpty()) placeholder(newsCard, "News unavailable") }
-                else { newsHeadlines = listOf(h); newsIndex = 0; renderHeadline(h) }
-            } else {
-                newsHeadlines = list; newsIndex = 0; renderHeadline(list[0])
+        if (!dashboardActive || editMode || flippedCard === newsCard) return
+        val topic = prefs.widgetNewsTopic
+        newsJob?.cancel()
+        if (newsTopicLoaded != topic) {
+            newsHeadlines = emptyList()
+            placeholder(newsCard, "News…")
+        }
+        newsJob = lifecycleScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                WidgetData.topHeadlines(topic).ifEmpty { listOfNotNull(WidgetData.topHeadline(topic)) }
             }
-            scheduleNews()           // re-fetch the story list at the refresh interval
-            scheduleNewsRotation()   // fade through the stories at the rotation interval
+            if (!dashboardActive || editMode || flippedCard === newsCard || prefs.widgetNewsTopic != topic) return@launch
+            if (list.isNotEmpty()) {
+                newsTopicLoaded = topic
+                newsHeadlines = list
+                newsIndex = 0
+                renderHeadline(list.first())
+            } else if (newsHeadlines.isEmpty()) placeholder(newsCard, "News unavailable")
+            scheduleNews()
+            scheduleNewsRotation()
         }
     }
 
@@ -521,16 +550,17 @@ class WidgetsActivity : AppCompatActivity() {
 
     private fun scheduleNewsRotation() {
         newsHandler.removeCallbacks(newsRotate)
-        if (newsHeadlines.size < 2 || isDestroyed || isFinishing) return
+        if (!dashboardActive || editMode || newsHeadlines.size < 2 || isDestroyed || isFinishing) return
         newsHandler.postDelayed(newsRotate, prefs.widgetNewsRotateSec.coerceAtLeast(5) * 1000L)
     }
 
     /** Crossfade the news card to the next story in the blended list. */
     private fun rotateNews() {
-        if (newsHeadlines.size < 2 || (editMode && flippedCard == newsCard)) { scheduleNewsRotation(); return }
+        if (!dashboardActive || editMode || newsHeadlines.size < 2) { scheduleNewsRotation(); return }
         newsIndex = (newsIndex + 1) % newsHeadlines.size
         val next = newsHeadlines[newsIndex]
         newsCard.animate().alpha(0f).setDuration(260).withEndAction {
+            if (!dashboardActive || editMode || flippedCard === newsCard) return@withEndAction
             renderHeadline(next)
             newsCard.alpha = 0f
             newsCard.animate().alpha(1f).setDuration(260).start()
@@ -545,7 +575,12 @@ class WidgetsActivity : AppCompatActivity() {
         sportsHandler.removeCallbacks(sportsRefresh)
         val nfl = prefs.widgetNfl
         val team = prefs.followedTeam
-        if (!refresh) placeholder(sportsCard, "Loading ${team.name}…")
+        if (!dashboardActive) return
+        if (!refresh) {
+            val last = SportsCache.last(nfl, team.id)
+            if (last == null) placeholder(sportsCard, "Loading ${team.name}…")
+            else renderGame(last.game, nfl, last.time)
+        }
         fun shade(amount: Float) = androidx.core.graphics.ColorUtils.blendARGB(team.color, 0xFF101423.toInt(), amount)
         val bright = androidx.core.graphics.ColorUtils.calculateLuminance(team.color) > 0.22
         sportsCard.background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -556,22 +591,30 @@ class WidgetsActivity : AppCompatActivity() {
             }
             if (flippedCard === sportsCard) return@launch
             if (g == null) {
-                placeholder(sportsCard, "${team.name} unavailable")
+                val last = SportsCache.last(nfl, team.id)
+                if (last == null) placeholder(sportsCard, "${team.name} unavailable")
+                else renderGame(last.game, nfl, last.time)
                 if (!editMode) sportsHandler.postDelayed(sportsRefresh, 60_000L)
                 return@launch
             }
             if (!editMode && !DEV_MOCK_LIVE) {
                 sportsHandler.postDelayed(sportsRefresh, if (g.state == "LIVE") 20_000L else 60_000L)
             }
+            if (!DEV_MOCK_LIVE) SportsCache.remember(nfl, team.id, g)
             renderGame(g, nfl)
         }
     }
 
-    private fun renderGame(g: WidgetData.SportsGame, nfl: Boolean) {
+    private fun renderGame(g: WidgetData.SportsGame, nfl: Boolean, staleAt: Long? = null) {
         sportsCard.removeAllViews()
         val pad = dp(30)
         val col = LinearLayout(this@WidgetsActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad); gravity = Gravity.CENTER_HORIZONTAL }
-        col.addView(tv(15f, 0xFFB9C4D4.toInt(), bold, if (nfl) "NFL" else "MLB").apply { gravity = Gravity.CENTER; letterSpacing = 0.08f })
+        val leagueName = if (nfl) "NFL" else "MLB"
+        val heading = if (staleAt == null) leagueName else {
+            val stamp = java.text.SimpleDateFormat("MMM d, h:mm a", Locale.US).format(java.util.Date(staleAt))
+            "$leagueName · Last updated $stamp"
+        }
+        col.addView(tv(15f, 0xFFB9C4D4.toInt(), bold, heading).apply { gravity = Gravity.CENTER; letterSpacing = 0.08f })
 
         if (g.state == "NONE") {
             col.addView(tv(17f, Color.WHITE, semi, g.statusLine).apply { gravity = Gravity.CENTER; setPadding(0, dp(40), 0, 0) })
@@ -918,6 +961,7 @@ class WidgetsActivity : AppCompatActivity() {
         editCapsule.contentDescription = if (editMode) "Done" else "Edit"
         if (editMode) {
             sportsJob?.cancel()
+            pauseNews()
             // Pause the live refreshers so nothing rebuilds a card's front (wiping a flipped back) mid-edit.
             sportsHandler.removeCallbacks(sportsRefresh); newsHandler.removeCallbacks(newsRefresh); newsHandler.removeCallbacks(newsRotate)
             startJiggle()
@@ -928,8 +972,7 @@ class WidgetsActivity : AppCompatActivity() {
             flippedCard?.let { unflip(it) }
             stopJiggle()
             if (!turning) loadSports(refresh = true)
-            scheduleNews()
-            scheduleNewsRotation()
+            if (newsCard !in flipping) resumeNews()
         }
         animateEdit(editMode)
     }
@@ -1017,6 +1060,7 @@ class WidgetsActivity : AppCompatActivity() {
         card.postDelayed({
             cardBacks.remove(card)?.let { card.removeView(it) }
             if (dirty) { dirtyCards.remove(card); rebuildFront(card) }
+            else if (card === newsCard) resumeNews()
         }, 320)
     }
 
@@ -1155,7 +1199,7 @@ class WidgetsActivity : AppCompatActivity() {
 
     private fun scheduleNews() {
         newsHandler.removeCallbacks(newsRefresh)
-        if (isDestroyed || isFinishing) return
+        if (!dashboardActive || editMode || isDestroyed || isFinishing) return
         val ms = prefs.widgetNewsIntervalMin.coerceAtLeast(5) * 60_000L
         newsHandler.postDelayed(newsRefresh, ms)
     }

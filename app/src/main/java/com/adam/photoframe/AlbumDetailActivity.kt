@@ -44,6 +44,7 @@ import kotlinx.coroutines.withContext
  * shared album. Tap a photo to view it full-screen and swipe through; use Select to
  * hide photos from the slideshow rotation; or remove the whole album from the frame.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AlbumDetailActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityAlbumDetailBinding

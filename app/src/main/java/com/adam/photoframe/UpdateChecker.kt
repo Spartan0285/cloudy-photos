@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -26,10 +28,14 @@ object UpdateChecker {
     private const val REPO = "cloudy-photos"
     private const val RELEASES_API = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
 
-    data class Update(val version: String, val apkUrl: String, val notes: String, val sizeBytes: Long = 0L)
+    data class Update(val version: String, val apkUrl: String, val notes: String, val sizeBytes: Long = 0L,
+                      val digest: String = "")
 
-    /** Returns an [Update] if the latest release is newer than [currentVersion], else null. */
-    suspend fun check(currentVersion: String): Update? = withContext(Dispatchers.IO) {
+    data class ReleaseCheck(val update: Update?)
+    private val staging = Mutex()
+
+    /** A successful check may have no update. Null means the request failed. */
+    suspend fun check(currentVersion: String): ReleaseCheck? = withContext(Dispatchers.IO) {
         try {
             val conn = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000; readTimeout = 8000
@@ -41,49 +47,70 @@ object UpdateChecker {
                 val text = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(text)
                 val tag = json.optString("tag_name").removePrefix("v").removePrefix("V").trim()
-                if (tag.isEmpty() || !isNewer(tag, currentVersion)) return@withContext null
-                val assets = json.optJSONArray("assets") ?: return@withContext null
-                var apk: String? = null
-                var size = 0L
+                if (!tag.matches(Regex("[0-9]+(?:[.][0-9]+)*"))) return@withContext null
+                if (!isNewer(tag, currentVersion)) return@withContext ReleaseCheck(null)
+                val assets = json.getJSONArray("assets")
                 for (i in 0 until assets.length()) {
-                    val a = assets.optJSONObject(i) ?: continue
-                    if (a.optString("name").endsWith(".apk", true)) {
-                        apk = a.optString("browser_download_url"); size = a.optLong("size"); break
-                    }
+                    val asset = assets.getJSONObject(i)
+                    if (!asset.optString("name").endsWith(".apk", true)) continue
+                    return@withContext ReleaseCheck(Update(tag, asset.getString("browser_download_url"),
+                        json.optString("body"), asset.getLong("size"), asset.optString("digest")))
                 }
-                apk?.let { Update(tag, it, json.optString("body"), size) }
+                null
             } finally { conn.disconnect() }   // also runs if the read throws mid-stream
         } catch (e: Exception) { null }
     }
 
-    /** Downloads the APK to cache; returns the file or null on failure. [onProgress] reports 0..100
-     *  (or -1 when the total size is unknown) on a background thread. */
-    suspend fun download(ctx: Context, url: String, onProgress: ((Int) -> Unit)? = null): File? = withContext(Dispatchers.IO) {
-        try {
-            val out = File(ctx.cacheDir, "update.apk")
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000; readTimeout = 60000; instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "CloudyPhotos")
+    internal fun verified(file: File, update: Update): Boolean {
+        if (!file.isFile || update.sizeBytes <= 0 || file.length() != update.sizeBytes) return false
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                hash.update(buffer, 0, n)
             }
+        }
+        val hex = hash.digest().joinToString("") { "%02x".format(it) }
+        return update.digest.equals("sha256:$hex", ignoreCase = true)
+    }
+
+    /** Serialize manual and automatic downloads. Never expose a partial file to the installer. */
+    suspend fun download(ctx: Context, update: Update, onProgress: ((Int) -> Unit)? = null): File? =
+        withContext(Dispatchers.IO) { staging.withLock { stage(ctx, update, onProgress) } }
+
+    private fun stage(ctx: Context, update: Update, onProgress: ((Int) -> Unit)?): File? {
+        return run {
+            val out = File(ctx.cacheDir, "update.apk")
+            val partial = File(ctx.cacheDir, "update.part")
             try {
-                if (conn.responseCode != 200) return@withContext null
-                val total = conn.contentLengthLong
-                onProgress?.invoke(0)
-                conn.inputStream.use { input ->
-                    out.outputStream().use { output ->
-                        val buf = ByteArray(64 * 1024); var read = 0L; var n: Int; var lastPct = -1
-                        while (input.read(buf).also { n = it } >= 0) {
-                            output.write(buf, 0, n); read += n
-                            if (total > 0) {
-                                val pct = ((read * 100) / total).toInt()
-                                if (pct != lastPct) { lastPct = pct; onProgress?.invoke(pct) }
-                            } else onProgress?.invoke(-1)
+                if (verified(out, update)) return@run out
+                val conn = (URL(update.apkUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000; readTimeout = 60000; instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "CloudyPhotos")
+                }
+                try {
+                    if (conn.responseCode != 200) return@run null
+                    val total = conn.contentLengthLong
+                    onProgress?.invoke(0)
+                    conn.inputStream.use { input ->
+                        partial.outputStream().use { output ->
+                            val buf = ByteArray(64 * 1024); var read = 0L; var n: Int; var lastPct = -1
+                            while (input.read(buf).also { n = it } >= 0) {
+                                output.write(buf, 0, n); read += n
+                                if (total > 0) {
+                                    val pct = ((read * 100) / total).toInt()
+                                    if (pct != lastPct) { lastPct = pct; onProgress?.invoke(pct) }
+                                } else onProgress?.invoke(-1)
+                            }
                         }
                     }
-                }
-                out
-            } finally { conn.disconnect() }   // also runs if the stream read throws mid-download
-        } catch (e: Exception) { null }
+                    if (verified(partial, update) && partial.renameTo(out)) out else null
+                } finally { conn.disconnect() }
+            } catch (_: Exception) { null }
+            finally { partial.delete() }
+        }
     }
 
     /** Launches the system package installer for [apk]. User confirms the install. */
@@ -115,23 +142,10 @@ object UpdateChecker {
             listOf("su", "-c", cmd.joinToString(" "))
         )
         for (full in forms) {
-            var p: Process? = null
-            try {
-                p = ProcessBuilder(full).redirectErrorStream(true).start()
-                try { p.outputStream.close() } catch (_: Exception) {}   // we send no stdin
-                // Read on a daemon thread so a hung `su` (e.g. waiting on an interactive grant) can't
-                // block readText() forever; bound the whole call to 10s.
-                val sb = StringBuilder()
-                val reader = Thread {
-                    try { p!!.inputStream.bufferedReader().forEachLine { sb.append(it).append('\n') } }
-                    catch (_: Exception) {}
-                }.apply { isDaemon = true; start() }
-                if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) { p.destroyForcibly(); continue }
-                reader.join(1000)
-                val out = sb.toString()
-                if (p.exitValue() == 0 && !out.contains("not permitted") && !out.contains("not found") &&
-                    !out.contains("invalid uid")) return out
-            } catch (_: Exception) { try { p?.destroyForcibly() } catch (_: Exception) {} }
+            if (Thread.currentThread().isInterrupted) return null
+            val out = BoundedProcess.output(full, if (cmd.firstOrNull() == "pm") 30_000L else 5_000L) ?: continue
+            if (!out.contains("not permitted") && !out.contains("not found") &&
+                !out.contains("invalid uid")) return out
         }
         return null
     }

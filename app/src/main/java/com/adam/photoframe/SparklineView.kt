@@ -25,7 +25,19 @@ class SparklineView @JvmOverloads constructor(context: Context, attrs: Attribute
 
     fun setData(values: List<Float>, color: Int) {
         points = values; lineColor = color; line.color = color
-        requestLayout(); invalidate()
+        updateGradient()
+        invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateGradient()
+    }
+
+    private fun updateGradient() {
+        if (height <= 0) return
+        fill.shader = LinearGradient(0f, 0f, 0f, height.toFloat(),
+            (lineColor and 0x00FFFFFF) or 0x40000000, Color.TRANSPARENT, Shader.TileMode.CLAMP)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -52,8 +64,6 @@ class SparklineView @JvmOverloads constructor(context: Context, attrs: Attribute
         fillPath.lineTo(x(pts.size - 1), y(pts.last()))
         fillPath.lineTo(x(pts.size - 1), height.toFloat()); fillPath.close()
 
-        fill.shader = LinearGradient(0f, 0f, 0f, height.toFloat(),
-            (lineColor and 0x00FFFFFF) or 0x40000000, Color.TRANSPARENT, Shader.TileMode.CLAMP)
         canvas.drawPath(fillPath, fill)
         canvas.drawPath(path, line)
     }

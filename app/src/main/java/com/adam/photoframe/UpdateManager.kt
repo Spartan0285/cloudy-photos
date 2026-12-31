@@ -42,30 +42,37 @@ object UpdateManager {
         return false
     }
 
-    /** Called periodically from the slideshow. Safe to call often; self-throttles the network check. */
+    internal fun pendingAfterCheck(previous: String, result: UpdateChecker.ReleaseCheck?) =
+        if (result == null) previous else result.update?.version.orEmpty()
+
+    suspend fun check(ctx: Context, prefs: Prefs): UpdateChecker.ReleaseCheck? {
+        val result = UpdateChecker.check(currentVersion(ctx)) ?: return null
+        val prior = prefs.pendingUpdateVersion
+        prefs.pendingUpdateVersion = pendingAfterCheck(prior, result)
+        if (prior != prefs.pendingUpdateVersion) prefs.lastInstallAttempt = 0
+        prefs.lastUpdateCheck = System.currentTimeMillis()
+        return result
+    }
+
+    internal fun retryDue(now: Long, last: Long) =
+        last == 0L || now < last || now - last >= CHECK_INTERVAL
+
     fun tick(ctx: Context, prefs: Prefs, scope: CoroutineScope) {
         scope.launch {
             val now = System.currentTimeMillis()
-            if (now - prefs.lastUpdateCheck >= CHECK_INTERVAL) {
-                prefs.lastUpdateCheck = now
-                val upd = UpdateChecker.check(currentVersion(ctx))
-                prefs.pendingUpdateVersion = upd?.version ?: ""
-            }
-            if (!hasPendingUpdate(ctx, prefs)) return@launch
+            val fresh = if (retryDue(now, prefs.lastUpdateCheck)) check(ctx, prefs) ?: return@launch else null
+            if (!hasPendingUpdate(ctx, prefs) || !retryDue(now, prefs.lastInstallAttempt)) return@launch
             val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
             if (prefs.autoUpdate && inWindow(hour, prefs.updateWindowStart, prefs.updateWindowEnd)) {
-                installNow(ctx, prefs)
+                val update = (fresh ?: check(ctx, prefs))?.update ?: return@launch
+                prefs.lastInstallAttempt = now
+                installNow(ctx, prefs, update)
             }
         }
     }
 
-    /**
-     * Downloads and installs the latest update now. Silent via root if possible (returns true);
-     * otherwise launches the system installer prompt (returns false — a person taps "Install").
-     */
-    suspend fun installNow(ctx: Context, prefs: Prefs): Boolean = withContext(Dispatchers.IO) {
-        val upd = UpdateChecker.check(currentVersion(ctx)) ?: return@withContext false
-        val apk = UpdateChecker.download(ctx, upd.apkUrl) ?: return@withContext false
+    private suspend fun installNow(ctx: Context, prefs: Prefs, upd: UpdateChecker.Update): Boolean = withContext(Dispatchers.IO) {
+        val apk = UpdateChecker.download(ctx, upd) ?: return@withContext false
         if (UpdateChecker.rootAvailable() && UpdateChecker.installSilent(apk)) {
             prefs.pendingUpdateVersion = ""   // app will relaunch as the new version
             true

@@ -225,19 +225,30 @@ object WidgetData {
     fun mlbCapLogo(teamId: Int): String =
         if (teamId <= 0) "" else "https://www.mlbstatic.com/team-logos/team-cap-on-dark/$teamId.svg"
 
+    private val mlbSchedules = ScheduleCache()
+
     fun mlbGame(teamId: Int): SportsGame? {
-        // Window: a few days back (to catch a just-finished / live game) through next season's opener.
+        val near = mlbWindow(teamId, 7) ?: return null
+        if (near.state != "NONE") return near
+        return mlbSchedules.get(teamId) { mlbWindow(teamId, 333) }
+    }
+
+    private fun mlbWindow(teamId: Int, days: Int): SportsGame? {
         val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
         val cal = java.util.Calendar.getInstance()
         cal.add(java.util.Calendar.DAY_OF_YEAR, -3); val start = dayFmt.format(cal.time)
-        cal.add(java.util.Calendar.DAY_OF_YEAR, 333); val end = dayFmt.format(cal.time)
+        cal.add(java.util.Calendar.DAY_OF_YEAR, days); val end = dayFmt.format(cal.time)
         val body = get("https://statsapi.mlb.com/api/v1/schedule?sportId=1&teamId=$teamId&startDate=$start&endDate=$end&hydrate=linescore,team") ?: return null
         return try {
-            val dates = JSONObject(body).optJSONArray("dates") ?: return SportsGame("NONE","","","","",0,0,"No games scheduled","","","","",true)
+            val dates = JSONObject(body).getJSONArray("dates")
             val games = ArrayList<JSONObject>()
             for (i in 0 until dates.length()) {
                 val g = dates.optJSONObject(i)?.optJSONArray("games") ?: continue
                 for (j in 0 until g.length()) g.optJSONObject(j)?.let { games.add(it) }
+            }
+            games.removeAll { game ->
+                val status = game.optJSONObject("status")?.optString("detailedState")
+                status in setOf("Postponed", "Cancelled", "Canceled")
             }
             if (games.isEmpty()) return SportsGame("NONE","","","","",0,0,"No games scheduled","","","","",true)
             // Prefer a live game; else the next scheduled (earliest in the future); else the last final.

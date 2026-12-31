@@ -15,6 +15,7 @@ class MediaServer {
     @Volatile private var contentType: String = "image/jpeg"
     @Volatile private var running = false
     private var server: ServerSocket? = null
+    private var clients = SessionClients()
     var port = 0; private set
 
     fun start(initial: ByteArray, type: String): Int {
@@ -22,25 +23,32 @@ class MediaServer {
         // Prefer a fixed port (easy to probe for reachability); fall back to any free port.
         val s = try { ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(8770)) } }
                 catch (_: Exception) { ServerSocket(0) }
+        val session = SessionClients()
+        clients = session
         server = s; port = s.localPort; running = true
-        Thread({ loop(s) }, "airplay-media").apply { isDaemon = true }.start()
+        Thread({ loop(s, session) }, "airplay-media").apply { isDaemon = true }.start()
         Log.i(TAG, "media server on :$port (${initial.size}B $type)")
         return port
     }
 
     fun update(newBytes: ByteArray, type: String = contentType) { bytes = newBytes; contentType = type }
 
-    fun stop() { running = false; try { server?.close() } catch (_: Exception) {} }
+    fun stop() {
+        running = false
+        runCatching { server?.close() }
+        clients.close()
+    }
 
-    private fun loop(s: ServerSocket) {
+    private fun loop(s: ServerSocket, session: SessionClients) {
         while (running) {
             val c = try { s.accept() } catch (_: Exception) { break }
+            if (!session.add(c)) break
             Log.i(TAG, "media conn from ${c.inetAddress?.hostAddress}")
-            Thread({ handle(c) }, "airplay-media-conn").apply { isDaemon = true }.start()
+            Thread({ handle(c, session) }, "airplay-media-conn").apply { isDaemon = true }.start()
         }
     }
 
-    private fun handle(c: Socket) {
+    private fun handle(c: Socket, session: SessionClients) {
         try {
             c.soTimeout = 15000
             val inp = c.getInputStream(); val out = c.getOutputStream()
@@ -76,7 +84,7 @@ class MediaServer {
             Log.i(TAG, "served $method ${if (partial) "206 $start-$end" else "200"}/$total")
         } catch (t: Exception) {
             Log.w(TAG, "media conn error: ${t.message}")
-        } finally { try { c.close() } catch (_: Exception) {} }
+        } finally { session.release(c) }
     }
 
     private fun readLine(inp: InputStream): String? {

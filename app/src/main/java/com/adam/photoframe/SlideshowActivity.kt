@@ -49,6 +49,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.random.Random
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class SlideshowActivity : AppCompatActivity() {
 
     private lateinit var b: ActivitySlideshowBinding
@@ -100,7 +101,8 @@ class SlideshowActivity : AppCompatActivity() {
     private var slideIndex = 0
     private val navChannel = Channel<Int>(Channel.CONFLATED)
     /** A fresh (unexpired-URL) playlist produced by a background refresh, for the slide loop to pick up. */
-    @Volatile private var pendingRefresh: List<Photo>? = null
+    private var displayedRevision = -1L
+    private var displayedHidden = emptySet<String>()
     private val gestureDetector by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
@@ -174,7 +176,7 @@ class SlideshowActivity : AppCompatActivity() {
         b.root.silenceTapSounds()   // no system click sound on chrome taps
         Glass.glassCircle(b.activityReactionCircle, false)   // frosted liquid-glass bubble for reactions (frame is dark)
         prefs = Prefs(this)
-        repo = PhotoRepository(this)
+        repo = (application as CloudyApp).repository
         // One-time cache reset after a thumbnail-handling change, so stale wrong-oriented local
         // thumbnails are purged and regenerated correctly on next view.
         if (prefs.thumbCacheVersion < Prefs.THUMB_CACHE_VERSION) {
@@ -184,24 +186,10 @@ class SlideshowActivity : AppCompatActivity() {
                 // Photo-list caches stored the raw (wrong-orientation) dimensions; drop them so the
                 // next fetch re-saves each photo with the medium derivative's correct dims.
                 AlbumCache.clearAll(applicationContext)
-                runCatching { java.io.File(applicationContext.filesDir, "playlist_cache.json").delete() }
+                repo.clear()
             }
         }
-        // Big persistent disk cache = full-size photos are downloaded once and kept locally
-        // (offline-resilient, instant re-shows, smoother transitions). respectCacheHeaders(false)
-        // keeps them regardless of iCloud's short cache lifetimes.
-        loader = ImageLoader.Builder(this)
-            .crossfade(false)
-            .allowHardware(false)
-            .respectCacheHeaders(false)
-            .memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(0.25).build() }
-            .diskCache {
-                coil.disk.DiskCache.Builder()
-                    .directory((externalCacheDir ?: cacheDir).resolve("photo_cache"))
-                    .maxSizeBytes(1024L * 1024 * 1024)   // 1 GB
-                    .build()
-            }
-            .build()
+        loader = (application as CloudyApp).slideshowLoader
 
         goImmersive()
         acquireLocks()
@@ -273,6 +261,7 @@ class SlideshowActivity : AppCompatActivity() {
         startAirPlayReceiver()
     }
 
+    private var wifiJob: Job? = null
     private var updateJob: Job? = null
     /** Always-on loop: periodically checks GitHub for a newer release, drives the gear badge, and
      *  (inside the user's overnight window, with auto-update on) installs it — silently via root on
@@ -297,6 +286,7 @@ class SlideshowActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (wifiJob != null) dismissMorph()
         slideshowJob?.cancel()
         activityJob?.cancel(); b.activityOverlay.visibility = View.GONE
         b.root.removeCallbacks(redimRun)   // don't let the 3-min re-dim fire while another screen is up
@@ -304,7 +294,7 @@ class SlideshowActivity : AppCompatActivity() {
         cast.stopDiscovery()
         stopAirPlayReceiver()
     }
-    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); if (CastState.isCasting) try { cast.stop() } catch (_: Throwable) {}; b.root.removeCallbacks(redimRun); try { activeDialog?.dismiss() } catch (_: Exception) {}; releaseLocks(); player?.release(); player = null; stopAirPlayReceiver() }
+    override fun onDestroy() { super.onDestroy(); updateJob?.cancel(); try { cast.stop() } catch (_: Throwable) {}; b.root.removeCallbacks(redimRun); try { activeDialog?.dismiss() } catch (_: Exception) {}; releaseLocks(); player?.release(); player = null; stopAirPlayReceiver() }
 
     // ---------------- AirPlay receiver (incoming photos) ----------------
 
@@ -718,11 +708,12 @@ class SlideshowActivity : AppCompatActivity() {
             }
         }
         val host = morphHost; val glass = morphGlass
-        lifecycleScope.launch {
-            val rooted = withContext(Dispatchers.IO) { WifiController.available() }
+        wifiJob?.cancel()
+        wifiJob = lifecycleScope.launch {
+            val rooted = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { WifiController.available() }
             if (!rooted) { if (morphHost === host) fillWifiFallback(list); return@launch }
             val nets = withContext(Dispatchers.IO) { WifiController.scan() }
-            val current = withContext(Dispatchers.IO) { WifiController.currentSsid() }
+            val current = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { WifiController.currentSsid() }
             if (morphHost !== host) return@launch   // closed meanwhile
             fillWifiList(list, nets, current, glass!!)
         }
@@ -807,13 +798,14 @@ class SlideshowActivity : AppCompatActivity() {
                             list: android.widget.LinearLayout, glass: ImageView) {
         list.removeAllViews()
         list.addView(wifiStatusRow("Connecting to \u201C${net.ssid}\u201D\u2026"))
-        lifecycleScope.launch {
+        wifiJob?.cancel()
+        wifiJob = lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) { WifiController.connect(net, password) }
             b.wifiSignal.refresh()
             if (ok) { dismissMorph() }
             else {
                 val nets = withContext(Dispatchers.IO) { WifiController.scan() }
-                val cur = withContext(Dispatchers.IO) { WifiController.currentSsid() }
+                val cur = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { WifiController.currentSsid() }
                 if (morphHost == null) return@launch
                 list.removeAllViews()
                 list.addView(wifiStatusRow("Couldn\u2019t join \u201C${net.ssid}\u201D"))
@@ -903,6 +895,8 @@ class SlideshowActivity : AppCompatActivity() {
     /** Morph the card back into the toolbar and remove it. */
     private fun dismissMorph() {
         val host = morphHost ?: return
+        wifiJob?.cancel()
+        wifiJob = null
         morphHost = null
         morphGlass = null
         cast.stopDiscovery()   // discovery runs only while a card (AirPlay) is open
@@ -1060,12 +1054,7 @@ class SlideshowActivity : AppCompatActivity() {
     private fun openAddAlbum() { barHideJob?.cancel(); AddAlbumSheet.show(this, prefs, glassBackdrop) { reloadSoon() } }
     private fun openSettings() { startActivity(Intent(this, SettingsActivity::class.java)) }
 
-    private fun reloadSoon() {
-        lifecycleScope.launch {
-            val list = withContext(Dispatchers.IO) { repo.reload() }
-            if (list.isNotEmpty()) { b.hintBox.visibility = View.GONE; checkNewPhotos(list); startSlideshow() }
-        }
-    }
+    private fun reloadSoon() = startSlideshow()
 
     /** Detect photos added since last seen; show the banner + a badge on the tab bar. */
     private fun checkNewPhotos(list: List<Photo>) {
@@ -1127,35 +1116,49 @@ class SlideshowActivity : AppCompatActivity() {
 
     private fun startSlideshow() {
         slideshowJob?.cancel()
-        slideshowJob = lifecycleScope.launch {
-            var list = repo.photos
-            var usedCache = false
-            if (list.isEmpty()) {
-                // Show last session's photos instantly from disk, then refresh in the background,
-                // instead of making the frame sit on "Loading…" through the CloudKit cold fetch.
-                val cached = withContext(Dispatchers.IO) { repo.loadCache() }
-                if (cached.isNotEmpty()) { list = cached; usedCache = true }
+        // Never leave the old slide or its blurred background visible after removal.
+        val hidden = prefs.hiddenPhotos
+        if (displayedRevision != prefs.sourceVersion || displayedHidden != hidden) {
+            displayedRevision = prefs.sourceVersion
+            displayedHidden = hidden
+            for (stage in listOf(b.stageFront, b.stageBack)) {
+                stage.animate().cancel()
+                stage.alpha = 0f
             }
-            if (list.isEmpty()) {
-                showHint("Loading\u2026", null); b.hintAdd.visibility = View.GONE
-                list = repo.reload(); checkNewPhotos(list)
+            b.bgImage.setImageDrawable(null)
+            b.infoBox.visibility = View.GONE
+            b.playerView.visibility = View.GONE
+            player?.stop()
+            castBmpA = null
+            castBmpB = null
+            glassBackdrop = null
+            currentPhotoId = null
+            if (prefs.lastFrameId in hidden) prefs.lastFrameId = ""
+        }
+        slideshowJob = lifecycleScope.launch {
+            var list = repo.loadCache()
+            val cold = list.isEmpty()
+            if (cold) {
+                showHint("Loading…", null)
+                b.hintAdd.visibility = View.GONE
+                list = repo.reload()
+                checkNewPhotos(list)
             }
             if (list.isEmpty()) { showEmptyHint(); return@launch }
             b.hintBox.visibility = View.GONE
 
-            var lastReload = System.currentTimeMillis()
-            // Always kick a refresh IMMEDIATELY and in parallel (not after the first slide). Two
-            // reasons: (1) when we started from the cache, its URL tokens may already have expired,
-            // so this gets fresh URLs in a few seconds — what cut the cold-start "Can't reach your
-            // photos" window; (2) it runs detectNewPhotos promptly, so the new-photo banner appears
-            // soon after you add photos and whenever you return to the frame — not only on the
-            // 15-min reload cycle. The loop picks up the result via pendingRefresh (which also runs
-            // checkNewPhotos); photos already cached by id keep showing meanwhile.
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    val r = repo.reload()
-                    if (r.isNotEmpty() && !repo.showingDefaults) pendingRefresh = r
-                } catch (_: Throwable) {}
+            // This child follows the slide loop's lifetime. Slow refreshes never delay a slide.
+            var pendingRefresh: List<Photo>? = null
+            launch {
+                if (cold) delay(15 * 60_000L)
+                while (isActive) {
+                    try {
+                        val fresh = repo.reload()
+                        if (fresh.isNotEmpty()) pendingRefresh = fresh
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { Log.w("Slideshow", "Refresh failed", e) }
+                    delay(15 * 60_000L)
+                }
             }
             var consecutiveFails = 0
             var slides: List<List<Photo>> = emptyList()
@@ -1168,7 +1171,6 @@ class SlideshowActivity : AppCompatActivity() {
                     checkNewPhotos(fresh)
                     list = fresh
                     slidesSrc = null                 // force a regroup below
-                    lastReload = System.currentTimeMillis()
                 }
                 // (Re)group the photos into slides whenever the source list or the screen orientation
                 // changes: off-orientation (and square) photos are paired 2-up; the rest are singles.
@@ -1200,15 +1202,7 @@ class SlideshowActivity : AppCompatActivity() {
                 } catch (t: Throwable) { Log.w("Slideshow", "show failed", t); step = waitStep(3000) }
 
                 slideIndex += step                             // one slide per step (pairing is pre-grouped)
-                if (System.currentTimeMillis() - lastReload > 15 * 60_000L) {
-                    try {
-                        val refreshed = repo.reload()
-                        // Only swap in refreshed photos if they're REAL (a transient outage that
-                        // falls back to stock defaults must not replace the family photos).
-                        if (refreshed.isNotEmpty() && !repo.showingDefaults) { checkNewPhotos(refreshed); list = refreshed; slideIndex = 0 }
-                    } catch (t: Throwable) { Log.w("Slideshow", "reload failed", t) }
-                    lastReload = System.currentTimeMillis()
-                }
+
             }
         }
     }

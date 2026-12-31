@@ -15,6 +15,16 @@ import coil.ImageLoaderFactory
  * ~20-min expiry of CloudKit's URL tokens instead of being re-downloaded on every visit.
  */
 class CloudyApp : Application(), ImageLoaderFactory {
+    val repository by lazy { PhotoRepository(this) }
+    val slideshowLoader by lazy {
+        ImageLoader.Builder(this).crossfade(false).allowHardware(false).respectCacheHeaders(false)
+            .memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+            .diskCache {
+                coil.disk.DiskCache.Builder().directory(Storage.photoCacheDir(this))
+                    .maxSizeBytes(1024L * 1024 * 1024).build()
+            }.build()
+    }
+
     override fun onCreate() {
         super.onCreate()
         Thread {

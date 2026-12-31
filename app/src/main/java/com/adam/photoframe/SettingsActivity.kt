@@ -119,13 +119,10 @@ class SettingsActivity : AppCompatActivity() {
         updateBusy = true
         if (prefs.pendingUpdateVersion.isEmpty()) { updateSub.text = "Checking\u2026"; updateSub.visibility = View.VISIBLE }
         lifecycleScope.launch {
-            val upd = withContext(Dispatchers.IO) {
-                UpdateChecker.check(UpdateManager.currentVersion(this@SettingsActivity))
-            }
-            prefs.pendingUpdateVersion = upd?.version ?: ""
-            prefs.lastUpdateCheck = System.currentTimeMillis()
+            val result = UpdateManager.check(this@SettingsActivity, prefs)
             updateBusy = false
             refreshUpdateRow()
+            if (result == null && prefs.pendingUpdateVersion.isEmpty()) updateSub.text = "Check unavailable"
         }
     }
 
@@ -273,7 +270,7 @@ class SettingsActivity : AppCompatActivity() {
                         background = null; gravity = Gravity.TOP or Gravity.START
                         minLines = 1; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                         setPadding(dp(16), dp(12), dp(16), dp(12))
-                        setAutofillHints()
+                        if (android.os.Build.VERSION.SDK_INT >= 26) setAutofillHints()
                     }
                     g.addView(localEt)
                 })),
@@ -580,7 +577,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun fmtTime(h: Int, m: Int): String {
         val h12 = when { h == 0 -> 12; h > 12 -> h - 12; else -> h }
-        return String.format("%d:%02d %s", h12, m, if (h < 12) "AM" else "PM")
+        return String.format(java.util.Locale.getDefault(), "%d:%02d %s", h12, m, if (h < 12) "AM" else "PM")
     }
 
     private fun inlineEditRow(group: LinearLayout, label: String, hint: String, text: String, inType: Int): EditText {
@@ -591,7 +588,7 @@ class SettingsActivity : AppCompatActivity() {
             typeface = tfReg; setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             background = null; gravity = Gravity.END or Gravity.CENTER_VERTICAL
             maxLines = 1; inputType = inType; setPadding(dp(10), 0, 0, 0)
-            setAutofillHints()
+            if (android.os.Build.VERSION.SDK_INT >= 26) setAutofillHints()
         }
         row.addView(et, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addRow(group, row)
@@ -739,7 +736,7 @@ class SettingsActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) {
                     Storage.clearCache(applicationContext)
                     AlbumCache.clearAll(applicationContext)
-                    runCatching { java.io.File(applicationContext.filesDir, "playlist_cache.json").delete() }
+                    (application as CloudyApp).repository.clear()
                 }
                 IosToast.show(this@SettingsActivity, "Rebuilding library\u2026 photos will reload")
                 refreshStorageRow()

@@ -78,6 +78,9 @@ class WifiSignalView @JvmOverloads constructor(context: Context, attrs: Attribut
         }
     }
 
+    private val rect = RectF()
+    private val wedge = android.graphics.Path()
+
     override fun onDraw(canvas: Canvas) {
         val w = (width - paddingLeft - paddingRight).toFloat()
         val h = (height - paddingTop - paddingBottom).toFloat()
@@ -93,14 +96,13 @@ class WifiSignalView @JvmOverloads constructor(context: Context, attrs: Attribut
         val basePaint = if (connected) dotOn else dotOff
         basePaint.strokeWidth = h * 0.05f
         val rb = h * 0.13f
-        val rect = android.graphics.RectF(cx - rb, baseY - rb, cx + rb, baseY + rb)
-        val path = android.graphics.Path().apply { moveTo(cx, baseY); arcTo(rect, 230f, 80f); close() }
-        canvas.drawPath(path, basePaint)
+        rect.set(cx - rb, baseY - rb, cx + rb, baseY + rb)
+        wedge.apply { rewind(); moveTo(cx, baseY); arcTo(rect, 230f, 80f); close() }
+        canvas.drawPath(wedge, basePaint)
         // two nested arcs opening upward
-        val radii = floatArrayOf(h * 0.33f, h * 0.57f)
-        for (i in radii.indices) {
-            val r = radii[i]
-            val rect = RectF(cx - r, baseY - r, cx + r, baseY + r)
+        for (i in 0..1) {
+            val r = h * if (i == 0) 0.33f else 0.57f
+            rect.set(cx - r, baseY - r, cx + r, baseY + r)
             canvas.drawArc(rect, 230f, 80f, false, if (connected && i < bars) on else off)
         }
         canvas.restoreToCount(sc)

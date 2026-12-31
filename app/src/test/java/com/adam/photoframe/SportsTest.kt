@@ -38,6 +38,8 @@ class SportsTest {
     }
 
     @Test fun breaksAndSchedule() {
+        assertEquals("NONE", game(event("pre", 0, "STATUS_POSTPONED")).state)
+        assertEquals("NONE", game(event("post", 0, "STATUS_CANCELED")).state)
         assertEquals("Halftime", game(event("in", 2, "STATUS_HALFTIME")).statusLine)
         assertEquals("OT 1:42", game(event("in", 5)).statusLine)
         assertEquals("FINAL", game(event("post")).state)

@@ -85,7 +85,7 @@ object IosTimePicker {
             onSelected = { selHourIdx = it }
         }
         val minWheel = IosWheel(context, light, itemH, rows).apply {
-            setItems((0..59).map { String.format("%02d", it) })
+            setItems((0..59).map { String.format(java.util.Locale.getDefault(), "%02d", it) })
             onSelected = { selMinIdx = it }
         }
         val ampmWheel = IosWheel(context, light, itemH, rows).apply {

@@ -55,6 +55,8 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
     // Bumped by every start()/stop(); an in-flight start publishes its session only if its generation
     // still matches, so a stop during the handshake can't leave an orphaned (un-cleanable) session.
     @Volatile private var generation = 0
+    // Resource teardown must outlive the Activity's cancelled lifecycleScope.
+    private val teardown = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     @Volatile private var mediaBase = ""   // http://<frame-ip>:<port>/slide.mp4
     @Volatile private var seq = 0          // bumped each loop so the TV refetches (cache-bust)
@@ -143,16 +145,25 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
                         if (status in 200..299) {
                             // A stop()/new start() during the handshake invalidated this session: tear
                             // down the locals we just built instead of publishing an orphan.
-                            if (myGen != generation) { cleanup(l, srv, tmr, ev, enc, lv, au); return@withLock Result.FAILED }
-                            link = l; server = srv; timing = tmr; event = ev; encoder = enc; hls = lv; audio = au
-                            Result.OK
+                            val accepted = synchronized(this@AirPlay2Caster) {
+                                if (myGen != generation) false else {
+                                    link = l; server = srv; timing = tmr; event = ev
+                                    encoder = enc; hls = lv; audio = au
+                                    true
+                                }
+                            }
+                            if (accepted) Result.OK else {
+                                cleanup(l, srv, tmr, ev, enc, lv, au)
+                                Result.FAILED
+                            }
                         } else { cleanup(l, srv, tmr, ev, enc, lv, au); Result.FAILED }
                     } catch (t: Throwable) {
                         Log.w("AirPlay2", "cast start failed", t); cleanup(l, srv, tmr, ev, enc, lv, au); Result.UNREACHABLE
                     }
                 }
             }
-            if (result == Result.OK && myGen == generation) startKeepAlive()
+            if (myGen != generation) return@launch
+            if (result == Result.OK) startKeepAlive()
             else this@AirPlay2Caster.device = null
             onResult(result)
         }
@@ -251,13 +262,17 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         }
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         generation++   // invalidate any in-flight start() so it can't publish an orphaned session
         keepAlive?.cancel(); keepAlive = null
         val l = link; val srv = server; val tmr = timing; val ev = event; val enc = encoder; val lv = hls; val au = audio
         link = null; server = null; timing = null; event = null; encoder = null; hls = null; audio = null; device = null
-        if (l != null || srv != null || enc != null || lv != null) scope.launch {
-            withContext(Dispatchers.IO) { mutex.withLock { cleanup(l, srv, tmr, ev, enc, lv, au) } }
+        if (l == null && srv == null && tmr == null && ev == null && enc == null && lv == null && au == null) return
+        teardown.launch {
+            // A blocked HTTP request can hold the mutex. Closing its socket releases the reader.
+            val watchdog = launch { delay(3000); l?.close() }
+            try { cleanup(l, srv, tmr, ev, enc, lv, au) }
+            finally { watchdog.cancel() }
         }
     }
 
@@ -267,7 +282,10 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         try { enc?.stop() } catch (_: Exception) {}   // stop the encoder thread first (it feeds lv)
         try { lv?.stop() } catch (_: Exception) {}
         try { ev?.stop() } catch (_: Exception) {}
-        try { l?.stopPlay() } catch (_: Exception) {}
+        // A stop cannot wait on a handshake already holding this mutex.
+        if (mutex.tryLock()) {
+            try { l?.stopPlay() } catch (_: Exception) {} finally { mutex.unlock() }
+        }
         try { l?.close() } catch (_: Exception) {}
         srv?.stop(); tmr?.stop()
     }

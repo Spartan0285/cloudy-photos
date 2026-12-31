@@ -7,17 +7,26 @@ import androidx.preference.PreferenceManager
 class Prefs(context: Context) {
     private val sp = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
 
+    val sourceVersion: Long get() = sp.getLong("source_revision", 0L)
+
+    private fun setSources(key: String, values: List<String>) {
+        val text = values.joinToString("\n")
+        if (text == sp.getString(key, null)) return
+        sp.edit().putString(key, text).putLong("source_revision", sourceVersion + 1)
+            .remove(KEY_W_LASTFRAME).apply()
+    }
+
     /** Newline-separated public iCloud shared-album links. */
     var icloudAlbums: List<String>
         get() = sp.getString(KEY_ICLOUD, DEFAULT_ICLOUD)!!
             .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        set(v) = sp.edit().putString(KEY_ICLOUD, v.joinToString("\n")).apply()
+        set(v) = setSources(KEY_ICLOUD, v)
 
     /** Local folders to scan for images. */
     var localFolders: List<String>
         get() = sp.getString(KEY_LOCAL, DEFAULT_LOCAL)!!
             .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        set(v) = sp.edit().putString(KEY_LOCAL, v.joinToString("\n")).apply()
+        set(v) = setSources(KEY_LOCAL, v)
 
     /** Seconds each photo is shown. */
     var slideSeconds: Int
@@ -68,6 +77,10 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putLong(KEY_UPDATE_CHECK, v).apply()
 
     /** Auto-install updates during the overnight window (silent where root is available). */
+    var lastInstallAttempt: Long
+        get() = sp.getLong("last_install_attempt", 0L)
+        set(value) = sp.edit().putLong("last_install_attempt", value).apply()
+
     var autoUpdate: Boolean
         get() = sp.getBoolean(KEY_AUTO_UPDATE, true)
         set(v) = sp.edit().putBoolean(KEY_AUTO_UPDATE, v).apply()
@@ -203,7 +216,7 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putStringSet(KEY_HIDDEN, v).apply()
 
     /** Wipe every stored preference so the app returns to its first-run defaults. */
-    fun clearAll() = sp.edit().clear().apply()
+    fun clearAll() = sp.edit().clear().putLong("source_revision", sourceVersion + 1).apply()
 
     fun isHidden(id: String) = hiddenPhotos.contains(id)
 

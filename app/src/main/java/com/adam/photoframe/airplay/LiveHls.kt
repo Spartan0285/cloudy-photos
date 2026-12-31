@@ -31,6 +31,7 @@ class LiveHls(private val maxSegments: Int = 12) {
 
     @Volatile private var running = false
     private var server: ServerSocket? = null
+    private var clients = SessionClients()
     var port = 0; private set
 
     /** How many segments have been produced since start — the caster waits for a few before queueing. */
@@ -39,13 +40,19 @@ class LiveHls(private val maxSegments: Int = 12) {
     fun start(): Int {
         val s = try { ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(8771)) } }
                 catch (_: Exception) { ServerSocket(0) }
+        val session = SessionClients()
+        clients = session
         server = s; port = s.localPort; running = true
-        Thread({ loop(s) }, "airplay-hls").apply { isDaemon = true }.start()
+        Thread({ loop(s, session) }, "airplay-hls").apply { isDaemon = true }.start()
         Log.i(TAG, "live HLS server on :$port")
         return port
     }
 
-    fun stop() { running = false; try { server?.close() } catch (_: Exception) {} }
+    fun stop() {
+        running = false
+        runCatching { server?.close() }
+        clients.close()
+    }
 
     /** Add a finished segment; evicts the oldest once the window is full (advancing MEDIA-SEQUENCE). */
     fun addSegment(index: Int, bytes: ByteArray, durationSec: Double) {
@@ -58,7 +65,7 @@ class LiveHls(private val maxSegments: Int = 12) {
         }
     }
 
-    private fun playlist(): String {
+    internal fun playlist(): String {
         val sb = StringBuilder()
         synchronized(lock) {
             sb.append("#EXTM3U\n")
@@ -66,7 +73,7 @@ class LiveHls(private val maxSegments: Int = 12) {
             sb.append("#EXT-X-TARGETDURATION:").append(targetDur).append('\n')
             sb.append("#EXT-X-MEDIA-SEQUENCE:").append(mediaSeq).append('\n')
             for (seg in window) {
-                sb.append("#EXTINF:").append(String.format("%.3f", seg.dur)).append(",\n")
+                sb.append("#EXTINF:").append(String.format(java.util.Locale.US, "%.3f", seg.dur)).append(",\n")
                 sb.append("seg").append(seg.index).append(".ts\n")
             }
             // No EXT-X-ENDLIST: this is a live stream.
@@ -77,14 +84,15 @@ class LiveHls(private val maxSegments: Int = 12) {
     private fun segBytes(index: Int): ByteArray? =
         synchronized(lock) { window.firstOrNull { it.index == index }?.bytes }
 
-    private fun loop(s: ServerSocket) {
+    private fun loop(s: ServerSocket, session: SessionClients) {
         while (running) {
             val c = try { s.accept() } catch (_: Exception) { break }
-            Thread({ handle(c) }, "airplay-hls-conn").apply { isDaemon = true }.start()
+            if (!session.add(c)) break
+            Thread({ handle(c, session) }, "airplay-hls-conn").apply { isDaemon = true }.start()
         }
     }
 
-    private fun handle(c: Socket) {
+    private fun handle(c: Socket, session: SessionClients) {
         try {
             c.soTimeout = 15000
             val inp = c.getInputStream(); val out = c.getOutputStream()
@@ -134,7 +142,7 @@ class LiveHls(private val maxSegments: Int = 12) {
             out.flush()
         } catch (t: Exception) {
             Log.w(TAG, "hls conn error: ${t.message}")
-        } finally { try { c.close() } catch (_: Exception) {} }
+        } finally { session.release(c) }
     }
 
     private fun write404(out: java.io.OutputStream) {

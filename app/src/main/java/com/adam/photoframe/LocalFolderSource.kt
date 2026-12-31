@@ -19,7 +19,7 @@ import java.io.File
  */
 object LocalFolderSource {
 
-    fun scan(context: Context, folders: List<String>): List<Photo> {
+    fun scan(context: Context, folders: List<String>): List<Photo>? {
         if (folders.isEmpty()) return emptyList()
         val wantAll = folders.any { it.trim() == "*" }
         val buckets = folders.map { File(it).name.lowercase() }.filter { it.isNotEmpty() }.toSet()
@@ -67,9 +67,10 @@ object LocalFolderSource {
                         )
                     )
                 }
-            }
+            } ?: return null
         } catch (e: Exception) {
             Log.e("LocalScan", "MediaStore query failed", e)
+            return null
         }
         Log.i("LocalScan", "buckets=$buckets wantAll=$wantAll -> ${out.size} photos")
         return out
