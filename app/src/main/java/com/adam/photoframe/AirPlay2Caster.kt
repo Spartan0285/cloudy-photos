@@ -303,16 +303,26 @@ class AirPlay2Caster(private val ctx: Context, private val scope: CoroutineScope
         return false
     }
 
+    var onInterrupted: (() -> Unit)? = null
+
     private fun startKeepAlive() {
         keepAlive?.cancel()
+        val attempt = generation
         keepAlive = scope.launch {
-            while (isActive) {
+            var failures = 0
+            while (isActive && attempt == generation) {
                 delay(2000)
-                withContext(Dispatchers.IO) {
-                    mutex.withLock {
-                        val l = link ?: return@withLock
-                        try { l.feedback() } catch (_: Exception) {}
-                    }
+                val status = withContext(Dispatchers.IO) {
+                    mutex.withLock { if (attempt == generation) link?.feedback() else null }
+                } ?: break
+                if (attempt != generation) break
+                failures = if (status == 0 || status >= 500) failures + 1 else 0
+                val last = hls?.lastSegmentNs ?: 0L
+                val silent = if (last == 0L) 0L else (System.nanoTime() - last) / 1_000_000L
+                if (silent > 30_000 || (failures >= 3 && (hls == null || silent > 10_000))) {
+                    stop()
+                    onInterrupted?.invoke()
+                    break
                 }
             }
         }

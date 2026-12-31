@@ -22,8 +22,8 @@ android {
         applicationId = "com.adam.photoframe"
         minSdk = 24
         targetSdk = 30
-        versionCode = 19
-        versionName = "1.088"
+        versionCode = 20
+        versionName = "2.0"
         // RK3326 / Allwinner A133 frames are 32-bit ARM; arm64 kept for other hardware.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
@@ -90,8 +90,8 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
     implementation("androidx.preference:preference-ktx:1.2.1")
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
     // On-device face detection (offline, bundled model) for Ken Burns framing
     implementation("com.google.mlkit:face-detection:16.1.7")
 

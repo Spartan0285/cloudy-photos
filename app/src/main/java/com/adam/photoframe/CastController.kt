@@ -30,7 +30,12 @@ import kotlinx.coroutines.withContext
  */
 class CastController(private val act: AppCompatActivity, private val overlayRoot: ViewGroup) {
 
-    val caster = AirPlay2Caster(act, act.lifecycleScope)
+    val caster = AirPlay2Caster(act, act.lifecycleScope).apply {
+        onInterrupted = {
+            setOverlay(false)
+            IosToast.show(act, "AirPlay disconnected")
+        }
+    }
     val devices = LinkedHashMap<String, AirPlayDevice>()
     var connecting: String? = null; private set
 

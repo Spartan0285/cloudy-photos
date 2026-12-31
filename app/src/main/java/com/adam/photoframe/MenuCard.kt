@@ -79,6 +79,7 @@ object MenuCard {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
             setPadding(dp(14), dp(11), dp(16), dp(11))
             background = ContextCompat.getDrawable(ctx,
                 if (light) R.drawable.menu_row_light else R.drawable.menu_row)
@@ -90,22 +91,22 @@ object MenuCard {
         }, LinearLayout.LayoutParams(dp(24), dp(24)))
         row.addView(TextView(ctx).apply {
             text = label; setTextColor(fg); reg?.let { typeface = it }
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f); includeFontPadding = false
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
         row.setOnClickListener { onTap() }
         return row
     }
 
-    /** The menu heading: 20sp semibold at the card's standard title inset (white dark / near-black light). */
+    /** The menu heading: 15sp semibold at the card's standard title inset (white dark / near-black light). */
     fun titleView(ctx: android.content.Context, text: String, light: Boolean = false): TextView {
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
         val semi = try { ResourcesCompat.getFont(ctx, R.font.sf_pro_text_semibold) } catch (_: Exception) { null }
         return TextView(ctx).apply {
             this.text = text; setTextColor(Theme.label(light)); semi?.let { typeface = it }
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            setPadding(dp(18), dp(14), dp(18), dp(6))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setPadding(dp(48), dp(14), dp(18), dp(5))
         }
     }
 

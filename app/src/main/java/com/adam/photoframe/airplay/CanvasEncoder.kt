@@ -70,6 +70,7 @@ class CanvasEncoder(
 
     private val composite = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     private val canvas = Canvas(composite)
+    private val scratch = ByteArray(w * h * 3 / 2)
     private val pixels = IntArray(w * h)
     private val fitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
@@ -147,7 +148,9 @@ class CanvasEncoder(
      * Owns copies of the bitmaps so it is safe against the caller recycling/reusing the originals.
      * Called from the cast path on each slide change; returns at once.
      */
+    @Synchronized
     fun setSlide(a: Bitmap, b: Bitmap?) {
+        if (!running) return
         val next = buildSlide(a, b)
         val old = prev
         prev = cur
@@ -160,7 +163,9 @@ class CanvasEncoder(
 
     /** Push one decoded video frame; shown full-screen (fit) until [clearVideo]. Owns a scaled copy.
      *  The caller has already cropped off the player's bars/edge padding (see cropVideoFrameToContent). */
+    @Synchronized
     fun setVideoFrame(src: Bitmap) {
+        if (!running) return
         val copy = try { copyScaled(src, COPY_LONG) } catch (_: Throwable) { return }
         val old = videoBmp
         if (!videoActive) forceSync = true   // photo → video: start a fresh segment at the switch
@@ -178,7 +183,9 @@ class CanvasEncoder(
      *  frame, which pauses on the last frame and dissolves the next photo over it. Without this the
      *  still layer snaps back to [cur] (the photo shown BEFORE the clip), flashing that stale photo
      *  between/after videos — the "falls back to one photo between streams" bug. */
+    @Synchronized
     fun clearVideo() {
+        if (!running || !videoActive) return
         val last = videoBmp
         val frozen = if (last != null && !last.isRecycled)
             try { buildSlide(last, null) } catch (_: Throwable) { null } else null
@@ -249,7 +256,8 @@ class CanvasEncoder(
     }
 
     private fun drain(c: MediaCodec, info: MediaCodec.BufferInfo, endOfStream: Boolean) {
-        while (true) {
+        val deadline = System.nanoTime() + 600_000_000L
+        while (!endOfStream || System.nanoTime() < deadline) {
             val outIdx = c.dequeueOutputBuffer(info, if (endOfStream) 10_000 else 0)
             if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) { if (!endOfStream) return else continue }
             if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue   // SPS/PPS taken from CODEC_CONFIG below
@@ -269,6 +277,7 @@ class CanvasEncoder(
     }
 
     /** Compose the current frame (static slide, or a cross-fade), caching the static non-motion case. */
+    @Synchronized
     private fun composeFrame(): ByteArray {
         if (videoActive) {                                                 // clip playing: show its frames
             canvas.drawColor(Color.BLACK)
@@ -276,7 +285,7 @@ class CanvasEncoder(
             if (vb != null && !vb.isRecycled)
                 drawKenBurns(vb, 0f, 0f, w.toFloat(), h.toFloat(), crop = false, 0f, 0f, 0f, 0f, 255)
             composite.getPixels(pixels, 0, w, 0, 0, w, h)
-            return PhotoVideo.argbToYuv(pixels, w, h, colorFormat)
+            return PhotoVideo.argbToYuv(pixels, w, h, colorFormat, scratch)
         }
         val fading = prev != null && (System.currentTimeMillis() - fadeStartMs) < fadeMs
         if (!kenBurns && !fading && !dirty) cachedYuv?.let { return it }   // steady state: reuse
@@ -287,11 +296,12 @@ class CanvasEncoder(
             prev?.let { drawSlide(it, (255 * (1f - t)).toInt()) }
             cur?.let { drawSlide(it, (255 * t).toInt()) }
         } else {
+            prev?.recycle()
             prev = null
             cur?.let { drawSlide(it, 255) }
         }
         composite.getPixels(pixels, 0, w, 0, 0, w, h)
-        val yuv = PhotoVideo.argbToYuv(pixels, w, h, colorFormat)
+        val yuv = PhotoVideo.argbToYuv(pixels, w, h, colorFormat, scratch)
         if (!kenBurns && !fading) { cachedYuv = yuv; dirty = false }
         return yuv
     }

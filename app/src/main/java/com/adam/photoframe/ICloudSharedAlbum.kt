@@ -423,7 +423,7 @@ object ICloudSharedAlbum {
             dateTaken = date,
             source = "iCloud",
             isVideo = isVideo,
-            videoUrl = vidUrl
+            videoUrl = vidUrl, assetRevision = rec.optString("recordChangeTag")
         )
     }
 
@@ -445,7 +445,7 @@ object ICloudSharedAlbum {
         if (strict) check(photos.all { it.checksum in urls })
         return photos.mapNotNull { p ->
             val u = urls[p.checksum] ?: return@mapNotNull null
-            Photo(id = "icloud:${p.guid}", uri = u, width = p.width, height = p.height,
+            Photo(id = "icloud:${p.guid}", uri = u, assetRevision = p.checksum, width = p.width, height = p.height,
                 dateTaken = p.date, caption = p.caption, source = "iCloud")
         }
     }

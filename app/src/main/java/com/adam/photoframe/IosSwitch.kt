@@ -87,6 +87,13 @@ class IosSwitch(context: Context) : View(context) {
         animator?.cancel()   // don't let a running toggle animator retain this view after detach
     }
 
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.Switch::class.java.name
+        info.isCheckable = true
+        info.isChecked = isChecked
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(ceil(trackW + 2f * pad).toInt(), ceil(trackH + 2f * pad).toInt())
     }

@@ -69,10 +69,17 @@ class ViewerCaster(
     /** From closeViewer / onDestroy: leaving the browse context ends the cast. */
     fun teardown() { dismissPicker(); if (cast.casting) stop() }
 
-    private fun jpeg(): ByteArray? {
-        val p = currentPhoto() ?: return null
-        val f = ThumbStore.file(act, p.id)
-        return try { if (f.exists() && f.length() > 0) f.readBytes() else null } catch (_: Throwable) { null }
+    private suspend fun jpeg(): ByteArray? {
+        val photo = currentPhoto() ?: return null
+        val frame = if (photo.isVideo) currentTexture()?.castPreview() else null
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val bitmap = frame ?: runCatching {
+                val request = ImageRequest.Builder(act).data(OfflinePhotos.local(act, photo) ?: photo.fallbackUri ?: photo.uri)
+                    .allowHardware(false).size(1280).memoryCacheKey("${photo.cacheId}:disp").build()
+                (act.imageLoader.execute(request).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            }.getOrNull()
+            castJpeg(act, photo.id, bitmap)
+        }
     }
 
     /** Push the current page to the TV: a photo bitmap, or (for a video) start the frame pump. */
@@ -123,7 +130,7 @@ class ViewerCaster(
         val wantId = p.id
         val req = ImageRequest.Builder(act)
             .data(p.fallbackUri ?: p.uri).allowHardware(false).size(1280)
-            .memoryCacheKey("${p.id}:disp")
+            .memoryCacheKey("${p.cacheId}:disp")
             .target(onSuccess = { d ->
                 if (cast.casting && currentPhoto()?.id == wantId)   // swipes can race
                     cast.sendPhoto((d as? android.graphics.drawable.BitmapDrawable)?.bitmap, null)
@@ -155,11 +162,15 @@ class ViewerCaster(
             if (cast.devices.isEmpty()) listHolder.addView(statusRow("Searching for receivers\u2026"))
             else for (d in cast.devices.values) listHolder.addView(deviceRow(d) {
                 if (cast.casting && cast.castingName == d.name) { stop(); dismissPicker() }
-                else cast.connect(d, jpeg(), slideSeconds,
+                else act.lifecycleScope.launch {
+                    val image = jpeg()
+                    if (picker !== scrim || cast.connecting != null) return@launch
+                    cast.connect(d, image, slideSeconds,
                     onState = { render() },
                     onConnected = { updateButton(); castCurrentPage(); dismissPicker() },
                     onFailed = { IosToast.show(act, it); render() },
                     showOverlay = false)
+                }
             })
         }
         scrim.addView(card, FrameLayout.LayoutParams(dp(300), WRAP).apply { gravity = Gravity.TOP or Gravity.START })
@@ -210,7 +221,7 @@ class ViewerCaster(
             addView(android.widget.TextView(act).apply {
                 text = d.name
                 setTextColor(if (castingThis) Theme.accent else Color.WHITE)
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f)
                 try { typeface = androidx.core.content.res.ResourcesCompat.getFont(act, R.font.sf_pro_text_regular) } catch (_: Exception) {}
             }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
             setOnClickListener {
@@ -224,4 +235,18 @@ class ViewerCaster(
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }
+}
+
+internal fun castJpeg(ctx: android.content.Context, id: String, source: android.graphics.Bitmap?): ByteArray? {
+    if (source != null) runCatching {
+        val bytes = java.io.ByteArrayOutputStream()
+        if (source.compress(android.graphics.Bitmap.CompressFormat.JPEG, 87, bytes)) return bytes.toByteArray()
+    }
+    return runCatching { ThumbStore.file(ctx, id).takeIf { it.length() > 0 }?.readBytes() }.getOrNull()
+}
+
+internal fun TextureView.castPreview(): android.graphics.Bitmap? {
+    if (!isAvailable || width == 0 || height == 0) return null
+    val scale = minOf(1f, 768f / maxOf(width, height))
+    return runCatching { getBitmap(maxOf(1, (width * scale).toInt()), maxOf(1, (height * scale).toInt())) }.getOrNull()
 }

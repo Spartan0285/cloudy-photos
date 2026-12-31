@@ -13,6 +13,27 @@ class ReliabilityTest {
     private val shared = Photo("shared", "shared")
     private val initial = SourcePlaylist(mapOf("one" to listOf(a, shared), "two" to listOf(shared, b)))
 
+    @Test fun majorVersionUpgrade() {
+        assertTrue(UpdateChecker.isNewer("2.0", "1.088"))
+        assertFalse(UpdateChecker.isNewer("1.088", "2.0"))
+        assertFalse(UpdateChecker.isNewer("2.0", "2.0"))
+    }
+
+    @Test fun bothPublicLinkFormatsKeepCase() {
+        val code = "aBcD0456"
+        assertEquals(code, ICloudSharedAlbum.extractToken("https://photos.icloud.com/shared/album/$code"))
+        assertEquals(code, ICloudSharedAlbum.extractToken("https://www.icloud.com/sharedalbum/#$code"))
+    }
+
+    @Test fun offlineCacheTracksContentInsteadOfTemporaryUrl() {
+        val item = Photo("icloud:example", "https://example.com/image", assetRevision = "r1")
+        assertEquals(item, PhotoJson.decode(PhotoJson.encode(listOf(item))).single())
+        assertEquals(OfflinePhotos.fileName(item), OfflinePhotos.fileName(item.copy(uri = "renewed")))
+        assertFalse(OfflinePhotos.fileName(item) == OfflinePhotos.fileName(item.copy(assetRevision = "r2")))
+        assertTrue(OfflinePhotos.fileName(item.copy(isVideo = true)).endsWith(".mp4"))
+        assertEquals(OfflinePhotos.name(a.id), OfflinePhotos.fileName(a))
+    }
+
     @Test fun chicagoClockFormatsMidnightNoonAndAfternoon() {
         val chicago = java.util.TimeZone.getTimeZone("America/Chicago")
         val twelve = frameClockFormat(false).apply { timeZone = chicago }

@@ -37,8 +37,10 @@ object FaceFinder {
     /** Normalized center (0..1) of the largest face in [bmp], or null if none / detection failed. */
     suspend fun center(id: String, bmp: Bitmap): PointF? {
         synchronized(cache) { cache[id] }?.let { return if (it === NONE) null else it }
-        val found = try { withTimeoutOrNull(2500L) { detect(bmp) } } catch (t: Throwable) { Log.w(TAG, "detect failed", t); null }
-        val store = found ?: NONE
+        val found = try { withTimeoutOrNull(350L) { detect(bmp) ?: NONE } ?: return null }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return null }
+        val store = found
         synchronized(cache) { cache[id] = store }
         return if (store === NONE) null else store
     }
@@ -56,7 +58,7 @@ object FaceFinder {
                     }
                     if (cont.isActive) cont.resume(pt)
                 }
-                .addOnFailureListener { if (cont.isActive) cont.resume(null) }
-        } catch (e: Exception) { if (cont.isActive) cont.resume(null) }
+                .addOnFailureListener { if (cont.isActive) cont.resumeWith(Result.failure(IllegalStateException("Face detection failed"))) }
+        } catch (e: Exception) { if (cont.isActive) cont.resumeWith(Result.failure(IllegalStateException("Face detection failed"))) }
     }
 }

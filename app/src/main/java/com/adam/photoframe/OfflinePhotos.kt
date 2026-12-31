@@ -11,7 +11,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-/** App-private, unscaled shared-album stills. Only the current playlist can select a file. */
+/** App-private, unscaled shared-album media. Only the current playlist can select a file. */
 internal object OfflinePhotos {
     private val writer = Mutex()
     private const val RESERVE = 300L * 1024 * 1024
@@ -32,29 +32,50 @@ internal object OfflinePhotos {
         append(".photo")
     }
 
+    fun fileName(p: Photo): String {
+        val key = p.cacheId
+        return if (p.isVideo) name(key).removeSuffix(".photo") + ".mp4" else name(key)
+    }
+
+    fun video(ctx: Context, p: Photo): File? =
+        if (!p.isVideo || !p.id.startsWith("icloud:")) null
+        else directory(ctx)?.let { File(it, fileName(p)).takeIf { f -> f.length() > 0 } }
+
+    suspend fun reject(file: File) = withContext(Dispatchers.IO) {
+        writer.withLock { file.delete() }
+    }
+
     fun local(ctx: Context, photo: Photo): File? {
         if (photo.isVideo || !photo.id.startsWith("icloud:")) return null
-        return directory(ctx)?.let { File(it, name(photo.id)).takeIf { file -> file.length() > 0 } }
+        return directory(ctx)?.let { dir ->
+            File(dir, fileName(photo)).takeIf { it.length() > 0 }
+                ?: File(dir, name(photo.id)).takeIf { it.length() > 0 }
+         }
     }
 
     suspend fun clear(ctx: Context) = writer.withLock {
         directory(ctx)?.listFiles()?.forEach { it.delete() }
+        Prefs(ctx).cardSync = 0L
     }
 
     /** One transfer at a time, outside the rendering thread. Recheck for a late-mounted card. */
-    suspend fun sync(ctx: Context, photos: List<Photo>, revision: Long) = withContext(Dispatchers.IO) {
+    suspend fun sync(ctx: Context, photos: List<Photo>, revision: Long, verified: Boolean) = withContext(Dispatchers.IO) {
         val prefs = Prefs(ctx)
-        val stills = photos.asSequence().filter { !it.isVideo && it.id.startsWith("icloud:") }
-        val wanted = stills.associateBy { name(it.id) }
+        val media = photos.asSequence().filter { it.id.startsWith("icloud:") && (!it.isVideo || it.videoUrl != null) }
+            .sortedBy { it.isVideo }
+        val wanted = media.associateBy { fileName(it) }
         while (isActive && prefs.sourceVersion == revision) {
             val dir = directory(ctx)
             if (dir != null) {
                 writer.withLock {
                     if (prefs.sourceVersion != revision) return@withLock
                     if (!dir.isDirectory && !dir.mkdirs()) return@withLock
-                    // Missing album metadata during boot isn't proof of removal.
-                    if (photos.isNotEmpty() || prefs.icloudAlbums.isEmpty()) {
-                        dir.listFiles()?.forEach { if (it.name !in wanted) it.delete() }
+                    // Never infer membership from a boot cache or partial network result.
+                    val existing = dir.listFiles().orEmpty()
+                    val complete = wanted.keys.all { File(dir, it).length() > 0 }
+                    existing.forEach { f ->
+                        if (f.name.endsWith(".part") ||
+                            ((verified && complete || prefs.icloudAlbums.isEmpty()) && f.name !in wanted)) f.delete()
                     }
                 }
                 var failures = 0
@@ -66,7 +87,10 @@ internal object OfflinePhotos {
                     if (file.length() > 0) continue
                     if (dir.usableSpace <= RESERVE) break
                     try {
-                        writer.withLock { save(photo.uri, file) }
+                        writer.withLock {
+                            if (prefs.sourceVersion == revision && file.length() == 0L)
+                                save(if (photo.isVideo) photo.videoUrl!! else photo.uri, file)
+                        }
                         failures = 0
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) {
@@ -76,6 +100,14 @@ internal object OfflinePhotos {
                         }
                     }
                     delay(200)
+                }
+            }
+            if (dir != null && verified && prefs.sourceVersion == revision && wanted.keys.all { File(dir,it).length() > 0 }) {
+                writer.withLock {
+                    if (prefs.sourceVersion == revision) {
+                        dir.listFiles()?.forEach { if (it.name !in wanted) it.delete() }
+                        if (wanted.isNotEmpty()) prefs.cardSync = System.currentTimeMillis()
+                    }
                 }
             }
             delay(if (dir == null) 30_000L else 5 * 60_000L)
@@ -110,9 +142,17 @@ internal object OfflinePhotos {
                     check(total > 0 && (length < 0 || total == length))
                 }
             }
-            val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(part.absolutePath, info)
-            check(info.outWidth > 0 && info.outHeight > 0)
+            if (dest.extension == "mp4") {
+                val inspector = android.media.MediaMetadataRetriever()
+                try {
+                    inspector.setDataSource(part.absolutePath)
+                    check(inspector.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes")
+                } finally { inspector.release() }
+            } else {
+                val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(part.absolutePath, info)
+                check(info.outWidth > 0 && info.outHeight > 0)
+            }
             currentCoroutineContext().ensureActive()
             check(part.renameTo(dest))
         } finally {

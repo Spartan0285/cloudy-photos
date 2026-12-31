@@ -79,6 +79,7 @@ class GalleryActivity : AppCompatActivity() {
         visiblePhotos = base.sortedWith(
             compareByDescending<Photo> { if (it.dateTaken > 0L) it.dateTaken else Long.MIN_VALUE }
                 .thenBy { it.id })
+        updateEmpty()
         photoAdapter.notifyDataSetChanged()
         viewerAdapter.notifyDataSetChanged()
         if (currentMode != ViewSwitcherBar.Mode.ALL) rebuildGroupRows()
@@ -184,7 +185,7 @@ class GalleryActivity : AppCompatActivity() {
                 GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Theme.bg(true), 0x00F2F2F7))
         }
         photoAdapter = PhotoAdapter()
-        b.libraryGrid.layoutManager = GridLayoutManager(this, 5)
+        b.libraryGrid.layoutManager = GridLayoutManager(this, prefs.libraryColumns)
         b.libraryGrid.addItemDecoration(SpacingDecoration(dp(3)))
         b.libraryGrid.adapter = photoAdapter
         b.libraryGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -197,7 +198,10 @@ class GalleryActivity : AppCompatActivity() {
                 updateLibraryHeader()
                 // Only collapse on a real user drag — a programmatic grid swap (switching tabs) must
                 // NOT collapse the bar, or it jumps closed then re-opens.
-                if (userScroll && (dx != 0 || dy != 0)) b.frameTabs.collapseIfExpanded()
+                if (userScroll && (dx != 0 || dy != 0)) {
+                    b.frameTabs.collapseIfExpanded()
+                    if (!showingAlbums) showSwitcher()
+                }
             }
         })
 
@@ -212,7 +216,10 @@ class GalleryActivity : AppCompatActivity() {
                 else if (state == RecyclerView.SCROLL_STATE_IDLE) userScroll = false
             }
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                if (userScroll && (dx != 0 || dy != 0)) b.frameTabs.collapseIfExpanded()
+                if (userScroll && (dx != 0 || dy != 0)) {
+                    b.frameTabs.collapseIfExpanded()
+                    if (!showingAlbums) showSwitcher()
+                }
             }
         })
 
@@ -282,7 +289,9 @@ class GalleryActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        (b.libraryGrid.layoutManager as? GridLayoutManager)?.spanCount = prefs.libraryColumns
         albumAdapter.notifyDataSetChanged()
+        updateEmpty()
         if (loadedRevision != prefs.sourceVersion) loadPhotos()
         refreshMeta()
         idle.reset()
@@ -335,9 +344,65 @@ class GalleryActivity : AppCompatActivity() {
 
     /** The centered Years/Months/All switcher shows only on the Library, with the main bar condensed
      *  and no photo open. */
+    private var scrolling = false
+    private val hideModes = Runnable {
+        scrolling = false
+        updateSwitcherVisibility()
+    }
+    private fun showSwitcher() {
+        scrolling = true
+        updateSwitcherVisibility()
+        b.viewSwitcher.removeCallbacks(hideModes)
+        b.viewSwitcher.postDelayed(hideModes, 1800)
+    }
+
+    private var loading = true
+    private fun updateEmpty() {
+        val filtered = !showingAlbums && allPhotos.isNotEmpty() && visiblePhotos.isEmpty()
+        val empty = if (showingAlbums) prefs.icloudAlbums.isEmpty() else visiblePhotos.isEmpty()
+        b.emptyPanel.visibility = if (empty) View.VISIBLE else View.GONE
+        if (showingAlbums && empty) b.albumsGrid.visibility = View.GONE
+        if (showingAlbums && !empty) b.albumsGrid.visibility = View.VISIBLE
+        if (!empty) return
+        val waiting = !showingAlbums && loading && !filtered
+        val retry = !showingAlbums && prefs.icloudAlbums.isNotEmpty()
+        val color = Theme.label(prefs.lightMode)
+        b.emptyIcon.setImageResource(if (showingAlbums) R.drawable.ic_albums else R.drawable.ic_library)
+        b.emptyIcon.setColorFilter(color)
+        b.emptyTitle.setTextColor(color)
+        b.emptyTitle.text = when {
+            waiting -> "Loading photos…"
+            filtered -> "No matching items"
+            showingAlbums -> "Add your first album"
+            else -> "No photos yet"
+        }
+        b.emptyBody.setTextColor(color)
+        b.emptyBody.text = when {
+            waiting -> ""
+            filtered -> "Show all photos and videos to see your library."
+            retry -> "Check your connection and the album’s Public Website setting."
+            else -> "Add a shared iCloud album to start your slideshow."
+        }
+        b.emptyAction.visibility = if (waiting) View.GONE else View.VISIBLE
+        b.emptyAction.text = if (filtered) "Clear Filter" else if (retry) "Try Again" else "Add Album"
+        b.emptyAction.setOnClickListener {
+            when {
+                filtered -> { mediaFilter = MediaFilter.ALL; b.filterChip.clearColorFilter(); applyFilter() }
+                retry -> loadPhotos()
+                else -> AddAlbumSheet.show(this, prefs, MenuCard.captureBackdrop(this)) {
+                    albumAdapter.notifyDataSetChanged()
+                    refreshMeta()
+                    loadPhotos()
+                    updateEmpty()
+                }
+            }
+        }
+    }
+
     private fun updateSwitcherVisibility() {
+        updateEmpty()
         b.viewSwitcher.visibility =
-            if (!showingAlbums && !b.frameTabs.isExpanded() && b.viewer.visibility != View.VISIBLE)
+            if (scrolling && !showingAlbums && !b.frameTabs.isExpanded() && b.viewer.visibility != View.VISIBLE)
                 View.VISIBLE else View.GONE
     }
 
@@ -346,7 +411,7 @@ class GalleryActivity : AppCompatActivity() {
         MenuCard.show(b.filterChip, filters.map { it.label }, filters.indexOf(mediaFilter), light = prefs.lightMode, backdrop = MenuCard.captureBackdrop(this@GalleryActivity)) { i ->
             mediaFilter = filters[i]
             b.filterChip.setColorFilter(
-                if (mediaFilter == MediaFilter.ALL) android.graphics.Color.WHITE
+                if (mediaFilter == MediaFilter.ALL) Theme.icon(prefs.lightMode)
                 else android.graphics.Color.parseColor("#0091FF"))
             applyFilter()
         }
@@ -360,6 +425,7 @@ class GalleryActivity : AppCompatActivity() {
     private var metaRevision = -1L
 
     private fun loadPhotos() {
+        loading = true
         libraryJob?.cancel()
         loadedRevision = prefs.sourceVersion
         libraryJob = lifecycleScope.launch {
@@ -369,8 +435,11 @@ class GalleryActivity : AppCompatActivity() {
             applyFilter()
             val fresh = repo.reload(library = true)
             if (loadedRevision != prefs.sourceVersion) return@launch
-            allPhotos = fresh
-            applyFilter()
+            loading = false
+            if (fresh == cached) updateEmpty() else {
+                allPhotos = fresh
+                applyFilter()
+            }
         }
     }
 
@@ -426,7 +495,10 @@ class GalleryActivity : AppCompatActivity() {
                 else if (state == RecyclerView.SCROLL_STATE_IDLE) userScroll = false
             }
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                if (userScroll && (dx != 0 || dy != 0)) b.frameTabs.collapseIfExpanded()
+                if (userScroll && (dx != 0 || dy != 0)) {
+                    b.frameTabs.collapseIfExpanded()
+                    if (!showingAlbums) showSwitcher()
+                }
             }
         })
     }
@@ -824,6 +896,7 @@ class GalleryActivity : AppCompatActivity() {
     /** Attach the player to [position]'s page. Right after a swipe the ViewHolder may not be bound yet,
      *  so retry on the next frames until it is — otherwise the clip never plays and a cast shows the
      *  stale poster. Stops retrying once the user swipes away. */
+    private var videoLoad: kotlinx.coroutines.Job? = null
     private fun attachVideoToPage(position: Int, p: Photo, tries: Int) {
         if (b.pager.currentItem != position) return
         val rv = b.pager.getChildAt(0) as? RecyclerView
@@ -842,9 +915,16 @@ class GalleryActivity : AppCompatActivity() {
         videoMuted = true
         pl.volume = 0f
         pl.repeatMode = Player.REPEAT_MODE_OFF
-        pl.setMediaItem(MediaItem.fromUri(p.videoUrl ?: return))
-        pl.prepare()
-        pl.playWhenReady = true
+        val url = p.videoUrl ?: return
+        videoLoad?.cancel()
+        pl.stop()
+        videoLoad = lifecycleScope.launch {
+            val file = withContext(Dispatchers.IO) { OfflinePhotos.video(applicationContext, p) }
+            if (currentVideoVH !== vh || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
+            pl.setMediaItem(MediaItem.fromUri(file?.let { android.net.Uri.fromFile(it).toString() } ?: url))
+            pl.prepare()
+            pl.playWhenReady = true
+        }
         b.videoControls.visibility = View.VISIBLE
         b.videoControls.alpha = 1f
         b.videoSeek.progress = 0
@@ -932,7 +1012,7 @@ class GalleryActivity : AppCompatActivity() {
         // Heading, matching the Wi-Fi / duration dropdown's title treatment.
         card.addView(TextView(this).apply {
             text = "Info"; setTextColor(Theme.icon(light)); typeface = tfSemi
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); includeFontPadding = false
             setPadding(0, 0, 0, dp(10))
         })
         var any = false
@@ -953,7 +1033,7 @@ class GalleryActivity : AppCompatActivity() {
             typeface = tfSemi; includeFontPadding = false
         })
         col.addView(TextView(this).apply {
-            text = value; setTextColor(Theme.icon(light)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            text = value; setTextColor(Theme.icon(light)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             typeface = tfReg; includeFontPadding = false
             setPadding(0, if (label.isEmpty()) 0 else dp(1), 0, 0)
         })
@@ -1176,6 +1256,7 @@ class GalleryActivity : AppCompatActivity() {
                        val playerView: PlayerView) : RecyclerView.ViewHolder(root) {
             // Show the wheel only if the image is still loading after a beat, so scrubbing fast through
             // cached pages doesn't flash a spinner on every page.
+            var fullJob: kotlinx.coroutines.Job? = null
             val showSpinner = Runnable { spinner.visibility = View.VISIBLE }
         }
         private fun armSpinner(h: VH) { h.spinner.removeCallbacks(h.showSpinner); h.spinner.visibility = View.GONE; h.spinner.postDelayed(h.showSpinner, 260) }
@@ -1213,6 +1294,7 @@ class GalleryActivity : AppCompatActivity() {
         override fun getItemCount() = visiblePhotos.size
         override fun onBindViewHolder(h: VH, position: Int) {
             val p = visiblePhotos[position]
+            h.fullJob?.cancel()
             h.img.resetZoom()
             // Recycled holder: detach any video surface; the image below shows the poster/photo.
             h.playerView.player = null
@@ -1232,21 +1314,25 @@ class GalleryActivity : AppCompatActivity() {
             }
         }
         private fun loadFull(h: VH, p: Photo) {
-            // Display the MEDIUM derivative, not the full original: it's screen-resolution (so it
-            // arrives in well under a second and stays cached), and it's a standard oriented JPEG —
-            // which also avoids the full original's occasional wrong rotation (portrait as landscape)
-            // on photos whose original carries EXIF the decoder mis-applies.
-            val url = p.fallbackUri ?: p.uri
-            h.img.load(url) {
+            h.fullJob?.cancel()
+            h.fullJob = lifecycleScope.launch {
+                val file = withContext(Dispatchers.IO) { OfflinePhotos.local(applicationContext, p) }
+                if (h.bindingAdapterPosition == RecyclerView.NO_POSITION) return@launch
+                display(h, p, file)
+            }
+        }
+
+        private fun display(h: VH, p: Photo, file: java.io.File?) {
+            h.img.load(file ?: p.fallbackUri ?: p.uri) {
                 // NO crossfade: Coil's CrossfadeDrawable reports a UNION of placeholder+result intrinsic
                 // sizes, so a differently-oriented thumb placeholder would give the matrix a wrong aspect
                 // that sticks (portrait photo displayed landscape). A clean drawable keeps orientation right.
                 crossfade(false)
-                memoryCacheKey("${p.id}:disp"); diskCacheKey("${p.id}:disp")
+                memoryCacheKey("${p.cacheId}:disp"); diskCacheKey("${p.cacheId}:disp")
                 placeholderMemoryCacheKey(p.id)   // keep the thumb on screen while the sharp one loads
                 listener(
                     onSuccess = { _, _ -> clearSpinner(h); idle.reset() },
-                    onError = { _, _ -> clearSpinner(h) }
+                    onError = { _, _ -> if (file != null) display(h, p, null) else clearSpinner(h) }
                 )
             }
         }

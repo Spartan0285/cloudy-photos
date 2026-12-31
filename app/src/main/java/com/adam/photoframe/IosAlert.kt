@@ -77,7 +77,7 @@ object IosAlert {
         val labelColor = Theme.label(light)
         val subtleColor = Theme.subtle(light)
         val blue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
-        val separator = if (light) 0x26000000 else 0x33FFFFFF
+        val separator = Color.TRANSPARENT
 
         val dialog = Dialog(context)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -85,7 +85,7 @@ object IosAlert {
         // ---- Card ----
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (light) lightCard(radius) else Glass.glow(radius)
+            background = Glass.cardBg(radius, light, 1)
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     outline.setRoundRect(0, 0, view.width, view.height, radius)
@@ -127,7 +127,10 @@ object IosAlert {
         }, LinearLayout.LayoutParams(MATCH_PARENT, hairPx))
 
         // ---- Button row: [ Cancel ] | [ Destructive ] ----
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dpi(14f), 0, dpi(14f), dpi(14f))
+        }
 
         val animateOutThen: (() -> Unit) -> Unit = { after ->
             card.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f)
@@ -143,23 +146,24 @@ object IosAlert {
                 setTextColor(color)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
                 gravity = Gravity.CENTER
-                background = pressedBg(radius, bottomLeft, light)
+                setTextColor(if (bottomLeft) labelColor else Color.WHITE)
+                background = pill(if (bottomLeft) { if (light) 0x14000000 else 0x24ffffff } else color, radius)
                 setOnClickListener { animateOutThen(onTap) }
             }
 
         val cancelBtn = actionButton("Cancel", blue, emphasized = true, bottomLeft = true) {}
         val destructiveBtn = actionButton(destructiveLabel, destructiveColor, emphasized = false, bottomLeft = false, onConfirm)
 
-        val btnLp = LinearLayout.LayoutParams(0, dpi(44f), 1f)
+        val btnLp = LinearLayout.LayoutParams(0, dpi(50f), 1f)
         row.addView(cancelBtn, btnLp)
         row.addView(View(context).apply { setBackgroundColor(separator) },
-            LinearLayout.LayoutParams(hairPx, MATCH_PARENT))
-        row.addView(destructiveBtn, LinearLayout.LayoutParams(0, dpi(44f), 1f))
+            LinearLayout.LayoutParams(dpi(10f), MATCH_PARENT))
+        row.addView(destructiveBtn, LinearLayout.LayoutParams(0, dpi(50f), 1f))
         card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // ---- Centre the card ----
         val container = FrameLayout(context)
-        val cardLp = FrameLayout.LayoutParams(dpi(270f), WRAP_CONTENT, Gravity.CENTER)
+        val cardLp = FrameLayout.LayoutParams(minOf(dpi(344f), context.resources.displayMetrics.widthPixels - dpi(28f)), WRAP_CONTENT, Gravity.CENTER)
         container.addView(card, cardLp)
         container.silenceTapSounds()   // no system click tone on the card's buttons
 
@@ -202,14 +206,14 @@ object IosAlert {
         val labelColor = Theme.label(light)
         val subtleColor = Theme.subtle(light)
         val blue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
-        val separator = if (light) 0x26000000 else 0x33FFFFFF
+        val separator = Color.TRANSPARENT
 
         val dialog = Dialog(context)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (light) lightCard(radius) else Glass.glow(radius)
+            background = Glass.cardBg(radius, light, 1)
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
             }
@@ -243,9 +247,9 @@ object IosAlert {
         val closeBtn = TextView(context).apply {
             text = closeLabel; typeface = semi; setTextColor(blue)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
-            background = pressedBg(radius, true, light)
+            setTextColor(Color.WHITE); background = pill(blue, radius)
         }
-        card.addView(closeBtn, LinearLayout.LayoutParams(MATCH_PARENT, dpi(44f)))
+        card.addView(closeBtn, LinearLayout.LayoutParams(MATCH_PARENT, dpi(50f)).apply { setMargins(dpi(14f), 0, dpi(14f), dpi(14f)) })
 
         closeBtn.setOnClickListener {
             card.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(140L)
@@ -303,14 +307,14 @@ object IosAlert {
         val labelColor = Theme.label(light)
         val subtleColor = Theme.subtle(light)
         val blue = if (light) 0xFF0088FF.toInt() else 0xFF0091FF.toInt()
-        val separator = if (light) 0x26000000 else 0x33FFFFFF
+        val separator = Color.TRANSPARENT
 
         val dialog = Dialog(context)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (light) lightCard(radius) else Glass.glow(radius)
+            background = Glass.cardBg(radius, light, 1)
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
             }
@@ -346,7 +350,10 @@ object IosAlert {
         card.addView(View(context).apply { setBackgroundColor(separator) },
             LinearLayout.LayoutParams(MATCH_PARENT, hairPx))
 
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dpi(14f), 0, dpi(14f), dpi(14f))
+        }
         val animateOutThen: (() -> Unit) -> Unit = { after ->
             card.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(140L)
                 .withEndAction { try { dialog.dismiss() } catch (_: Exception) {}; after() }.start()
@@ -355,21 +362,22 @@ object IosAlert {
             TextView(context).apply {
                 text = label; typeface = if (emphasized) tfButton else tfBody
                 setTextColor(blue); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); gravity = Gravity.CENTER
-                background = pressedBg(radius, bottomLeft, light)
+                setTextColor(if (bottomLeft) labelColor else Color.WHITE)
+                background = pill(if (bottomLeft) { if (light) 0x14000000 else 0x24ffffff } else blue, radius)
                 setOnClickListener { animateOutThen(onTap) }
             }
         val cancelBtn = actionButton("Cancel", emphasized = false, bottomLeft = true) { onCancel() }
         val confirmBtn = actionButton(confirmLabel, emphasized = true, bottomLeft = false) {
             onConfirm(field.text?.toString()?.trim().orEmpty())
         }
-        val btnLp = LinearLayout.LayoutParams(0, dpi(44f), 1f)
+        val btnLp = LinearLayout.LayoutParams(0, dpi(50f), 1f)
         row.addView(cancelBtn, btnLp)
-        row.addView(View(context).apply { setBackgroundColor(separator) }, LinearLayout.LayoutParams(hairPx, MATCH_PARENT))
-        row.addView(confirmBtn, LinearLayout.LayoutParams(0, dpi(44f), 1f))
+        row.addView(View(context).apply { setBackgroundColor(separator) }, LinearLayout.LayoutParams(dpi(10f), MATCH_PARENT))
+        row.addView(confirmBtn, LinearLayout.LayoutParams(0, dpi(50f), 1f))
         card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         val container = FrameLayout(context)
-        container.addView(card, FrameLayout.LayoutParams(dpi(270f), WRAP_CONTENT, Gravity.CENTER))
+        container.addView(card, FrameLayout.LayoutParams(minOf(dpi(344f), context.resources.displayMetrics.widthPixels - dpi(28f)), WRAP_CONTENT, Gravity.CENTER))
         container.silenceTapSounds()   // no system click tone on the card's buttons / field
         dialog.setContentView(container)
         dialog.setCanceledOnTouchOutside(false)
@@ -389,27 +397,13 @@ object IosAlert {
     }
 
     /** Rounded iOS text-field fill. */
+    private fun pill(tint: Int, radius: Float): Drawable = android.graphics.drawable.RippleDrawable(
+        android.content.res.ColorStateList.valueOf(0x30ffffff),
+        GradientDrawable().apply { cornerRadius = radius; setColor(tint) }, null)
+
     private fun inputBg(radius: Float, light: Boolean): Drawable = GradientDrawable().apply {
         setColor(if (light) 0x0D000000 else 0x24FFFFFF)
         cornerRadius = radius
         if (light) setStroke(1, 0x14000000)
-    }
-
-    /** Light-mode frosted card: translucent near-white fill with a soft hairline rim. */
-    private fun lightCard(radius: Float): Drawable = GradientDrawable().apply {
-        setColor(0xF2F7F7FA.toInt())
-        cornerRadius = radius
-        setStroke(2, 0x14000000)
-    }
-
-    /** Subtle press highlight, clipped to the card via clipToOutline; corners don't matter visually
-     *  once clipped, but kept rounded on the outer bottom corner for safety. */
-    private fun pressedBg(radius: Float, bottomLeft: Boolean, light: Boolean): Drawable {
-        val pressColor = if (light) 0x14000000 else 0x1FFFFFFF
-        val pressed = GradientDrawable().apply { setColor(pressColor) }
-        return StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), pressed)
-            addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
-        }
     }
 }

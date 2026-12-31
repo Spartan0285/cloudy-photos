@@ -73,7 +73,7 @@ object Glass {
      * bitmap in screen pixels). Uses the panel's on-screen position to sample the
      * region behind it. Call once the panel is laid out and visible.
      */
-    fun apply(panel: ImageView, backdrop: Bitmap?, radiusPx: Float, tint: Float = 0.30f, light: Float = 0.13f, opacity: Float = 0.9f) {
+    fun apply(panel: ImageView, backdrop: Bitmap?, radiusPx: Float, tint: Float = 0.30f, light: Float = 0.18f, opacity: Float = 0.9f) {
         if (!supported || backdrop == null) { fallback(panel, radiusPx); return }
         panel.post { if (panel.isAttachedToWindow && !backdrop.isRecycled) applyNow(panel, backdrop, radiusPx, tint, light, opacity) }
     }
@@ -139,18 +139,18 @@ object Glass {
             }
             val sheen = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0x99FFFFFF.toInt(), 0x1FFFFFFF, 0x00FFFFFF)  // bright top catch-light
+                intArrayOf(0x77FFFFFF, 0x22FFFFFF, 0x00FFFFFF)  // bright top catch-light
             ).apply { cornerRadius = radiusPx }
             return LayerDrawable(arrayOf(fill, sheen)).apply { setLayerInset(1, 1, 1, 1, 1) }
         }
         val fill = GradientDrawable().apply {
-            setColor(0xCC1C1C1E.toInt())                       // frosted dark (kit rgb(30 30 32/.58))
+            setColor(0xBC191B21.toInt())                       // frosted dark (kit rgb(30 30 32/.58))
             cornerRadius = radiusPx
             setStroke(1, 0x8CFFFFFF.toInt())                   // bright glass rim (kit white/.55)
         }
         val sheen = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0x73FFFFFF, 0x1AFFFFFF, 0x00FFFFFF)     // specular catch-light fading down
+            intArrayOf(0x39FFFFFF, 0x0CFFFFFF, 0x00FFFFFF)     // specular catch-light fading down
         ).apply { cornerRadius = radiusPx }
         return LayerDrawable(arrayOf(fill, sheen)).apply {
             setLayerInset(1, 1, 1, 1, 1)                       // keep the rim crisp under the sheen
@@ -189,16 +189,16 @@ object Glass {
      */
     fun circle(light: Boolean): Drawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
-        if (light) { setColor(0xCCFFFFFF.toInt()); setStroke(1, 0x1F000000) }
-        else { setColor(0x73000000); setStroke(1, 0x26FFFFFF) }
+        if (light) { colors = intArrayOf(0xFAFFFFFF.toInt(), 0xD8EFF1F6.toInt()); setStroke(1, 0x19000000) }
+        else { colors = intArrayOf(0xAD454A53.toInt(), 0xAF181A21.toInt()); setStroke(1, 0x52FFFFFF) }
     }
 
     /** A capsule (pill) glass background for a multi-button chrome toolbar over a photo. */
     fun capsule(radiusPx: Float, light: Boolean): Drawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = radiusPx
-        if (light) { setColor(0xCCFFFFFF.toInt()); setStroke(1, 0x1F000000) }
-        else { setColor(0x80191B20.toInt()); setStroke(1, 0x33FFFFFF) }
+        if (light) { colors = intArrayOf(0xFAFFFFFF.toInt(), 0xD8EFF1F6.toInt()); setStroke(1, 0x19000000) }
+        else { colors = intArrayOf(0xAD454A53.toInt(), 0xAF181A21.toInt()); setStroke(1, 0x52FFFFFF) }
     }
 
     /**
@@ -209,7 +209,7 @@ object Glass {
     fun pill(light: Boolean): android.graphics.drawable.Drawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = 1000f                                   // >= half-height ⇒ pill at any size
-        if (light) { setColor(0xCCFFFFFF.toInt()); setStroke(1, 0x1F000000) }
+        if (light) { colors = intArrayOf(0xFAFFFFFF.toInt(), 0xD8EFF1F6.toInt()); setStroke(1, 0x19000000) }
         else { setColor(0xD91C1C1E.toInt()); setStroke(1, 0x26FFFFFF) }
     }
 

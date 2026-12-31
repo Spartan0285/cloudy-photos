@@ -47,7 +47,7 @@ class PhotoRepository(private val appContext: Context) {
     private val prefs = Prefs(appContext)
     private val file = AtomicFile(File(appContext.filesDir, "playlist_cache.json"))
     private val writer = Mutex()
-    private val refresh = SharedRefresh<Sources, Unit>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    private val refresh = SharedRefresh<Pair<Sources, Boolean>, Unit>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private var playlist: SourcePlaylist? = null
     @Volatile private var generation = 0L
     internal data class Sources(
@@ -91,7 +91,7 @@ class PhotoRepository(private val appContext: Context) {
 
     suspend fun clear() = withContext(Dispatchers.IO) {
         writer.withLock {
-            generation++
+            generation++; completeVersion = null
             playlist = SourcePlaylist()
             file.delete()
         }
@@ -105,15 +105,19 @@ class PhotoRepository(private val appContext: Context) {
         }
     }
 
+    @Volatile private var completeVersion: Long? = null
+    fun albumsVerified(version: Long) = completeVersion == version
+
     suspend fun reload(library: Boolean = false): List<Photo> {
         val config = sources()
-        refresh.run(config) {
+        val scanLocal = library || config.links.isEmpty()
+        refresh.run(config to scanLocal) {
             val results = mutableMapOf<String, List<Photo>?>()
-            if (config.folders.any { it != "*" && File(it).isDirectory }) {
+            if (scanLocal && config.folders.any { it != "*" && File(it).isDirectory }) {
                 runCatching { LocalFolderSource.requestScan(appContext, config.folders) }
                 delay(800)
             }
-            for (folder in config.folders) {
+            if (scanLocal) for (folder in config.folders) {
                 if (config != sources()) return@run
                 results["local:$folder"] = LocalFolderSource.scan(appContext, listOf(folder))
             }
@@ -122,7 +126,13 @@ class PhotoRepository(private val appContext: Context) {
                 results["album:$token"] = ICloudSharedAlbum.fetchPlaylist(token)
             }
             writer.withLock {
-                if (config == sources()) save(read().select(config.keys, results))
+                if (config == sources()) {
+                    save(read().select(config.keys, results))
+                    completeVersion = config.version.takeIf {
+                        config.links.all { !ICloudSharedAlbum.extractToken(it).isNullOrBlank() } &&
+                            config.albums.all { results["album:$it"] != null }
+                    }
+                }
             }
         }
         val items = loadCache(library)

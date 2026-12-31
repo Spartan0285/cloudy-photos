@@ -121,10 +121,10 @@ object PhotoVideo {
     }
 
     /** ARGB_8888 pixels → YUV420 (NV12 for SemiPlanar, I420 for Planar), BT.601 limited range. */
-    internal fun argbToYuv(pixels: IntArray, w: Int, h: Int, colorFormat: Int): ByteArray {
+    internal fun argbToYuv(pixels: IntArray, w: Int, h: Int, colorFormat: Int, out: ByteArray = ByteArray(w * h * 3 / 2)): ByteArray {
         val semiPlanar = colorFormat != MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
         val ySize = w * h
-        val out = ByteArray(ySize + ySize / 2)
+        require(out.size >= ySize + ySize / 2)
         var yi = 0
         for (j in 0 until h) {
             for (i in 0 until w) {

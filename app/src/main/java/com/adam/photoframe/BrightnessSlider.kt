@@ -33,6 +33,30 @@ class BrightnessSlider @JvmOverloads constructor(
     private val clip = Path()
     private val rect = RectF()
 
+    init {
+        isFocusable = true
+        contentDescription = "Brightness"
+        foreground = GlassEdgeDrawable(d, -1f, 1f)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.SeekBar::class.java.name
+        info.rangeInfo = android.view.accessibility.AccessibilityNodeInfo.RangeInfo.obtain(1, Brightness.clamp(0f), 1f, level)
+        info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+    }
+
+    override fun performAccessibilityAction(action: Int, args: android.os.Bundle?): Boolean {
+        level += when (action) {
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> .05f
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> -.05f
+            else -> return super.performAccessibilityAction(action, args)
+        }
+        onLevel?.invoke(level, true)
+        return true
+    }
+
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val w = resolveSize((60 * d).toInt(), widthSpec)
         val h = resolveSize((200 * d).toInt(), heightSpec)

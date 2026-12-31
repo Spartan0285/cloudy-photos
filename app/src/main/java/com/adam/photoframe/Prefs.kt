@@ -7,13 +7,21 @@ import androidx.preference.PreferenceManager
 class Prefs(context: Context) {
     private val sp = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
 
+    var libraryColumns: Int
+        get() = sp.getInt("library_columns", 5).coerceIn(3, 5)
+        set(value) { sp.edit().putInt("library_columns", value.coerceIn(3, 5)).apply() }
+
+    var cardSync: Long
+        get() = sp.getLong("card_sync", 0L)
+        set(value) { sp.edit().putLong("card_sync", value).apply() }
+
     val sourceVersion: Long get() = sp.getLong("source_revision", 0L)
 
     private fun setSources(key: String, values: List<String>) {
         val text = values.joinToString("\n")
         if (text == sp.getString(key, null)) return
         sp.edit().putString(key, text).putLong("source_revision", sourceVersion + 1)
-            .remove(KEY_W_LASTFRAME).apply()
+            .remove("card_sync").remove(KEY_W_LASTFRAME).apply()
     }
 
     /** Newline-separated public iCloud shared-album links. */

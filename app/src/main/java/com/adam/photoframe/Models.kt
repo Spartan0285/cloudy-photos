@@ -17,7 +17,8 @@ data class Photo(
     val isVideo: Boolean = false,
     val videoUrl: String? = null,
     /** Reactions left on this photo in the shared album, newest-ish first. */
-    val reactions: List<Reaction> = emptyList()
+    val reactions: List<Reaction> = emptyList(),
+    val assetRevision: String = ""
 )
 
 /** A reaction left on a photo. [authorName] is only known for the album owner (iCloud's public
@@ -34,3 +35,6 @@ data class AlbumComment(
     val time: Long,
     val authorName: String? = null
 )
+
+/** Stable across renewed download URLs, distinct when the source actually changes. */
+internal val Photo.cacheId: String get() = if (assetRevision.isEmpty()) id else "$id@$assetRevision"

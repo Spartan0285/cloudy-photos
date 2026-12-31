@@ -34,7 +34,8 @@ import coil.size.Scale
 import com.adam.photoframe.databinding.ActivitySlideshowBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -289,6 +290,8 @@ class SlideshowActivity : AppCompatActivity() {
         clockJob?.cancel()
         if (wifiJob != null) dismissMorph()
         slideshowJob?.cancel()
+        b.curtain.animate().cancel()
+        b.curtain.alpha = 0f
         activityJob?.cancel(); b.activityOverlay.visibility = View.GONE
         b.root.removeCallbacks(redimRun)   // don't let the 3-min re-dim fire while another screen is up
         player?.pause()
@@ -310,7 +313,16 @@ class SlideshowActivity : AppCompatActivity() {
                 displayName = prefs.airPlayName,
                 root = b.root,
                 onPhoto = { bmp -> showReceivedPhoto(bmp) },
-                onPhotoCleared = { dismissReceivedPhoto() }
+                onPhotoCleared = { dismissReceivedPhoto() },
+                onVideo = { active ->
+                    if (active) {
+                        slideshowJob?.cancel()
+                        player?.pause()
+                        activityJob?.cancel()
+                    } else if (airplayHost != null && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                        startSlideshow()
+                    }
+                }
             )
             airplayHost = host
             host.start()
@@ -456,7 +468,7 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     private fun updatePlayPauseChrome() {
-        val onVideo = b.playerView.visibility == View.VISIBLE && player?.currentMediaItem != null
+        val onVideo = b.playerView.visibility == View.VISIBLE && b.playerView.alpha == 1f && player?.currentMediaItem != null
         b.playPauseWrap.visibility = if (onVideo) View.VISIBLE else View.GONE
         // The mute button lives (and is glassed) only while a video is on screen; hidden for photos.
         b.muteWrap.visibility = if (onVideo) View.VISIBLE else View.GONE
@@ -495,7 +507,7 @@ class SlideshowActivity : AppCompatActivity() {
         barHideJob?.cancel()
         topBarUp = false
         b.frameTabs.collapse()
-        b.chrome.animate().alpha(1f).alpha(0f).setDuration(220).withEndAction { b.chrome.visibility = View.INVISIBLE }.start()
+        b.chrome.animate().alpha(0f).setDuration(220).withEndAction { b.chrome.visibility = View.INVISIBLE }.start()
     }
 
     /** Arrive at the Frame from a gallery Frame-tap: show the still-fanned tab group over the frame,
@@ -624,10 +636,18 @@ class SlideshowActivity : AppCompatActivity() {
                 addView(MenuCard.titleView(this@SlideshowActivity, title),
                     android.widget.LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                val choices = android.widget.LinearLayout(context).apply { orientation = android.widget.LinearLayout.VERTICAL }
                 labels.forEachIndexed { i, label ->
-                    addView(choiceRow(label, i == selected) { onPick(i); dismissMorph() },
-                        android.widget.LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    choices.addView(choiceRow(label, i == selected) { onPick(i); dismissMorph() })
+                }
+                val scroll = android.widget.ScrollView(context).apply { addView(choices) }
+                choices.measure(View.MeasureSpec.makeMeasureSpec(dp(280), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                val room = (b.root.height - dp(166)).coerceAtLeast(dp(48))
+                addView(scroll, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    minOf(room, choices.measuredHeight)))
+                if (selected in labels.indices) scroll.post {
+                    scroll.scrollTo(0, choices.getChildAt(selected).top - scroll.height / 2)
                 }
                 addSlideshowSettingsRow(this)
             }
@@ -645,10 +665,10 @@ class SlideshowActivity : AppCompatActivity() {
     private fun addSlideshowSettingsRow(list: android.widget.LinearLayout) {
         list.addView(View(this).apply { setBackgroundColor(0x1AFFFFFF) },
             android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))).apply {
-                topMargin = dp(6); bottomMargin = dp(2) })
+                marginStart = dp(48) })
         list.addView(android.widget.TextView(this).apply {
             text = "Slideshow Settings\u2026"; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f); includeFontPadding = false
             // Left-align to the label column: row pad(14) + check(24) + label marginStart(10) = 48dp.
             setPadding(dp(48), dp(13), dp(16), dp(13))
             background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_row)
@@ -693,8 +713,9 @@ class SlideshowActivity : AppCompatActivity() {
         openMorph(dp(300)) {
             val title = android.widget.TextView(this).apply {
                 text = "Wi\u2011Fi"; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
-                setPadding(dp(18), dp(14), dp(18), dp(6))
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+                setPadding(dp(48), dp(14), dp(18), dp(6))
             }
             val scroll = android.widget.ScrollView(this).apply {
                 isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
@@ -736,10 +757,10 @@ class SlideshowActivity : AppCompatActivity() {
     private fun addWifiSettingsRow(list: android.widget.LinearLayout) {
         list.addView(View(this).apply { setBackgroundColor(0x1AFFFFFF) },
             android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))).apply {
-                topMargin = dp(6); bottomMargin = dp(2) })
+                marginStart = dp(48) })
         list.addView(android.widget.TextView(this).apply {
             text = "Wi\u2011Fi Settings\u2026"; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f); includeFontPadding = false
             // Left-align to the glyph column: row pad(14) + check(24) + glyph marginStart(6) = 44dp.
             setPadding(dp(44), dp(13), dp(16), dp(13))
             background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.menu_row)
@@ -787,7 +808,7 @@ class SlideshowActivity : AppCompatActivity() {
         row.addView(glyph, android.widget.LinearLayout.LayoutParams(dp(46), dp(28)).apply { marginStart = dp(6) })
         row.addView(android.widget.TextView(this).apply {
             text = net.ssid; setTextColor(android.graphics.Color.WHITE); typeface = tfRegular
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f); includeFontPadding = false
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
         row.setOnClickListener {
@@ -926,8 +947,9 @@ class SlideshowActivity : AppCompatActivity() {
         openMorph(dp(300)) {
             val title = android.widget.TextView(this).apply {
                 text = "AirPlay"; setTextColor(android.graphics.Color.WHITE); typeface = tfSemi
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
-                setPadding(dp(18), dp(14), dp(18), dp(6))
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+                setPadding(dp(48), dp(14), dp(18), dp(6))
             }
             val scroll = android.widget.ScrollView(this).apply {
                 isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
@@ -989,7 +1011,7 @@ class SlideshowActivity : AppCompatActivity() {
         row.addView(android.widget.TextView(this).apply {
             text = device.name
             setTextColor(if (castingThis) Theme.accent else android.graphics.Color.WHITE); typeface = tfRegular
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 19f); includeFontPadding = false
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
         row.isEnabled = device.isResolved
@@ -998,10 +1020,14 @@ class SlideshowActivity : AppCompatActivity() {
             if (cast.casting && cast.castingName == device.name) {
                 cast.stop(); renderApList(list, glass)
             } else {
-                cast.connect(device, currentCastJpeg(), prefs.slideSeconds,
+                lifecycleScope.launch {
+                    val jpeg = currentCastJpeg()
+                    if (!row.isAttachedToWindow || cast.connecting != null) return@launch
+                    cast.connect(device, jpeg, prefs.slideSeconds,
                     onState = { renderApList(list, glass) },
                     onConnected = { cast.sendPhoto(castBmpA, castBmpB); dismissMorph() },   // start on the live slide
                     onFailed = { toast(it) })
+                }
             }
         }
         return row
@@ -1009,12 +1035,11 @@ class SlideshowActivity : AppCompatActivity() {
 
     private fun toast(msg: String) = IosToast.show(this, msg)
 
-    /** JPEG for the current slide to cast: the cached thumb for the shown photo (null when none yet). */
-    private fun currentCastJpeg(): ByteArray? {
+    private suspend fun currentCastJpeg(): ByteArray? {
         val id = currentPhotoId ?: prefs.lastFrameId
-        if (id.isBlank()) return null
-        val f = ThumbStore.file(this, id)
-        return try { if (f.exists() && f.length() > 0L) f.readBytes() else null } catch (_: Throwable) { null }
+        val source = if (b.playerView.visibility == View.VISIBLE)
+            (b.playerView.videoSurfaceView as? android.view.TextureView)?.castPreview() ?: castBmpA else castBmpA
+        return withContext(Dispatchers.IO) { castJpeg(applicationContext, id, source) }
     }
 
     private fun openGallery(albums: Boolean) {
@@ -1056,7 +1081,11 @@ class SlideshowActivity : AppCompatActivity() {
         }
     }
     private fun openAddAlbum() { barHideJob?.cancel(); AddAlbumSheet.show(this, prefs, glassBackdrop) { reloadSoon() } }
-    private fun openSettings() { startActivity(Intent(this, SettingsActivity::class.java)) }
+    private fun openSettings() {
+        val gear = b.settingsWrap
+        val options = android.app.ActivityOptions.makeClipRevealAnimation(gear, 0, 0, gear.width, gear.height)
+        startActivity(Intent(this, SettingsActivity::class.java), options.toBundle())
+    }
 
     private fun reloadSoon() = startSlideshow()
 
@@ -1119,6 +1148,8 @@ class SlideshowActivity : AppCompatActivity() {
     // ---------------- Slideshow loop ----------------
 
     private fun clearSlide() {
+        clearFreeze()
+        b.curtain.alpha = 0f
         for (stage in listOf(b.stageFront, b.stageBack)) {
             stage.animate().cancel()
             stage.alpha = 0f
@@ -1136,6 +1167,8 @@ class SlideshowActivity : AppCompatActivity() {
 
     private fun startSlideshow() {
         slideshowJob?.cancel()
+        b.curtain.animate().cancel()
+        b.curtain.alpha = 0f
         val hidden = prefs.hiddenPhotos
         if (displayedRevision != prefs.sourceVersion || displayedHidden != hidden) {
             displayedRevision = prefs.sourceVersion
@@ -1160,12 +1193,12 @@ class SlideshowActivity : AppCompatActivity() {
             b.hintBox.visibility = View.GONE
 
             val revision = prefs.sourceVersion
-            fun syncCard(items: List<Photo>) = launch {
-                try { OfflinePhotos.sync(applicationContext, items, revision) }
+            fun syncCard(items: List<Photo>, verified: Boolean = repo.albumsVerified(revision)) = launch {
+                try { OfflinePhotos.sync(applicationContext, items, revision, verified) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) { Log.w("Slideshow", "Removable storage unavailable", e) }
             }
-            var cardJob = syncCard(list)
+            var cardJob = syncCard(list, cold && repo.albumsVerified(revision))
 
             // This child follows the slide loop's lifetime. Slow refreshes never delay a slide.
             var pendingRefresh: List<Photo>? = null
@@ -1191,11 +1224,16 @@ class SlideshowActivity : AppCompatActivity() {
             var consecutiveFails = 0
             var slides: List<List<Photo>> = emptyList()
             var slidesPortrait = b.root.height > b.root.width
+            var prepared: kotlinx.coroutines.Deferred<List<Bitmap>?>? = null
+            var preparedFor: List<Photo>? = null
+            var size = 0 to 0
             var slidesSrc: List<Photo>? = null
             while (isActive) {
                 // Pick up a background refresh (fresh URLs / new photos) the moment it's ready.
                 pendingRefresh?.let { fresh ->
                     pendingRefresh = null
+                    prepared?.cancel()
+                    prepared = null
                     checkNewPhotos(fresh)
                     list = fresh
                     cardJob.cancel()
@@ -1229,20 +1267,39 @@ class SlideshowActivity : AppCompatActivity() {
                 // frame can never kill the loop; every branch waits (and honors a swipe) so we never spin.
                 try {
                     if (slide.size == 1 && slide[0].isVideo && slide[0].videoUrl != null) {
-                        showVideo(slide[0])                    // video always plays full-screen
+                        if (showVideo(slide[0])) {
+                            consecutiveFails = 0
+                            step = navChannel.tryReceive().getOrNull() ?: 1
+                        } else step = waitStep(1200)
+                    } else if (showSlide(slide, prepared?.takeIf {
+                            slide === preparedFor && size == (b.root.width to b.root.height)
+                        }?.await())) {
                         consecutiveFails = 0
-                        step = waitStep(1200)                  // floor so an instant-fail clip can't spin
-                    } else if (showSlide(slide)) {
-                        consecutiveFails = 0
-                        if (b.hintBox.visibility == View.VISIBLE) b.hintBox.visibility = View.GONE
+                        b.hintBox.visibility = View.GONE
+                        val next = slides[Math.floorMod(slideIndex + 1, m)]
+                        if (m > 1 && next.none { it.isVideo } && Runtime.getRuntime().maxMemory() >= 96L * 1024 * 1024) {
+                            preparedFor = next
+                            size = b.root.width to b.root.height
+                            val dimensions = size
+                            prepared = async {
+                                try { decodeSlide(next, dimensions.first, dimensions.second) }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (_: Throwable) { null }
+                            }
+                        }
                         step = waitStep(prefs.slideSeconds * 1000L)
                     } else {
                         consecutiveFails++
                         if (consecutiveFails >= 3) showHint("Can\u2019t reach your photos \u2014 retrying\u2026", null)
                         step = waitStep(4000)                  // don't tight-loop on load failures
                     }
-                } catch (t: Throwable) { Log.w("Slideshow", "show failed", t); step = waitStep(3000) }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (t: Throwable) { Log.w("Slideshow", "show failed", t); step = waitStep(3000) }
 
+                if (step != 1 || slide === preparedFor || slide.first().isVideo) {
+                    prepared?.cancel()
+                    prepared = null
+                }
                 slideIndex += step                             // one slide per step (pairing is pre-grouped)
 
             }
@@ -1279,37 +1336,37 @@ class SlideshowActivity : AppCompatActivity() {
         return slides
     }
 
-    /** Show one slide: a single full-screen photo, or two photos paired 2-up (each filling 50%). */
-    private suspend fun showSlide(items: List<Photo>): Boolean {
-        val two = items.size == 2
-        val portraitScreen = b.root.height > b.root.width
-        val vw = b.root.width.coerceAtLeast(640)
-        val vh = b.root.height.coerceAtLeast(400)
+    private suspend fun decodeSlide(items: List<Photo>, w: Int, h: Int): List<Bitmap>? {
+        val cw = if (items.size == 2 && w >= h) w / 2 else w
+        val ch = if (items.size == 2 && h > w) h / 2 else h
+        return items.map { loadBitmap(it, cw, ch) ?: return null }
+    }
 
-        // Load each at the size of the cell it will occupy.
-        val bmps = ArrayList<Bitmap>(items.size)
-        for (it in items) {
-            val cw = if (!two) vw else if (portraitScreen) vw else vw / 2
-            val ch = if (!two) vh else if (portraitScreen) vh / 2 else vh
-            bmps.add(loadBitmap(it, cw, ch) ?: return false)
-        }
+    private suspend fun showSlide(items: List<Photo>, prepared: List<Bitmap>?): Boolean {
+        val two = items.size == 2
+        val vw = b.root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val vh = b.root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val portraitScreen = vh > vw
+        val bmps = prepared ?: decodeSlide(items, vw, vh) ?: return false
         val first = bmps[0]
         // A single photo that matches the screen orientation fills it (centerCrop, no bars). Only a
         // leftover unpaired off-orientation photo is letterboxed with a blurred fill behind.
         val matchSingle = !two && photoFits(items[0], portraitScreen)
         // The fill and chrome use the same soft image. Upsample once on the GPU.
-        val showFill = two || matchSingle || prefs.blurredFill
-        val gb = if (showFill || Glass.supported) withContext(Dispatchers.Default) {
+        val showFill = !two && !matchSingle && prefs.blurredFill
+        val gb = if (showFill || (topBarUp && Glass.supported)) withContext(Dispatchers.Default) {
             BlurUtil.blurredFill(first, vw / 2, vh / 2)
         } else null
         // Face-aimed Ken Burns only for a single full photo with the Ken Burns transition.
         val face = if (!two && prefs.faceKenBurns && prefs.transition == 0)
-            FaceFinder.center(items[0].id, first) else null
+            FaceFinder.center(items[0].cacheId, first) else null
 
         withContext(Dispatchers.Main) {
+            val fromClip = b.playerView.visibility == View.VISIBLE || b.videoFreeze.visibility == View.VISIBLE
+            if (fromClip) curtain(1f)
             b.bgImage.setImageBitmap(if (showFill) gb else null)
             b.bgScrim.alpha = 1f
-            glassBackdrop = gb
+            glassBackdrop = gb ?: first
 
             val targetStage = if (showingFront) b.stageBack else b.stageFront
             val outgoingStage = if (showingFront) b.stageFront else b.stageBack
@@ -1323,18 +1380,17 @@ class SlideshowActivity : AppCompatActivity() {
                 View.MeasureSpec.makeMeasureSpec(vw, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(vh, View.MeasureSpec.EXACTLY))
             targetStage.layout(0, 0, vw, vh)
-            runTransition(targetStage, outgoingStage, cellA, if (two) cellB else null, vw, if (two) null else face, two)
+            outgoingStage.animate().cancel()
+            outgoingStage.translationX = 0f
+            runTransition(targetStage, outgoingStage, cellA, if (two) cellB else null, vw, face, fromClip)
             showingFront = !showingFront
-            // Coming out of a video? The clip's final frame is still showing beneath the stages;
-            // once this photo has crossfaded over it, hide + clear the player.
-            if (b.playerView.visibility == View.VISIBLE) {
-                b.playerView.animate().cancel()
-                b.playerView.animate().alpha(0f).setStartDelay(650).setDuration(350)
-                    .withEndAction {
-                        b.playerView.visibility = View.GONE; b.playerView.alpha = 1f
-                        player?.let { it.stop(); it.clearMediaItems() }
-                        if (topBarUp) updatePlayPauseChrome()   // video gone → drop the play/pause button
-                    }.start()
+            if (fromClip) {
+                b.playerView.visibility = View.GONE
+                clearFreeze()
+                player?.stop()
+                player?.clearMediaItems()
+                if (topBarUp) updatePlayPauseChrome()
+                curtain(0f)
             }
             applyInfo(items[0])   // caption comes from the primary photo
             prefs.lastFrameId = items[0].id   // Widgets screen uses the last shown photo as its backdrop
@@ -1409,57 +1465,59 @@ class SlideshowActivity : AppCompatActivity() {
             })
         }
 
-    /** Suspend until the player is ready to show its first frame (STATE_READY), or ends/errors, or
-     *  the timeout elapses. A short settle follows so the frame is on the surface before we reveal it. */
-    private suspend fun awaitVideoReady(timeoutMs: Long) {
-        withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine<Unit> { cont ->
-                val p = player
-                // READY = first frame ready; ENDED/IDLE = finished or a swipe stopped it before it buffered.
-                if (p == null || p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE) {
-                    if (cont.isActive) cont.resume(Unit); return@suspendCancellableCoroutine
-                }
-                lateinit var l: Player.Listener
-                l = object : Player.Listener {
-                    override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_READY || state == Player.STATE_ENDED || state == Player.STATE_IDLE) {
-                            p.removeListener(l); if (cont.isActive) cont.resume(Unit)
-                        }
-                    }
-                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                        p.removeListener(l); if (cont.isActive) cont.resume(Unit)
-                    }
-                }
-                p.addListener(l)
-                cont.invokeOnCancellation { p.removeListener(l) }
-            }
-        }
-        delay(120)   // let the first frame land on the surface before the photo dissolves away
+    private fun clearFreeze() {
+        b.videoFreeze.visibility = View.GONE
+        b.videoFreeze.setImageDrawable(null)
     }
 
-    /** Play a video item muted; suspends until it ends (capped) or errors, then tidies up. */
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private suspend fun showVideo(photo: Photo) {
-        val vw = b.root.width.coerceAtLeast(640)
-        val vh = b.root.height.coerceAtLeast(400)
-        // Poster still: blurred fill behind the (letterboxed) video + the glass backdrop.
-        val poster = loadBitmap(photo, vw, vh)
-        var videoGlass: Bitmap? = null
-        if (poster != null) {
-            val blurBg = withContext(Dispatchers.Default) { BlurUtil.blurredFill(poster, vw / 2, vh / 2) }
-            videoGlass = blurBg
-            withContext(Dispatchers.Main) {
-                b.bgImage.setImageBitmap(blurBg); b.bgScrim.alpha = 1f
-                // Don't touch glassBackdrop / the chrome yet: the video doesn't fade in until it has
-                // buffered (below), so updating the controls now makes them change a second too early.
+    private suspend fun curtain(to: Float) {
+        if (to > 0f && prefs.transition == 4) return
+        if (to == b.curtain.alpha) return
+        suspendCancellableCoroutine<Unit> { continuation ->
+            b.curtain.animate().alpha(to).setDuration(120).withEndAction {
+                if (continuation.isActive) continuation.resume(Unit)
+            }.start()
+        }
+    }
+
+    private suspend fun firstFrame(p: Player, uri: String): Boolean {
+        val ready = CompletableDeferred<Boolean>()
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() { ready.complete(true) }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) { ready.complete(false) }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) ready.complete(false)
             }
         }
-        withContext(Dispatchers.Main) {
+        p.pause()
+        p.setMediaItem(MediaItem.fromUri(uri))
+        p.addListener(listener)
+        return try {
+            p.prepare()
+            withTimeoutOrNull(12_000L) { ready.await() } == true
+        } finally { p.removeListener(listener) }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private suspend fun showVideo(photo: Photo): Boolean {
+        val vw = b.root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val vh = b.root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val local = withContext(Dispatchers.IO) { OfflinePhotos.video(applicationContext, photo) }
+        val poster = if (!photoFits(photo, vh > vw))
+            withTimeoutOrNull(900L) {
+                if (local == null) loadBitmap(photo, vw / 2, vh / 2)
+                else withContext(Dispatchers.IO) {
+                    android.graphics.BitmapFactory.decodeFile(ThumbStore.file(applicationContext, photo.id).absolutePath)
+                }
+            } else null
+        val blur = poster?.let { withContext(Dispatchers.Default) { BlurUtil.blurredFill(it, vw / 2, vh / 2) } }
+        val player = ensurePlayer()
+        run {
             // Coming straight from another video? Its last frame is still live in the shared PlayerView.
             // Freeze it into a static still ABOVE the player before we reconfigure the player for THIS
             // clip — otherwise setMediaItem() re-fits that stale frame to the new clip's aspect/resize
             // mode and it visibly stretches ("shake") until the new clip's first frame draws.
-            if (b.playerView.visibility == View.VISIBLE && player?.currentMediaItem != null) {
+            if (b.playerView.alpha == 1f && b.playerView.visibility == View.VISIBLE && player.currentMediaItem != null) {
                 val tex = b.playerView.videoSurfaceView as? android.view.TextureView
                 val cap = try { if (tex != null && tex.isAvailable) tex.getBitmap() else null } catch (_: Throwable) { null }
                 if (cap != null) {
@@ -1478,10 +1536,10 @@ class SlideshowActivity : AppCompatActivity() {
             // Start the clip UNDER the current photo (the player sits below the stages). We leave the
             // outgoing photo fully visible for now so nothing blank/poster shows while the video is
             // still buffering — the dissolve happens only once the first frame is actually ready.
-            val p = ensurePlayer()
+            val p = player
             b.playerView.player = p
             b.playerView.animate().cancel()
-            b.playerView.alpha = 1f
+            b.playerView.alpha = 0f
             b.playerView.visibility = View.VISIBLE
             // Fill the screen only when the clip's orientation matches the screen's; otherwise letterbox
             // it (centered, with the blurred poster in the bars) instead of hard-cropping a 16:9 clip on
@@ -1493,45 +1551,46 @@ class SlideshowActivity : AppCompatActivity() {
             videoMuted = true   // each new clip starts muted; the toolbar button can unmute it
             p.volume = 0f
             p.repeatMode = Player.REPEAT_MODE_OFF
-            p.setMediaItem(MediaItem.fromUri(photo.videoUrl!!))
-            p.prepare()
-            p.playWhenReady = true
-
-            applyInfo(photo)
-            currentPhotoId = photo.id   // double-tap opens this exact clip in the Library
-            startActivityOverlay(listOf(photo))
-        }
-        // Hold the outgoing photo until the clip has actually buffered + drawn its first frame, then
-        // dissolve the photo away to reveal the playing video. This avoids the blank/poster flash
-        // that showed when we faded out before the video was ready.
-        awaitVideoReady(6000)
-        withContext(Dispatchers.Main) {
-            if (player?.playbackState != Player.STATE_IDLE) {
-                b.stageFront.animate().alpha(0f).setDuration(500).start()
-                b.stageBack.animate().alpha(0f).setDuration(500).start()
-                if (b.videoFreeze.visibility == View.VISIBLE)   // dissolve the prior clip's frozen frame away
-                    b.videoFreeze.animate().alpha(0f).setDuration(500)
-                        .withEndAction { b.videoFreeze.visibility = View.GONE; b.videoFreeze.alpha = 1f; b.videoFreeze.setImageDrawable(null) }.start()
-                // Change the chrome WITH the video reveal (not a second early, while it was buffering):
-                // now the glass refraction + the play/pause button match what is actually on screen.
-                if (topBarUp) {
-                    videoGlass?.let { glassBackdrop = it }
-                    updatePlayPauseChrome()
-                    applyChromeGlass(fade = true)
+            val fileReady = local != null && firstFrame(p, android.net.Uri.fromFile(local).toString())
+            if (!fileReady) {
+                if (local != null) {
+                    if (p.playerError == null) return false
+                    OfflinePhotos.reject(local)
                 }
+                if (!firstFrame(p, photo.videoUrl!!)) return false
             }
+            curtain(1f)
+            for (stage in listOf(b.stageFront, b.stageBack)) {
+                stage.animate().cancel()
+                stage.alpha = 0f
+            }
+            clearFreeze()
+            b.bgImage.setImageBitmap(blur)
+            b.playerView.alpha = 1f
+            b.hintBox.visibility = View.GONE
+            glassBackdrop = blur
+            castBmpA = poster
+            castBmpB = null
+            applyInfo(photo)
+            currentPhotoId = photo.id
+            startActivityOverlay(listOf(photo))
+            curtain(0f)
+            if (p.playbackState == Player.STATE_IDLE) return false
+            p.play()
+            if (topBarUp) { updatePlayPauseChrome(); applyChromeGlass(fade = true) }
         }
         // While casting, pump the player's decoded frames into the live canvas so the clip plays on
         // the TV too (one continuous stream, no re-handshake). ~11fps, aspect-preserved, capped at 720.
         var videoPump: Job? = null
-        if (cast.casting) {
+        run {
             val texture = b.playerView.videoSurfaceView as? android.view.TextureView
             if (texture != null) videoPump = lifecycleScope.launch(Dispatchers.Default) {
-                while (isActive && cast.casting) {
+                while (isActive) {
+                    if (!cast.casting) { delay(350); continue }
                     try {
                         val tw = texture.width; val th = texture.height
                         if (texture.isAvailable && tw > 0 && th > 0) {
-                            val s = 720f / maxOf(tw, th)
+                            val s = minOf(1f, 720f / maxOf(tw, th))
                             val cap = texture.getBitmap(maxOf(2, (tw * s).toInt()), maxOf(2, (th * s).toInt()))
                             if (cap != null) {
                                 val frame = com.adam.photoframe.airplay.cropVideoFrameToContent(cap, castVideoAspect)
@@ -1544,50 +1603,30 @@ class SlideshowActivity : AppCompatActivity() {
                 }
             }
         }
-        // Wait for playback to finish; cap so one very long clip can't stall the slideshow.
         try {
-            withTimeoutOrNull(90_000L) {
-                suspendCancellableCoroutine<Unit> { cont ->
-                    val p = player
-                    if (p == null) { if (cont.isActive) cont.resume(Unit); return@suspendCancellableCoroutine }
-                    lateinit var listener: Player.Listener
-                    listener = object : Player.Listener {
-                        override fun onPlaybackStateChanged(state: Int) {
-                            // ENDED = clip finished; IDLE = a swipe called stop() to skip it — both end the wait.
-                            if (state == Player.STATE_ENDED || state == Player.STATE_IDLE) { p.removeListener(listener); if (cont.isActive) cont.resume(Unit) }
-                        }
-                        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                            p.removeListener(listener); if (cont.isActive) cont.resume(Unit)
-                        }
-                    }
-                    p.addListener(listener)
-                    cont.invokeOnCancellation { p.removeListener(listener) }
-                    // A clip that already ended, was stopped, or errored in the gap before the listener
-                    // attached would otherwise be missed and freeze the frame for the full 90s cap.
-                    if (p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE || p.playerError != null) {
-                        p.removeListener(listener); if (cont.isActive) cont.resume(Unit)
-                    }
-                }
+            var position = player.currentPosition
+            var lastProgress = android.os.SystemClock.elapsedRealtime()
+            while (player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE) {
+                delay(100)
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!player.playWhenReady || position != player.currentPosition) lastProgress = now
+                else if (now - lastProgress > 15_000L) return false
+                position = player.currentPosition
             }
+            return player.playerError == null
         } finally {
             videoPump?.cancel()
-            if (cast.casting) cast.endVideo()   // TV returns to the slideshow; next sendSlide fills it
-            // Pause at the FINAL frame and leave the player visible beneath the stages. The next
-            // showSlide crossfades the next photo directly over that frame (a true dissolve) and
-            // then hides + clears the player. NonCancellable so this runs even on cancellation.
-            withContext(NonCancellable + Dispatchers.Main) {
-                player?.playWhenReady = false   // hold the last frame; do not clear/snap to poster
-                if (b.videoFreeze.visibility == View.VISIBLE) {   // clip never revealed (failed/skipped): don't strand the freeze
-                    b.videoFreeze.animate().cancel()
-                    b.videoFreeze.visibility = View.GONE; b.videoFreeze.alpha = 1f; b.videoFreeze.setImageDrawable(null)
-                }
+            player.pause()
+            if (cast.casting) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) {
+                videoPump?.join()
+                cast.endVideo()
             }
         }
     }
 
     /** Dispatch the configured transition between two stage layers. [kenCell] (and [kenCellB] for a
      *  2-up) get the Ken Burns move when that transition is selected; both photos of a 2-up pan. */
-    private fun runTransition(target: View, outgoing: View, kenCell: View, kenCellB: View?, vw: Int, face: PointF?, two: Boolean) {
+    private fun runTransition(target: View, outgoing: View, kenCell: View, kenCellB: View?, vw: Int, face: PointF?, cut: Boolean) {
         // reset any leftover transform on the incoming stage + its cell(s)
         target.animate().cancel()
         target.scaleX = 1f; target.scaleY = 1f; target.translationX = 0f; target.translationY = 0f
@@ -1595,9 +1634,17 @@ class SlideshowActivity : AppCompatActivity() {
             c.animate().cancel(); c.scaleX = 1f; c.scaleY = 1f; c.translationX = 0f; c.translationY = 0f
         }
         when {
-            // 2-up: gentle crossfade; both halves Ken Burns too when that transition is on.
-            two -> { if (prefs.transition == 0) { kenBurns(kenCell); kenCellB?.let { kenBurns(it) } }; crossfade(target, outgoing, 900) }
-            prefs.transition == 0 -> { kenBurns(kenCell, face); crossfade(target, outgoing, 1100) }
+            cut -> {
+                target.visibility = View.VISIBLE
+                target.alpha = 1f
+                outgoing.alpha = 0f
+                if (prefs.transition == 0) { kenBurns(kenCell, face); kenCellB?.let { kenBurns(it) } }
+            }
+            prefs.transition == 0 -> {
+                kenBurns(kenCell, face)
+                kenCellB?.let { kenBurns(it) }
+                crossfade(target, outgoing, 1100)
+            }
             prefs.transition == 1 -> crossfade(target, outgoing, 1100)      // Crossfade
             prefs.transition == 2 -> crossfade(target, outgoing, 420)       // Dissolve
             prefs.transition == 3 -> slide(target, outgoing, vw)            // Slide
@@ -1628,9 +1675,15 @@ class SlideshowActivity : AppCompatActivity() {
     }
 
     private fun crossfade(incoming: View, outgoing: View, dur: Long) {
-        incoming.alpha = 0f; incoming.visibility = View.VISIBLE
-        incoming.animate().alpha(1f).setDuration(dur).setInterpolator(DecelerateInterpolator()).start()
-        outgoing.animate().alpha(1f).alpha(0f).setDuration(dur).start()
+        incoming.visibility = View.VISIBLE
+        if (incoming === b.stageFront) {
+            incoming.alpha = 0f
+            incoming.animate().alpha(1f).setDuration(dur).setInterpolator(DecelerateInterpolator())
+                .withEndAction { outgoing.alpha = 0f }.start()
+        } else {
+            incoming.alpha = 1f
+            outgoing.animate().alpha(0f).setDuration(dur).setInterpolator(DecelerateInterpolator()).start()
+        }
     }
 
     private fun slide(incoming: View, outgoing: View, vw: Int) {
@@ -1663,9 +1716,9 @@ class SlideshowActivity : AppCompatActivity() {
         // hiccupped or the token had expired, even though the bytes were already on disk. Keyed by id,
         // the 1 GB disk cache keeps working across refreshes and offline. The size suffix keeps the
         // full slide and the small banner/2-up thumbs from colliding on one key.
-        val key = "${photo.id}@${vw}x${vh}"
+        val key = photo.cacheId + "@${vw}x${vh}"
         val offline = OfflinePhotos.local(applicationContext, photo)
-        val bmp = offline?.let { decodeUri(android.net.Uri.fromFile(it).toString(), vw, vh, "card:$key") }
+        val bmp = offline?.let { decodeUri(android.net.Uri.fromFile(it).toString(), vw, vh, "card:$key") ?: run { OfflinePhotos.reject(it); null } }
             ?: decodeUri(photo.uri, vw, vh, key)
             ?: photo.fallbackUri?.let { decodeUri(it, vw, vh, key) }
         // Save a persistent local thumbnail so the Library/Albums grids can show this photo without
@@ -1819,7 +1872,7 @@ class SlideshowActivity : AppCompatActivity() {
 
     private fun showEmptyHint() {
         b.infoBox.visibility = View.GONE; b.bottomScrim.visibility = View.GONE
-        showHint("No photos yet", "Tap \u201CAdd Shared Album\u201D to paste a public iCloud link, or copy photos to the PhotoFrame folder.")
+        showHint("No photos yet", "Tap \u201CAdd Shared Album\u201D to enter an album code, or copy photos to the PhotoFrame folder.")
         b.hintAdd.visibility = View.VISIBLE
     }
 

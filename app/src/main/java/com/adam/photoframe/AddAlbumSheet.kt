@@ -1,7 +1,7 @@
 package com.adam.photoframe
 
 import android.app.Dialog
-import android.content.ClipboardManager
+import androidx.core.widget.doAfterTextChanged
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -18,7 +18,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * iOS-style "Add Shared Album" card: paste a public iCloud link, add it, and
+ * iOS-style "Add Shared Album" card: enter the code from a public iCloud link, add it, and
  * manage the albums already added. Shown as a floating card near the top so the
  * on-screen keyboard (bottom) never covers the field on short landscape frames.
  * When a [backdrop] (blurred screenshot) is supplied, the card renders on
@@ -46,7 +46,7 @@ object AddAlbumSheet {
         } else {
             dialog.setContentView(view)
         }
-        view.silenceTapSounds()   // paste / add / remove taps make no system click tone
+        view.silenceTapSounds()   // add / remove taps make no system click tone
 
         val widthPx = (minOf(560f * dm.density, dm.widthPixels * 0.92f)).toInt()
         dialog.window?.apply {
@@ -54,14 +54,18 @@ object AddAlbumSheet {
             setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
             attributes = attributes.also { it.y = (28f * dm.density).toInt() }
             setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                     WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
             )
         }
 
         val input = view.findViewById<EditText>(R.id.linkInput)
-        val pasteBtn = view.findViewById<ImageView>(R.id.pasteBtn)
-        val addBtn = view.findViewById<TextView>(R.id.addBtn)
+        view.findViewById<View>(R.id.cancelAlbum).setOnClickListener { dialog.dismiss() }
+        val addBtn = view.findViewById<ImageView>(R.id.addBtn)
+        addBtn.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(Theme.accent)
+        }
         val status = view.findViewById<TextView>(R.id.sheetStatus)
         val albumsHeader = view.findViewById<TextView>(R.id.albumsHeader)
         val albumList = view.findViewById<LinearLayout>(R.id.albumList)
@@ -88,17 +92,34 @@ object AddAlbumSheet {
             status.visibility = View.VISIBLE
         }
 
-        pasteBtn.setOnClickListener {
-            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = cm.primaryClip
-            val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(ctx).toString() else ""
-            if (text.isNotBlank()) input.setText(text.trim())
-            else setStatus("Clipboard is empty")
+        var prefix = ""
+        val preview = view.findViewById<TextView>(R.id.previewLink)
+        val valid = Regex("[a-zA-Z0-9_-]{8,128}")
+        fun update() {
+            val code = input.text.toString().trim()
+            addBtn.isEnabled = valid.matches(code)
+            addBtn.alpha = if (addBtn.isEnabled) 1f else .36f
+            preview.text = android.text.SpannableString(prefix + code.ifBlank { "CODE" }).apply {
+                setSpan(android.text.style.ForegroundColorSpan(0xff71caff.toInt()), prefix.length, length, 33)
+            }
+            status.visibility = View.GONE
         }
-
+        input.doAfterTextChanged { update() }
+        view.findViewById<LinearLayout>(R.id.formats).segments(listOf("Legacy", "iOS 27"), 1, false) { i ->
+            prefix = if (i == 1) "https://photos.icloud.com/shared/album/" else "https://www.icloud.com/sharedalbum/#"
+            val marker = if (i == 1) "/album/" else "#"
+            view.findViewById<TextView>(R.id.tip).text = "Type only the part after $marker. Match uppercase and lowercase letters."
+            update()
+        }
+        input.setOnEditorActionListener { _, action, _ ->
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) false
+            else {
+                if (addBtn.isEnabled) addBtn.performClick() else setStatus("Check the album code")
+                true
+            }
+        }
         addBtn.setOnClickListener {
-            val link = input.text.toString().trim()
-            if (link.isEmpty()) { setStatus("Paste a link first"); return@setOnClickListener }
+            val link = prefix + input.text.toString().trim()
             val token = ICloudSharedAlbum.extractToken(link)
             if (token.isNullOrEmpty()) {
                 setStatus("That doesn't look like an iCloud shared-album link")

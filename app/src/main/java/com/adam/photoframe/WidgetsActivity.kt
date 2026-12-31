@@ -910,16 +910,39 @@ class WidgetsActivity : AppCompatActivity() {
 
     /** iOS action sheet: a grouped list of choices at the bottom, with a separate Cancel pill. */
     private fun iosActionSheet(title: String?, options: List<String>, selected: Int, teams: List<SportsTeam>? = null, onPick: (Int) -> Unit) {
+        // Keep the picker at normal touch density even when the widget canvas scales down.
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        fun dpf(v: Float) = v * density
         lateinit var dialog: Dialog
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(10), dp(16))
         }
         val group = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { cornerRadius = dpf(16f); setColor(0xF21C1C1E.toInt()) }
+            background = Glass.cardBg(dpf(28f), false, dp(1))
             clipToOutline = true
         }
-        if (!title.isNullOrBlank()) {
+        var pending = selected
+        if (teams != null) {
+            group.setPadding(dp(12), dp(12), dp(12), dp(12))
+            val nav = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            nav.addView(TextView(this).apply {
+                text = "×"; textSize = 28f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                background = Glass.circle(false); contentDescription = "Cancel"
+                setOnClickListener { dialog.dismiss() }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            nav.addView(TextView(this).apply {
+                text = title; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; typeface = semi
+            }, LinearLayout.LayoutParams(0, WC, 1f))
+            nav.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_check); contentDescription = "Confirm team"
+                setPadding(dp(13), dp(13), dp(13), dp(13))
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Theme.accent) }
+                setOnClickListener { dialog.dismiss(); if (pending in options.indices) onPick(pending) }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            group.addView(nav, LinearLayout.LayoutParams(MP, WC).apply { bottomMargin = dp(12) })
+        } else if (!title.isNullOrBlank()) {
             group.addView(TextView(this).apply {
                 text = title; setTextColor(0x99FFFFFF.toInt()); typeface = semi
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); gravity = Gravity.CENTER
@@ -928,18 +951,35 @@ class WidgetsActivity : AppCompatActivity() {
             group.addView(sheetDivider())
         }
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        options.forEachIndexed { i, opt ->
-            val row = MenuCard.row(this, opt, i == selected) { dialog.dismiss(); onPick(i) }
+        val order = options.indices.sortedBy { if (teams != null && it == selected) 0 else 1 }
+        val checks = mutableMapOf<Int, View>()
+        order.forEachIndexed { position, i ->
+            val row = MenuCard.row(this, options[i], i == selected) {
+                if (teams == null) { dialog.dismiss(); onPick(i) }
+                else {
+                    checks[pending]?.visibility = View.INVISIBLE
+                    pending = i
+                    checks[i]?.visibility = View.VISIBLE
+                }
+            }
             if (teams != null && row is LinearLayout) {
+                checks[i] = (row.getChildAt(0) as ImageView).apply {
+                    setImageResource(R.drawable.ic_check)
+                    visibility = if (i == selected) View.VISIBLE else View.INVISIBLE
+                }
                 val team = teams[i]
                 val url = if (prefs.widgetNfl) team.nflLogo else WidgetData.mlbCapLogo(team.id)
                 row.addView(teamLogo(url), 1, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(8) })
             }
             rows.addView(row, LinearLayout.LayoutParams(MP, WC))
-            if (i < options.lastIndex) rows.addView(sheetDivider())
+            if (position < options.lastIndex) rows.addView(sheetDivider())
         }
         val scroll = android.widget.ScrollView(this).apply {
             addView(rows)
+            if (teams != null) {
+                background = GradientDrawable().apply { cornerRadius = dpf(18f); setColor(0xff303033.toInt()) }
+                clipToOutline = true
+            }
             isVerticalScrollBarEnabled = true
             setOnTouchListener { _, _ -> idle.reset(); false }
         }
@@ -948,13 +988,13 @@ class WidgetsActivity : AppCompatActivity() {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         val limit = (resources.displayMetrics.heightPixels * 0.58f).toInt()
         group.addView(scroll, LinearLayout.LayoutParams(MP, minOf(rows.measuredHeight, limit)))
-        if (selected in options.indices) scroll.post {
+        if (teams == null && selected in options.indices) scroll.post {
             val row = rows.getChildAt(selected * 2)
             scroll.scrollTo(0, row.top - (scroll.height - row.height) / 2)
         }
         outer.addView(group, LinearLayout.LayoutParams(MP, WC))
-        outer.addView(TextView(this).apply {
-            text = if (teams != null) "Back" else "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = bold
+        if (teams == null) outer.addView(TextView(this).apply {
+            text = "Cancel"; setTextColor(0xFF0091FF.toInt()); typeface = bold
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f); gravity = Gravity.CENTER
             setPadding(0, dp(17), 0, dp(17)); isClickable = true
             background = GradientDrawable().apply { cornerRadius = dpf(16f); setColor(0xF22C2C2E.toInt()) }
@@ -964,7 +1004,7 @@ class WidgetsActivity : AppCompatActivity() {
         dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar).apply {
             setContentView(outer)
             window?.apply {
-                setLayout(MP, WC); setGravity(Gravity.BOTTOM)
+                setLayout(minOf(dp(510), resources.displayMetrics.widthPixels), WC); setGravity(if (teams != null) Gravity.CENTER else Gravity.BOTTOM)
                 addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setDimAmount(0.45f)
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             }

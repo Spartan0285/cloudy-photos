@@ -14,7 +14,7 @@ object PhotoJson {
     fun encode(list: List<Photo>): String {
         val arr = JSONArray()
         for (p in list) arr.put(JSONObject().apply {
-            put("id", p.id); put("uri", p.uri)
+            put("revision", p.assetRevision); put("id", p.id); put("uri", p.uri)
             p.fallbackUri?.let { put("fallbackUri", it) }
             put("width", p.width); put("height", p.height)
             put("dateTaken", p.dateTaken)
@@ -32,7 +32,7 @@ object PhotoJson {
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             Photo(
-                id = id,
+                id = id, assetRevision = o.optString("revision"),
                 uri = o.optString("uri"),
                 fallbackUri = o.optString("fallbackUri").takeIf { it.isNotEmpty() },
                 width = o.optInt("width"),

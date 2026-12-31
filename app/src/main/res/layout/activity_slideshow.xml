@@ -88,6 +88,9 @@
             android:contentDescription="@null" />
     </FrameLayout>
 
+    <View android:id="@+id/curtain" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:background="#000000" android:alpha="0" />
+
     <!-- Bottom gradient for date/caption legibility -->
     <View
         android:id="@+id/bottomScrim"
@@ -277,45 +280,46 @@
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
-                android:padding="6dp">
+                android:paddingStart="6dp" android:paddingEnd="6dp"
+                android:paddingTop="5dp" android:paddingBottom="5dp">
 
                 <ImageView
                     android:id="@+id/btnDuration"
                     android:layout_width="52dp"
-                    android:layout_height="46dp"
-                    android:padding="12dp"
+                    android:layout_height="48dp"
+                    android:padding="13dp"
                     android:src="@drawable/ic_timer"
                     android:contentDescription="Duration" />
 
                 <ImageView
                     android:id="@+id/btnTransition"
                     android:layout_width="52dp"
-                    android:layout_height="46dp"
-                    android:padding="12dp"
+                    android:layout_height="48dp"
+                    android:padding="13dp"
                     android:src="@drawable/ic_transition"
                     android:contentDescription="Transition" />
 
                 <ImageView
                     android:id="@+id/btnBrightness"
                     android:layout_width="52dp"
-                    android:layout_height="46dp"
-                    android:padding="9dp"
+                    android:layout_height="48dp"
+                    android:padding="10dp"
                     android:src="@drawable/ic_brightness"
                     android:contentDescription="Brightness" />
 
                 <ImageView
                     android:id="@+id/btnAirplay"
                     android:layout_width="52dp"
-                    android:layout_height="46dp"
-                    android:padding="11dp"
+                    android:layout_height="48dp"
+                    android:padding="12dp"
                     android:src="@drawable/ic_airplay"
                     android:contentDescription="AirPlay" />
 
                 <com.adam.photoframe.WifiSignalView
                     android:id="@+id/wifiSignal"
                     android:layout_width="52dp"
-                    android:layout_height="46dp"
-                    android:padding="7dp"
+                    android:layout_height="48dp"
+                    android:padding="8dp"
                     android:contentDescription="Wi-Fi" />
             </LinearLayout>
         </FrameLayout>

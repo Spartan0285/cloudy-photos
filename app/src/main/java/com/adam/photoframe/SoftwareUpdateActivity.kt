@@ -98,7 +98,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         val back = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (light) 0xFFE3E3E8.toInt() else 0xFF2C2C2E.toInt())
+                setColor(GROUP); setStroke(1, 0x55ffffff)
             }
             isClickable = true
             setOnClickListener { finishToFrame() }
@@ -107,27 +107,36 @@ class SoftwareUpdateActivity : AppCompatActivity() {
                 setColorFilter(LABEL)
             }, FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER))
         }
-        bar.addView(back, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START or Gravity.CENTER_VERTICAL))
+        bar.addView(back, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START or Gravity.CENTER_VERTICAL))
+        bar.addView(TextView(this).apply {
+            text = "Software Update"
+            setTextColor(LABEL)
+            typeface = tfSemi
+            textSize = 19f
+        }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        back.contentDescription = "Back"
         content.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-
-        // Large left-aligned title, consistent with the other screens.
-        content.addView(TextView(this).apply {
-            text = "Software Update"; setTextColor(LABEL); typeface = tfBold
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f); letterSpacing = -0.02f
-            includeFontPadding = false
-            setPadding(dp(20), dp(2), dp(20), dp(6))
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-
-        // Automatic Updates group.
-        content.addView(header("Automatic Updates"))
-        groupOf().let { g ->
-            val sw = switchRow(g, "Automatic Updates", prefs.autoUpdate)
-            sw.setOnCheckedChangeListener { _, on -> prefs.autoUpdate = on }
-            hourRow(g, "Install from") { updStartH }
-            hourRow(g, "Until") { updEndH }
+        val summary = rowBase()
+        summary.addView(labelView("Automatic Updates"), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val state = labelView(if (prefs.autoUpdate) "On" else "Off").apply { setTextColor(VALUE) }
+        summary.addView(state)
+        val arrow = ImageView(this).apply { setImageResource(R.drawable.ic_chevron); setColorFilter(VALUE) }
+        summary.addView(arrow, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(8) })
+        addRow(groupOf(), summary)
+        val details = groupOf()
+        val sw = switchRow(details, "Automatic Updates", prefs.autoUpdate)
+        sw.setOnCheckedChangeListener { _, on ->
+            prefs.autoUpdate = on
+            state.text = if (on) "On" else "Off"
         }
-        content.addView(footnote("When on, new versions install automatically overnight during this " +
-            "window. Some frames finish the install with a single on-screen tap."))
+        hourRow(details, "Install from") { updStartH }
+        hourRow(details, "Until") { updEndH }
+        details.visibility = View.GONE
+        summary.setOnClickListener {
+            val expand = details.visibility == View.GONE
+            details.visibility = if (expand) View.VISIBLE else View.GONE
+            arrow.animate().rotation(if (expand) 90f else 0f).setDuration(180).start()
+        }
 
         // Version / update card slot.
         cardSlot = FrameLayout(this)
@@ -158,12 +167,12 @@ class SoftwareUpdateActivity : AppCompatActivity() {
     private fun showUpdateCard(upd: UpdateChecker.Update) {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(16).toFloat() }
+            background = Glass.cardBg(dp(24).toFloat(), light, 1)
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(appIcon(dp(52)))
+        head.addView(appIcon(dp(60)))
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(TextView(this).apply {
             text = "Cloudy Photos ${upd.version}"; setTextColor(LABEL); typeface = tfDispSemi
@@ -202,7 +211,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         val updateBtn = TextView(this).apply {
             text = "Update Now"; setTextColor(Color.WHITE); typeface = tfSemi; gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            background = GradientDrawable().apply { setColor(BLUE); cornerRadius = dp(14).toFloat() }
+            background = GradientDrawable().apply { setColor(BLUE); cornerRadius = dp(25).toFloat() }
             isClickable = true
         }
         card.addView(updateBtn, LinearLayout.LayoutParams(MATCH_PARENT, dp(50)).apply { topMargin = dp(16) })
@@ -258,43 +267,34 @@ class SoftwareUpdateActivity : AppCompatActivity() {
         }
     }
 
-    private fun showCheckResult(message: String) {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(16).toFloat() }
-            setPadding(dp(16), dp(26), dp(16), dp(26))
-        }
-        box.addView(appIcon(dp(60)))
-        box.addView(TextView(this).apply {
-            text = "Cloudy Photos ${UpdateManager.currentVersion(this@SoftwareUpdateActivity)}"
-            setTextColor(LABEL); typeface = tfDispSemi; setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT); lp.topMargin = dp(12); layoutParams = lp
-        })
-        box.addView(TextView(this).apply {
-            text = message; setTextColor(VALUE); typeface = tfReg
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT); lp.topMargin = dp(4); layoutParams = lp
-        })
-        box.addView(TextView(this).apply {
-            text = "Check Again"; setTextColor(BLUE); typeface = tfReg; gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); isClickable = true
-            setPadding(dp(20), dp(16), dp(20), dp(4))
-            setOnClickListener { checkForUpdate() }
-        })
-        cardSlot.removeAllViews(); cardSlot.addView(box)
-    }
+    private fun showCheckResult(message: String) = showStatus(message, true)
 
-    private fun showStatus(text: String) {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(16).toFloat() }
-            setPadding(dp(16), dp(26), dp(16), dp(26))
+    private fun showStatus(text: String, retry: Boolean = false) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Glass.cardBg(dp(24).toFloat(), light, 1)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
         }
-        box.addView(TextView(this).apply {
-            this.text = text; setTextColor(VALUE); typeface = tfReg
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        })
-        cardSlot.removeAllViews(); cardSlot.addView(box)
+        val head = rowBase().apply { setPadding(0, 0, 0, 0) }
+        head.addView(appIcon(dp(60)))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(labelView("Cloudy Photos ${UpdateManager.currentVersion(this)}").apply { typeface = tfSemi; textSize = 18f })
+        col.addView(labelView(text).apply { setTextColor(VALUE); textSize = 15f })
+        head.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(14) })
+        card.addView(head)
+        card.addView(View(this).apply { setBackgroundColor(if (light) 0x18000000 else 0x25ffffff) },
+            LinearLayout.LayoutParams(MATCH_PARENT, 1).apply { topMargin = dp(18) })
+        card.addView(TextView(this).apply {
+            this.text = if (retry) "Check Again" else "Checking…"
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            typeface = tfSemi
+            textSize = 17f
+            background = GradientDrawable().apply { setColor(BLUE); cornerRadius = dp(25).toFloat() }
+            if (retry) setOnClickListener { checkForUpdate() } else alpha = .5f
+        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(50)).apply { topMargin = dp(14) })
+        cardSlot.removeAllViews()
+        cardSlot.addView(card)
     }
 
     private fun appIcon(size: Int): ImageView = ImageView(this).apply {
@@ -332,7 +332,7 @@ class SoftwareUpdateActivity : AppCompatActivity() {
     private fun groupOf(): LinearLayout {
         val g = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(12).toFloat() }
+            background = GradientDrawable().apply { setColor(GROUP); cornerRadius = dp(18).toFloat() }
             clipToOutline = true
         }
         val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)

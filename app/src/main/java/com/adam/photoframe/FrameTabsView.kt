@@ -157,7 +157,7 @@ class FrameTabsView @JvmOverloads constructor(
             bar.foreground = null
         } else {
             bar.background = ResourcesCompat.getDrawable(resources, R.drawable.tabbar_capsule, null)
-            bar.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.5f)  // pill edge glow @ 50%
+            bar.foreground = GlassEdgeDrawable(resources.displayMetrics.density, -1f, 0.72f)  // pill edge glow @ 50%
         }
     }
 
@@ -234,7 +234,7 @@ class FrameTabsView @JvmOverloads constructor(
         if (animP == to && anim?.isRunning != true) { applyProgress(to); return }
         anim?.cancel()
         anim = ValueAnimator.ofFloat(animP, to).apply {
-            duration = 300
+            duration = (280 * kotlin.math.abs(to - animP)).toLong().coerceAtLeast(80L)
             interpolator = ease
             var cancelled = false
             addUpdateListener { animP = it.animatedValue as Float; applyProgress(animP) }

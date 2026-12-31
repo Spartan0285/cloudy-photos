@@ -29,6 +29,8 @@ class LiveHls(private val maxSegments: Int = 12) {
     @Volatile private var targetDur = 1
     @Volatile private var segmentsSeen = 0
 
+    @Volatile var lastSegmentNs = 0L
+        private set
     @Volatile var servedVideo = false
         private set
     @Volatile private var running = false
@@ -42,6 +44,7 @@ class LiveHls(private val maxSegments: Int = 12) {
     fun start(preferredPort: Int = 8771): Int {
         val s = try { ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(preferredPort)) } }
                 catch (_: Exception) { ServerSocket(0) }
+        lastSegmentNs = 0L
         servedVideo = false
         val session = SessionClients()
         clients = session
@@ -142,7 +145,10 @@ class LiveHls(private val maxSegments: Int = 12) {
             out.write(head.toString().toByteArray(Charsets.US_ASCII))
             if (method != "HEAD" && len > 0) out.write(body, start, len)
             out.flush()
-            if (method == "GET" && ctype == "video/MP2T" && len > 0 && session === clients) servedVideo = true
+            if (method == "GET" && ctype == "video/MP2T" && len > 0 && session === clients) {
+                lastSegmentNs = System.nanoTime()
+                servedVideo = true
+            }
         } catch (t: Exception) {
             Log.w(TAG, "hls conn error: ${t.message}")
         } finally { session.release(c) }

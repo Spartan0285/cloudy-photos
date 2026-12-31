@@ -136,7 +136,8 @@ class SettingsActivity : AppCompatActivity() {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
         gravity = Gravity.CENTER
         setPadding(dp(18), dp(8), dp(18), dp(8))
-        background = Glass.glow(dp(19).toFloat(), light)   // frosted fill + rim + sheen (theme-aware)
+        minimumHeight = dp(48)
+        background = Glass.glow(dp(24).toFloat(), light)   // frosted fill + rim + sheen (theme-aware)
         isClickable = true; isSoundEffectsEnabled = false
         setOnClickListener { save() }
     }
@@ -287,10 +288,20 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     g.addView(localEt)
                 })),
+            SettingsSection("Library", null, listOf(Setting.Custom { group ->
+                val row = rowBase()
+                row.addView(TextView(this).apply {
+                    text = "Photos per row"; textSize = 17f; typeface = tfReg; setTextColor(LABEL)
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                val choices = LinearLayout(this)
+                choices.segments(listOf("3", "4", "5"), prefs.libraryColumns - 3, light) { prefs.libraryColumns = it + 3 }
+                row.addView(choices, LinearLayout.LayoutParams(dp(168), dp(52)))
+                addRow(group, row)
+            })),
             SettingsSection("Storage",
                 "While the frame is playing, Cloudy saves shared album photos at the best resolution " +
                     "available from iCloud to a writable SD card or USB drive. It keeps 300 MB free. " +
-                    "Videos stream. Without a card, the frame keeps a limited cache of recently viewed photos.",
+                    "Videos download after photos. Without a card, the frame keeps a limited cache of recently viewed photos.",
                 listOf(Setting.Custom { g -> storageRow(g) })),
             SettingsSection("Updates",
                 "Version ${UpdateManager.currentVersion(this)}. Updates install automatically overnight; " +
@@ -444,12 +455,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun groupOf(parent: LinearLayout): LinearLayout {
         val g = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(GROUP); cornerRadius = dp(16).toFloat()
-                // Hairline glass rim: a faint catch-light edge (brighter in dark mode) so each card
-                // reads as a lifted material rather than a flat fill.
-                setStroke(Math.max(1, dp(1)), if (light) 0x0D000000 else 0x1FFFFFFF)
-            }
+            background = Glass.cardBg(dp(20).toFloat(), light, dp(1))
             clipToOutline = true
             // Soft iOS-style lift. In dark mode the black drop shadow is suppressed (it would just be
             // a muddy halo on black); depth there comes from the rim + the fill/background contrast.
@@ -683,7 +689,7 @@ class SettingsActivity : AppCompatActivity() {
         val row = rowBase()
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(this).apply {
-            text = "Photo cache"; setTextColor(LABEL); typeface = tfReg
+            text = "Offline media"; setTextColor(LABEL); typeface = tfReg
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); includeFontPadding = false
         })
         storageSub = TextView(this).apply {
@@ -696,12 +702,14 @@ class SettingsActivity : AppCompatActivity() {
         row.addView(TextView(this).apply {
             text = "Rebuild"; setTextColor(BLUE); typeface = tfSemi
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); includeFontPadding = false
+            minimumHeight = dp(48); gravity = Gravity.CENTER
             setPadding(dp(10), dp(8), dp(10), dp(8)); isClickable = true
             setOnClickListener { confirmRebuildLibrary() }
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.CENTER_VERTICAL })
         row.addView(TextView(this).apply {
             text = "Clear"; setTextColor(BLUE); typeface = tfSemi
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); includeFontPadding = false
+            minimumHeight = dp(48); gravity = Gravity.CENTER
             setPadding(dp(10), dp(8), dp(2), dp(8)); isClickable = true
             setOnClickListener { confirmClearCache() }
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.CENTER_VERTICAL })
@@ -713,20 +721,38 @@ class SettingsActivity : AppCompatActivity() {
         if (!::storageSub.isInitialized) return
         lifecycleScope.launch {
             val ctx = this@SettingsActivity
-            val (used, free, saved) = withContext(Dispatchers.IO) {
-                Triple(Storage.cacheBytes(ctx), Storage.freeBytes(ctx), OfflinePhotos.directory(ctx)?.let { dir -> dir.listFiles()?.count { it.extension == "photo" } ?: 0 })
-            }
-            storageSub.text = buildString {
-                append(Storage.fmt(ctx, used)).append(" used \u00B7 ")
-                append(Storage.fmt(ctx, free)).append(" free")
-                if (saved != null) append(" · $saved on SD/USB")
+            storageSub.text = withContext(Dispatchers.IO) {
+                val items = (application as CloudyApp).repository.loadCache().filter {
+                    it.id.startsWith("icloud:") && (!it.isVideo || it.videoUrl != null)
+                }.distinctBy { it.id }
+                val dir = OfflinePhotos.directory(ctx)
+                val files = dir?.listFiles().orEmpty().filter { it.length() > 0 }.map { it.name }.toSet()
+                val saved = items.count { OfflinePhotos.fileName(it) in files }
+                fun fmt(bytes: Long) = Storage.fmt(ctx, bytes)
+                buildString {
+                    appendLine("Frame   ${fmt(filesDir.usableSpace)} free of ${fmt(filesDir.totalSpace)}")
+                    appendLine("Cache   ${fmt(Storage.cacheBytes(ctx))} total · ${fmt(java.io.File(filesDir, "thumbs").listFiles().orEmpty().sumOf { it.length() })} thumbnails")
+                    if (dir == null) append("No writable SD card or USB drive")
+                    else {
+                        val volume = dir.parentFile ?: dir
+                        appendLine("SD / USB   ${fmt(volume.usableSpace)} free of ${fmt(volume.totalSpace)}")
+                        appendLine("$saved of ${items.size} saved · ${items.size - saved} remaining")
+                        append(when {
+                            items.isEmpty() -> "Waiting for shared album media"
+                            saved == items.size -> "Available offline"
+                            volume.usableSpace <= 300L * 1024 * 1024 -> "Paused · low storage"
+                            else -> "Downloads retry during slideshow"
+                        })
+                        if (prefs.cardSync > 0) append("\nLast verified   ${java.text.DateFormat.getDateTimeInstance(3, 3).format(java.util.Date(prefs.cardSync))}")
+                    }
+                }
             }
         }
     }
 
     private fun confirmClearCache() {
         IosAlert.confirm(this, "Clear photo cache?",
-            "This removes cached photos from the frame and connected card. Downloads resume when the slideshow starts.", "Clear") {
+            "This removes cached photos and videos from the frame and connected card. Downloads resume when the slideshow starts.", "Clear") {
             lifecycleScope.launch {
                 withContext(Dispatchers.IO) { Storage.clearCache(applicationContext) }
                 IosToast.show(this@SettingsActivity, "Photo cache cleared")

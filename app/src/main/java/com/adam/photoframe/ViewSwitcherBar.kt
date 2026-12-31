@@ -75,9 +75,7 @@ class ViewSwitcherBar @JvmOverloads constructor(
         if (light == on) return
         light = on
         if (light) {
-            bar.background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(0xFFE3E3E8.toInt()); cornerRadius = dp(44).toFloat()
-            }
+            bar.background = Glass.capsule(dp(44).toFloat(), true)
             bar.foreground = null
         } else {
             bar.background = ResourcesCompat.getDrawable(resources, R.drawable.tabbar_capsule, null)

@@ -234,17 +234,17 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     private fun loadPhotos() {
         val token = ICloudSharedAlbum.extractToken(link) ?: link
-        // 1) Show the last cached list immediately — the grid fills from local thumbnails with no wait.
-        val cached = AlbumCache.load(applicationContext, token)
-        if (cached.isNotEmpty()) {
-            photos = cached
-            applyFilter()
-            b.albumCount.text = countText(cached.size)
-        } else {
-            b.albumCount.text = "Loading\u2026"
-        }
-        // 2) Refresh from iCloud in the background; update the grid, count, and cache when it returns.
         lifecycleScope.launch {
+            // 1) Show the last cached list immediately — the grid fills from local thumbnails with no wait.
+            val cached = withContext(Dispatchers.IO) { AlbumCache.load(applicationContext, token) }
+            if (cached.isNotEmpty()) {
+                photos = cached
+                applyFilter()
+                b.albumCount.text = countText(cached.size)
+            } else {
+                b.albumCount.text = "Loading\u2026"
+            }
+            // 2) Refresh from iCloud in the background; update the grid, count, and cache when it returns.
             val (list, cm) = withContext(Dispatchers.IO) { ICloudSharedAlbum.fetchAlbum(link) }
             comments = cm
             if (list.isNotEmpty()) {
@@ -487,6 +487,7 @@ class AlbumDetailActivity : AppCompatActivity() {
 
     /** Attach the player to [position]'s page, retrying across frames until the ViewHolder is bound
      *  (right after a swipe it often isn't) so a cast never sits on the stale poster. */
+    private var videoLoad: kotlinx.coroutines.Job? = null
     private fun attachVideoToPage(position: Int, p: Photo, tries: Int) {
         if (b.pager.currentItem != position) return
         val rv = b.pager.getChildAt(0) as? RecyclerView
@@ -504,9 +505,16 @@ class AlbumDetailActivity : AppCompatActivity() {
         videoMuted = true
         pl.volume = 0f
         pl.repeatMode = Player.REPEAT_MODE_OFF
-        pl.setMediaItem(MediaItem.fromUri(p.videoUrl ?: return))
-        pl.prepare()
-        pl.playWhenReady = true
+        val url = p.videoUrl ?: return
+        videoLoad?.cancel()
+        pl.stop()
+        videoLoad = lifecycleScope.launch {
+            val file = withContext(Dispatchers.IO) { OfflinePhotos.video(applicationContext, p) }
+            if (currentVideoVH !== vh || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
+            pl.setMediaItem(MediaItem.fromUri(file?.let { android.net.Uri.fromFile(it).toString() } ?: url))
+            pl.prepare()
+            pl.playWhenReady = true
+        }
         b.videoControls.visibility = View.VISIBLE
         b.videoControls.alpha = 1f
         b.videoSeek.progress = 0
@@ -594,7 +602,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         // Heading, matching the Wi-Fi / duration dropdown's title treatment.
         card.addView(TextView(this).apply {
             text = "Info"; setTextColor(Theme.icon(light)); typeface = tfSemi
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); includeFontPadding = false
             setPadding(0, 0, 0, dp(10))
         })
         var any = false
@@ -615,7 +623,7 @@ class AlbumDetailActivity : AppCompatActivity() {
             typeface = tfSemi; includeFontPadding = false
         })
         col.addView(TextView(this).apply {
-            text = value; setTextColor(Theme.icon(light)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            text = value; setTextColor(Theme.icon(light)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             typeface = tfReg; includeFontPadding = false
             setPadding(0, if (label.isEmpty()) 0 else dp(1), 0, 0)
         })
@@ -775,6 +783,7 @@ class AlbumDetailActivity : AppCompatActivity() {
                        val playerView: PlayerView) : RecyclerView.ViewHolder(root) {
             // Show the wheel only if the image is still loading after a beat, so scrubbing fast through
             // cached pages doesn't flash a spinner on every page.
+            var fullJob: kotlinx.coroutines.Job? = null
             val showSpinner = Runnable { spinner.visibility = View.VISIBLE }
         }
         private fun armSpinner(h: VH) { h.spinner.removeCallbacks(h.showSpinner); h.spinner.visibility = View.GONE; h.spinner.postDelayed(h.showSpinner, 260) }
@@ -812,6 +821,7 @@ class AlbumDetailActivity : AppCompatActivity() {
         override fun getItemCount() = visiblePhotos.size
         override fun onBindViewHolder(h: VH, position: Int) {
             val p = visiblePhotos[position]
+            h.fullJob?.cancel()
             h.img.resetZoom()
             // Recycled holder: detach any video surface; the image below shows the poster/photo.
             h.playerView.player = null
@@ -831,21 +841,25 @@ class AlbumDetailActivity : AppCompatActivity() {
             }
         }
         private fun loadFull(h: VH, p: Photo) {
-            // Display the MEDIUM derivative, not the full original: it's screen-resolution (so it
-            // arrives in well under a second and stays cached), and it's a standard oriented JPEG —
-            // which also avoids the full original's occasional wrong rotation (portrait as landscape)
-            // on photos whose original carries EXIF the decoder mis-applies.
-            val url = p.fallbackUri ?: p.uri
-            h.img.load(url) {
+            h.fullJob?.cancel()
+            h.fullJob = lifecycleScope.launch {
+                val file = withContext(Dispatchers.IO) { OfflinePhotos.local(applicationContext, p) }
+                if (h.bindingAdapterPosition == RecyclerView.NO_POSITION) return@launch
+                display(h, p, file)
+            }
+        }
+
+        private fun display(h: VH, p: Photo, file: java.io.File?) {
+            h.img.load(file ?: p.fallbackUri ?: p.uri) {
                 // NO crossfade: Coil's CrossfadeDrawable reports a UNION of placeholder+result intrinsic
                 // sizes, so a differently-oriented thumb placeholder would give the matrix a wrong aspect
                 // that sticks (portrait photo displayed landscape). A clean drawable keeps orientation right.
                 crossfade(false)
-                memoryCacheKey("${p.id}:disp"); diskCacheKey("${p.id}:disp")
+                memoryCacheKey("${p.cacheId}:disp"); diskCacheKey("${p.cacheId}:disp")
                 placeholderMemoryCacheKey(p.id)   // keep the thumb on screen while the sharp one loads
                 listener(
                     onSuccess = { _, _ -> clearSpinner(h); idle.reset() },
-                    onError = { _, _ -> clearSpinner(h) }
+                    onError = { _, _ -> if (file != null) display(h, p, null) else clearSpinner(h) }
                 )
             }
         }

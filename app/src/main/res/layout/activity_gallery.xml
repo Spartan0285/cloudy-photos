@@ -45,6 +45,20 @@
         android:visibility="gone" />
 
     <!-- Top scrim so the title/subheading stay legible as photos scroll beneath them -->
+    <LinearLayout android:id="@+id/emptyPanel" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center"
+        android:layout_gravity="center" android:visibility="gone">
+        <ImageView android:id="@+id/emptyIcon" android:importantForAccessibility="no" android:layout_width="56dp" android:layout_height="56dp" android:alpha=".68" />
+        <TextView android:id="@+id/emptyTitle" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="14dp" android:textSize="25sp" android:fontFamily="@font/sf_pro_display_bold" />
+        <TextView android:id="@+id/emptyBody" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:maxWidth="350dp" android:gravity="center" android:alpha=".72" android:layout_marginTop="6dp" android:textSize="16sp" />
+        <TextView android:id="@+id/emptyAction" android:layout_width="wrap_content" android:layout_height="50dp"
+            android:gravity="center" android:paddingStart="28dp" android:paddingEnd="28dp" android:layout_marginTop="18dp"
+            android:textColor="#FFFFFF" android:fontFamily="@font/sf_pro_text_semibold" android:textSize="17sp"
+            android:background="@drawable/btn_blue" />
+    </LinearLayout>
+
     <View
         android:id="@+id/headerScrim"
         android:layout_width="match_parent"

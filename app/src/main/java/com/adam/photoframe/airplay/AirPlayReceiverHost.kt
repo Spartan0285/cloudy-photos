@@ -46,7 +46,8 @@ class AirPlayReceiverHost(
     /** Show an AirPlay'd still full-screen over the slideshow. Called on the main thread. */
     private val onPhoto: (Bitmap) -> Unit,
     /** Clear a still the sender removed, or that the session ended. Called on the main thread. */
-    private val onPhotoCleared: () -> Unit
+    private val onPhotoCleared: () -> Unit,
+    private val onVideo: (Boolean) -> Unit = {}
 ) {
 
     private var receiver: PhairReceiver? = null
@@ -218,6 +219,7 @@ class AirPlayReceiverHost(
 
     /** A video/mirror session connected: show the overlay and arm the per-session aspect-fit ticker. */
     private fun startVideoSession() {
+        if (videoContainer?.visibility != View.VISIBLE) onVideo(true)
         showOverlay()
         ui.removeCallbacks(aspectTick)
         ui.post(aspectTick)
@@ -228,6 +230,7 @@ class AirPlayReceiverHost(
      *  the slideshow. Idempotent — safe to call for an end signal that arrives more than once. */
     private fun endVideoSession() {
         ui.removeCallbacks(aspectTick)
+        if (videoContainer?.visibility == View.VISIBLE) onVideo(false)
         hideOverlay()
     }
 
